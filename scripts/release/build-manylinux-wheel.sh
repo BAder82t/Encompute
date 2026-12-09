@@ -32,6 +32,11 @@ if [ "${1:-}" = "--inside" ]; then
   curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs |
     sh -s -- -y --profile minimal --default-toolchain "$channel" >/dev/null
   export PATH="$HOME/.cargo/bin:$PATH"
+  # The whole pinned toolchain now, components included. Left to the first
+  # cargo call, rustup installs the components of rust-toolchain.toml while
+  # maturin runs, and that install failed in CI ("detected conflict:
+  # bin/cargo-fmt").
+  rustup toolchain install
   ./scripts/install-openfhe.sh /opt/openfhe
   # OPENFHE_ROOT first: env.sh computes the OpenFHE path remap from it.
   export OPENFHE_ROOT=/opt/openfhe
