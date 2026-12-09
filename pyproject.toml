@@ -24,6 +24,12 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
+[project.urls]
+Repository = "https://github.com/BAder82t/Encompute"
+Documentation = "https://github.com/BAder82t/Encompute/tree/main/docs"
+Changelog = "https://github.com/BAder82t/Encompute/blob/main/CHANGELOG.md"
+Issues = "https://github.com/BAder82t/Encompute/issues"
+
 [project.optional-dependencies]
 test = ["pytest>=7", "numpy"]
 # Confidential fine-tuning (encompute.torch); CPU wheels suffice.
