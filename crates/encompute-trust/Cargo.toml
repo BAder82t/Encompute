@@ -18,7 +18,7 @@ encompute-training.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
-ed25519-dalek = "2.2"
+ed25519-dalek = "3.0"
 
 [features]
 # Test fixtures (a whole signed governed job); never enabled in a release.

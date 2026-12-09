@@ -15,7 +15,7 @@ serde = "1.0"
 serde_json = "1.0"
 zeroize = "1.8"
 sha2 = "0.10"
-ed25519-dalek = "2"
+ed25519-dalek = "3.0"
 tempfile = "3"
 encompute-ir = { path = "../crates/encompute-ir" }
 encompute-backend = { path = "../crates/encompute-backend" }
