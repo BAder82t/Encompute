@@ -11,7 +11,7 @@ Thanks for your interest in Encompute.
 
 ## Development
 
-See the [README](README.md#build). Before sending changes:
+See the [guide](docs/guide.md#build). Before sending changes:
 
 ```sh
 cargo fmt --all --check
