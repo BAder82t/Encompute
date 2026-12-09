@@ -40,10 +40,33 @@ revealing what each needs to keep private: confidentiality policies are
 enforced by attested key release, secure aggregation and differential
 privacy, and every step leaves verifiable evidence.
 
-**Status: release 0.3.3 (patch; see [release notes](release-notes-0.3.3.md); 0.3.1 and 0.3.2 were failed release attempts and must not be used). The independent review of 0.3.0-rc.3 has
-reported; its findings and their fixes, some partial, are in
-[docs/security-findings.md](security-findings.md)** (last release:
-v0.2.0). What you can rely on is in the
+> **Security update: use v0.3.3.** The current supported release is
+> [`v0.3.3`](https://github.com/BAder82t/Encompute/releases/tag/v0.3.3).
+> Security advisory
+> [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
+> (medium) covers privacy-budget accounting and governance-state rollback
+> protection in the control plane. Per the advisory, `encompute-control`
+> `>= 0.3.0-rc.1, < 0.3.1` is affected (the supported stable version
+> affected is 0.3.0, and the four 0.3.0 release candidates share the flaws);
+> the fixed version is 0.3.3. `v0.3.1` and `v0.3.2` were incomplete,
+> unsupported release attempts: they have no completed GitHub release or
+> signed release artifacts, and their container image tags must not be used.
+> Upgrade to v0.3.3.
+
+Security: see the advisory
+[GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
+and [SECURITY.md](../SECURITY.md) (reporting and supported versions). The
+advisory credits the maintainers' internal review, which was AI-assisted and
+is not an independent audit. Internal reviews, assurance suites and test
+matrices in this repository are not independent external audits. Earlier
+documents describe a review of 0.3.0-rc.3 as independent or external; those
+descriptions are kept as history and have not been re-verified. Findings from
+earlier reviews are kept in [docs/security-findings.md](security-findings.md).
+v0.3.3 has documented residual limits: see [KNOWN_LIMITATIONS.md](../KNOWN_LIMITATIONS.md)
+and the advisory's "What 0.3.3 does not fix".
+
+**Status: release 0.3.3** (patch; see [release notes](release-notes-0.3.3.md)).
+What you can rely on is in the
 [support matrix](support-matrix.md); what Encompute does not do is in
 [known limitations](../KNOWN_LIMITATIONS.md). See also the
 [release notes](release-notes-0.3.0.md), [changelog](../CHANGELOG.md),
