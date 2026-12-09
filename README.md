@@ -3,6 +3,48 @@
 **Encompute is a compiler and trust runtime for confidential AI and
 cross-organization computation.**
 
+You write ordinary Python and mark which values are secret. Encompute encrypts
+them, runs the program on a machine that never holds the key, and checks the
+answer against plain Python.
+
+```python
+import numpy as np
+import encompute
+from encompute import secret, Tensor, u8, u16, u32
+
+w, b = np.random.default_rng(0).normal(0, 0.3, 32), 0.1
+
+# Real numbers: CKKS, within a declared precision.
+@encompute.compile(precision=1e-3)
+def score(x: secret[Tensor[32], -1.0:1.0]):
+    return encompute.sigmoid(encompute.dot(w, x) + b)
+
+# Integers and Booleans: exact comparisons and logic.
+@encompute.compile()
+def approve(age: secret[u8, 0:120], income: secret[u32, 0:1_000_000],
+            debt: secret[u32, 0:500_000], risk: secret[u16, 0:1000]):
+    return (age >= 18) & (debt * 100 < income * 40) & (risk <= 650)
+
+x = np.random.default_rng(1).uniform(-1, 1, 32)
+score(x)                                         # 0.76889  plaintext reference
+score(x, mode="encrypted")                       # 0.76916  CKKS on OpenFHE
+approve(35, 100_000, 20_000, 400, mode="mock")   # True, exactly
+print(approve.test(cases=1000))                  # 1000 matches, 0 mismatches
+print(score.explain())                           # plan, parameters, precision
+```
+
+The results in the comments are taken from the v0.3.3 release wheel. Real
+numbers run on CKKS within the declared precision. Integers and Booleans run
+exactly. Range analysis proves that no operation would cause an overflow. A
+secret in an `if`, `print` or `int()` would give a compile-time error with a
+stable code. It would not be a silent leak.
+
+Production builds use OpenFHE only which is under the BSD 2-Clause license.
+TFHE-rs is kept behind a research feature because Zama requires a patent
+license for commercial use of its technology. The script
+`scripts/audit-commercial-build.sh` is used to make sure that no code from
+TFHE-rs is linked into a production build.
+
 Organizations can compute, train and collaborate over sensitive data without
 centralizing the underlying records or surrendering control of their keys.
 Encompute combines confidential computation with purpose-bound authorization,
@@ -30,10 +72,6 @@ organization-controlled key brokers.
 > **`main` is unreleased development** (version `0.4.0-rc.1` in the source;
 > there is no `v0.4.*` tag or release). Its control-plane security work is
 > still in progress and it is not production-ready.
-
-You write ordinary Python and mark which values are secret. Encompute encrypts
-them, runs the program on a machine that never holds the key, and checks the
-answer against plain Python.
 
 ## Who it is for
 
@@ -100,6 +138,21 @@ privacy): added noise that limits what published results reveal about any
 one person. **TEE** (trusted execution environment): hardware that can prove
 what software it runs.
 
+## Install
+
+The release wheels include OpenFHE and therefore no compiler is needed to try
+Encompute. The wheels require Python 3.11 or later. The Linux wheel requires
+glibc 2.38 or later (for example Ubuntu 24.04). Encompute is not on PyPI yet.
+
+```sh
+R=https://github.com/BAder82t/Encompute/releases/download/v0.3.3
+pip install numpy $R/encompute-0.3.3-cp311-abi3-macosx_11_0_arm64.whl      # macOS arm64
+pip install numpy $R/encompute-0.3.3-cp311-abi3-manylinux_2_38_x86_64.whl  # Linux x86_64
+```
+
+The wheels are signed, see [verifying a release](docs/verify-release.md). To
+build from source, see [building from source](docs/guide/build.md).
+
 ## Try it in five minutes
 
 You need Python 3.11 or later. This installs the released package (macOS on
@@ -153,6 +206,23 @@ A clinic's four private numbers were encrypted, scored by a service that
 never saw them in the clear, and decrypted. The scoring side held no secret
 key.
 The example's README explains each step and what it does not show.
+
+## What it costs
+
+Encrypted computation is slow and the numbers below are taken from one M3 Max
+laptop from Apple with 14 cores. The workloads for AI were measured using tiny
+models only and these numbers would not say how a production-size model would
+perform.
+
+| Workload | Backend | Evaluation | Evaluation keys |
+|---|---|---|---|
+| Logistic regression, 32 features | OpenFHE CKKS | 302 ms | 45 MiB |
+| 128×128 matrix–vector | OpenFHE CKKS | 94 ms | 17 MiB |
+| Exact eligibility rule (381 gates) | OpenFHE BinFHE | 31.1 s on 1 worker, 7.8 s on 8 | 525 MiB |
+| Hugging Face BERT + PEFT, 20 rounds | SecAgg + DP, mock TEE | 62.6 s total | n/a |
+
+The full tables and the commands to reproduce them are in
+[performance](docs/performance.md) and [benchmarks](docs/benchmarks.md).
 
 ## Pick your path
 
@@ -225,3 +295,7 @@ AGPL-3.0-only, with commercial licenses available: see [LICENSING.md](LICENSING.
 Encompute statically links OpenFHE (BSD 2-Clause); research builds with the
 `research-tfhe-rs` feature also link TFHE-rs (BSD-3-Clause-Clear, plus Zama's patent
 terms); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Pull requests from external contributors cannot be merged until a contributor
+license agreement is published, but issues are welcome
+([CONTRIBUTING.md](CONTRIBUTING.md)).
