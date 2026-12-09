@@ -589,8 +589,46 @@ together by digest:
 - **Linux binaries need glibc 2.39** (built on Ubuntu 24.04). The images
   are unaffected (built on Debian 12 inside the image).
 
+## PyPI
+
+The Python SDK is uploaded to PyPI by the `pypi` workflow
+(`.github/workflows/pypi.yml`). The workflow is started manually using the
+tag of a release that is already published on GitHub. It never runs on a
+push or a tag. It will refuse a release candidate.
+
+Two wheels are uploaded and the macOS wheel is the signed wheel from the
+GitHub release, byte for byte. The workflow verifies its Sigstore signature
+before using it. The Linux wheel is built again from the same tag in the
+manylinux_2_28 image using `scripts/release/build-manylinux-wheel.sh`. This
+is needed since the Linux wheel for the release is built in Ubuntu 24.04 and
+needs glibc 2.38. Ubuntu 22.04, Debian 12, and Colab do not have it.
+
+Therefore, the Linux wheel on PyPI is not the same file as the Linux wheel
+for the GitHub release. It is built from the same commit with the same
+pinned OpenFHE and build environment using the same hashed maturin. Before
+uploading, it is installed in two clean containers where it is used to run
+an encrypted CKKS evaluation. It also has to pass the commercial dependency
+audit.
+
+```sh
+gh workflow run pypi.yml -f tag=v0.3.3                  # dry run
+gh workflow run pypi.yml -f tag=v0.3.3 -f publish=true  # upload, after approval
+```
+
+If we don't have `publish=true` we will just do a dry run and upload
+nothing. However, if we have `publish=true` the upload will wait for
+approval in the `pypi` environment. The upload uses PyPI trusted publishing
+and there is no need to store a token. A file on PyPI cannot be replaced and
+a version can only be uploaded once.
+
+The one-time setup is a trusted publisher on PyPI for the project
+`encompute` (owner `BAder82t`, repository `Encompute`, workflow `pypi.yml`,
+environment `pypi`) and a `pypi` environment in the repository settings with
+a required reviewer.
+
 ## What stays manual
 
+- Starting the `pypi` workflow and approving its upload.
 - Approving `security/exceptions.toml` and signing the OpenFHE review.
 - The live Confidential Space checks (training with real attestation, key
   release), which need a GCP project.
