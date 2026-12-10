@@ -13,8 +13,10 @@ COPY . .
 RUN cargo build --release --locked -p encompute-cli -p encompute-evaluator \
  && ./target/release/encompute compile deploy/confidential-space/demo.eir -o /model.encompute
 
-FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
-RUN apt-get update && apt-get install -y --no-install-recommends --only-upgrade perl-base libpcre2-8-0 \
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+# Debian 12 is oldstable: its security fixes are in oldstable-security long
+# before they reach the base image, so the runtime stage upgrades.
+RUN apt-get update && apt-get upgrade -y --no-install-recommends \
  && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/encompute /src/target/release/encompute-evaluator /usr/local/bin/
