@@ -14,6 +14,15 @@
   jsonwebtoken 12 an empty HMAC secret is refused when development tokens
   are signed or checked. Yanked `ecdsa`, `pin-project-lite` and `serde`
   versions are replaced.
+- **Image and Python advisories.** The images move to the current
+  `debian:bookworm-slim` and `python:3.11.17-slim-bookworm` digests, and
+  every runtime stage runs `apt-get upgrade` (in place of the `perl-base`
+  and `libpcre2-8-0` upgrade): Debian 12 is oldstable, and the fixed glibc,
+  util-linux, PAM, zlib, zstd, apt and tzdata packages were only in
+  `oldstable-security`. The Python lock cutoff moves to 2026-12-10, which
+  brings `certifi` 2026.11.20 (PYSEC-2026-4320), `filelock` 4.4.2, and
+  patch releases of `charset-normalizer`, `idna`, `packaging`, `pyyaml` and
+  `regex`.
 
 ## 0.3.3 (test harness and rehearsal; first supported release of the 0.3.1 fixes)
 
