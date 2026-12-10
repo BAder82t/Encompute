@@ -284,8 +284,10 @@ if any appears.
 
 Base-image OS packages: a Debian package with **no fixed version in the
 distribution** is reported, not blocking; there is nothing to upgrade to.
-Fixed ones block like everything else and are resolved by refreshing the
-base-image digest. Every RC re-pulls and re-pins the digests.
+Fixed ones block like everything else. Every RC re-pulls and re-pins the
+digests, and the runtime stage of every image runs `apt-get upgrade`: Debian
+12 is oldstable, and its security fixes are in `oldstable-security` long
+before they reach the base images, so a new digest alone does not clear them.
 
 `deny.toml` ignores no advisory. It ignored `RUSTSEC-2023-0071` (`rsa`,
 public-key use only) until jsonwebtoken 12 brought `rsa` 0.10, which the
