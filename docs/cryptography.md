@@ -18,7 +18,7 @@ primitives themselves.
 | Library | Version | Used for | Pinned in |
 |---|---|---|---|
 | OpenFHE (`openfhe-development`) | v1.5.1, static libraries | CKKS, BinFHE, BGV | `scripts/install-openfhe.sh` (`OPENFHE_VERSION="v1.5.1"`), checked by `crates/encompute-openfhe/build.rs` |
-| `ed25519-dalek` | 2.2.0 | every signature | `Cargo.lock` |
+| `ed25519-dalek` | 3.0.0 | every signature | `Cargo.lock` |
 | `x25519-dalek` | 3.0.0 | SecAgg key agreement | `Cargo.lock` |
 | `hpke` | 0.14.1 | sealing released keys to an attested session | `crates/encompute-attestation/Cargo.toml` |
 | `chacha20poly1305` | 0.11.0 | every AEAD outside HPKE | `Cargo.lock` |
@@ -26,7 +26,7 @@ primitives themselves.
 | `vsss-rs` | 6.0.1 | Shamir secret sharing (SecAgg) | `crates/encompute-secagg/Cargo.toml` |
 | `sha2` | 0.10.9 | every hash | `Cargo.lock` |
 | `hmac`, `hkdf` | 0.12.1, 0.12.4 | the key broker's state MAC and its key derivation | `crates/encompute-keybroker/Cargo.toml`, `Cargo.lock` |
-| `jsonwebtoken` | 11.1.0 | Confidential Space tokens and OIDC | `Cargo.lock` |
+| `jsonwebtoken` | 12.0.0 | Confidential Space tokens and OIDC | `Cargo.lock` |
 | `getrandom` | 0.2.17 (also 0.3, 0.4 transitively) | all randomness Encompute draws itself | `Cargo.lock` |
 | `zeroize` | 1.9.0 | wiping key material in memory | `Cargo.lock` |
 | TFHE-rs | 1.8.1 | **research builds only** (`research-tfhe-rs` feature); never in a production build | `scripts/audit-commercial-build.sh` checks |
@@ -403,7 +403,7 @@ Integrity against an active attacker comes from other layers:
   `crates/encompute-secagg/src/crypto.rs`).
 - **Canonical encoding:** canonical JSON (`crates/encompute-verification/src/canonical.rs`)
   is hashed and signed, never an arbitrary serialization.
-- **Signatures:** Ed25519 (`ed25519-dalek` 2.2) for execution receipts,
+- **Signatures:** Ed25519 (`ed25519-dalek` 3.0) for execution receipts,
   service requests and messages, job grants, key grants, audit
   checkpoints, the state anchor, owner authorizations and revocations,
   SecAgg messages and aggregation receipts, privacy receipts, adapter
