@@ -158,10 +158,10 @@ them:
 | digest | 0.10.7 | MIT OR Apache-2.0 |
 | digest | 0.11.3 | MIT OR Apache-2.0 |
 | displaydoc | 0.2.7 | MIT OR Apache-2.0 |
-| ecdsa | 0.17.0 | Apache-2.0 OR MIT |
+| ecdsa | 0.17.1 | Apache-2.0 OR MIT |
 | ed25519 | 3.0.0 | Apache-2.0 OR MIT |
 | ed25519-dalek | 3.0.0 | BSD-3-Clause |
-| elliptic-curve | 0.14.1 | Apache-2.0 OR MIT |
+| elliptic-curve | 0.14.3 | Apache-2.0 OR MIT |
 | elliptic-curve-tools | 0.3.0 | Apache-2.0 OR MIT |
 | equivalent | 1.0.2 | Apache-2.0 OR MIT |
 | fallible-iterator | 0.2.0 | MIT/Apache-2.0 |
@@ -235,7 +235,7 @@ them:
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 |
 | phf | 0.13.1 | MIT |
 | phf_shared | 0.13.1 | MIT |
-| pin-project-lite | 0.2.17 | Apache-2.0 OR MIT |
+| pin-project-lite | 0.2.19 | Apache-2.0 OR MIT |
 | pkcs1 | 0.8.0 | Apache-2.0 OR MIT |
 | pkcs8 | 0.11.0 | Apache-2.0 OR MIT |
 | poly1305 | 0.9.1 | Apache-2.0 OR MIT |
@@ -269,9 +269,9 @@ them:
 | scheduled-thread-pool | 0.2.7 | MIT/Apache-2.0 |
 | scopeguard | 1.2.0 | MIT OR Apache-2.0 |
 | sec1 | 0.8.1 | Apache-2.0 OR MIT |
-| serde | 1.0.229 | MIT OR Apache-2.0 |
-| serde_core | 1.0.229 | MIT OR Apache-2.0 |
-| serde_derive | 1.0.229 | MIT OR Apache-2.0 |
+| serde | 1.0.230 | MIT OR Apache-2.0 |
+| serde_core | 1.0.230 | MIT OR Apache-2.0 |
+| serde_derive | 1.0.230 | MIT OR Apache-2.0 |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 |
 | serdect | 0.4.3 | Apache-2.0 OR MIT |
 | sha2 | 0.10.9 | MIT OR Apache-2.0 |
@@ -359,7 +359,7 @@ them:
 
 ### License and notice texts
 
-#### 48 file(s): aead 0.6.1 (LICENSE-APACHE), base16ct 1.0.0 (LICENSE-APACHE), base64ct 1.8.3 (LICENSE-APACHE), block-buffer 0.10.4 (LICENSE-APACHE), block-buffer 0.12.1 (LICENSE-APACHE), chacha20 0.10.2 (LICENSE-APACHE), chacha20poly1305 0.11.0 (LICENSE-APACHE), cipher 0.5.2 (LICENSE-APACHE), const-oid 0.10.2 (LICENSE-APACHE), const-oid 0.9.6 (LICENSE-APACHE), cpubits 0.1.1 (LICENSE-APACHE), cpufeatures 0.2.17 (LICENSE-APACHE), cpufeatures 0.3.1 (LICENSE-APACHE), crypto-bigint 0.7.11 (LICENSE-APACHE), crypto-common 0.1.7 (LICENSE-APACHE), crypto-common 0.2.2 (LICENSE-APACHE), der 0.7.10 (LICENSE-APACHE), der 0.8.2 (LICENSE-APACHE), der_derive 0.7.3 (LICENSE-APACHE), digest 0.10.7 (LICENSE-APACHE), digest 0.11.3 (LICENSE-APACHE), elliptic-curve 0.14.1 (LICENSE-APACHE), hkdf 0.12.4 (LICENSE-APACHE), hkdf 0.13.0 (LICENSE-APACHE), hmac 0.12.1 (LICENSE-APACHE), hmac 0.13.0 (LICENSE-APACHE), hybrid-array 0.4.15 (LICENSE-APACHE), inout 0.2.2 (LICENSE-APACHE), md-5 0.11.0 (LICENSE-APACHE), p256 0.14.0 (LICENSE-APACHE), p384 0.14.0 (LICENSE-APACHE), pem-rfc7468 1.0.0 (LICENSE-APACHE), pkcs1 0.8.0 (LICENSE-APACHE), pkcs8 0.11.0 (LICENSE-APACHE), poly1305 0.9.1 (LICENSE-APACHE), primefield 0.14.0 (LICENSE-APACHE), primeorder 0.14.0 (LICENSE-APACHE), sec1 0.8.1 (LICENSE-APACHE), sha2 0.10.9 (LICENSE-APACHE), sha2 0.11.0 (LICENSE-APACHE), signature 3.0.0 (LICENSE-APACHE), spki 0.7.3 (LICENSE-APACHE), spki 0.8.1 (LICENSE-APACHE), tls_codec 0.4.2 (LICENSE-APACHE), tls_codec_derive 0.4.2 (LICENSE-APACHE), universal-hash 0.6.1 (LICENSE-APACHE), wnaf 0.14.1 (LICENSE-APACHE), x509-cert 0.2.5 (LICENSE-APACHE)
+#### 48 file(s): aead 0.6.1 (LICENSE-APACHE), base16ct 1.0.0 (LICENSE-APACHE), base64ct 1.8.3 (LICENSE-APACHE), block-buffer 0.10.4 (LICENSE-APACHE), block-buffer 0.12.1 (LICENSE-APACHE), chacha20 0.10.2 (LICENSE-APACHE), chacha20poly1305 0.11.0 (LICENSE-APACHE), cipher 0.5.2 (LICENSE-APACHE), const-oid 0.10.2 (LICENSE-APACHE), const-oid 0.9.6 (LICENSE-APACHE), cpubits 0.1.1 (LICENSE-APACHE), cpufeatures 0.2.17 (LICENSE-APACHE), cpufeatures 0.3.1 (LICENSE-APACHE), crypto-bigint 0.7.11 (LICENSE-APACHE), crypto-common 0.1.7 (LICENSE-APACHE), crypto-common 0.2.2 (LICENSE-APACHE), der 0.7.10 (LICENSE-APACHE), der 0.8.2 (LICENSE-APACHE), der_derive 0.7.3 (LICENSE-APACHE), digest 0.10.7 (LICENSE-APACHE), digest 0.11.3 (LICENSE-APACHE), elliptic-curve 0.14.3 (LICENSE-APACHE), hkdf 0.12.4 (LICENSE-APACHE), hkdf 0.13.0 (LICENSE-APACHE), hmac 0.12.1 (LICENSE-APACHE), hmac 0.13.0 (LICENSE-APACHE), hybrid-array 0.4.15 (LICENSE-APACHE), inout 0.2.2 (LICENSE-APACHE), md-5 0.11.0 (LICENSE-APACHE), p256 0.14.0 (LICENSE-APACHE), p384 0.14.0 (LICENSE-APACHE), pem-rfc7468 1.0.0 (LICENSE-APACHE), pkcs1 0.8.0 (LICENSE-APACHE), pkcs8 0.11.0 (LICENSE-APACHE), poly1305 0.9.1 (LICENSE-APACHE), primefield 0.14.0 (LICENSE-APACHE), primeorder 0.14.0 (LICENSE-APACHE), sec1 0.8.1 (LICENSE-APACHE), sha2 0.10.9 (LICENSE-APACHE), sha2 0.11.0 (LICENSE-APACHE), signature 3.0.0 (LICENSE-APACHE), spki 0.7.3 (LICENSE-APACHE), spki 0.8.1 (LICENSE-APACHE), tls_codec 0.4.2 (LICENSE-APACHE), tls_codec_derive 0.4.2 (LICENSE-APACHE), universal-hash 0.6.1 (LICENSE-APACHE), wnaf 0.14.1 (LICENSE-APACHE), x509-cert 0.2.5 (LICENSE-APACHE)
 
 ```
 Apache License
@@ -826,7 +826,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-#### 20 file(s): async-trait 0.1.92 (LICENSE-APACHE), cxx 1.0.202 (LICENSE-APACHE), cxxbridge-macro 1.0.202 (LICENSE-APACHE), itoa 1.0.18 (LICENSE-APACHE), libc 0.2.189 (LICENSE-APACHE), link-cplusplus 1.0.12 (LICENSE-APACHE), proc-macro2 1.0.107 (LICENSE-APACHE), quote 1.0.47 (LICENSE-APACHE), rustversion 1.0.23 (LICENSE-APACHE), serde 1.0.229 (LICENSE-APACHE), serde_core 1.0.229 (LICENSE-APACHE), serde_derive 1.0.229 (LICENSE-APACHE), serde_json 1.0.157 (LICENSE-APACHE), syn 2.0.119 (LICENSE-APACHE), syn 3.0.6 (LICENSE-APACHE), thiserror 2.0.21 (LICENSE-APACHE), thiserror-impl 2.0.21 (LICENSE-APACHE), unicode-ident 1.0.26 (LICENSE-APACHE), utf8parse 0.2.2 (LICENSE-APACHE), whoami 2.1.3 (LICENSE_APACHE)
+#### 20 file(s): async-trait 0.1.92 (LICENSE-APACHE), cxx 1.0.202 (LICENSE-APACHE), cxxbridge-macro 1.0.202 (LICENSE-APACHE), itoa 1.0.18 (LICENSE-APACHE), libc 0.2.189 (LICENSE-APACHE), link-cplusplus 1.0.12 (LICENSE-APACHE), proc-macro2 1.0.107 (LICENSE-APACHE), quote 1.0.47 (LICENSE-APACHE), rustversion 1.0.23 (LICENSE-APACHE), serde 1.0.230 (LICENSE-APACHE), serde_core 1.0.230 (LICENSE-APACHE), serde_derive 1.0.230 (LICENSE-APACHE), serde_json 1.0.157 (LICENSE-APACHE), syn 2.0.119 (LICENSE-APACHE), syn 3.0.6 (LICENSE-APACHE), thiserror 2.0.21 (LICENSE-APACHE), thiserror-impl 2.0.21 (LICENSE-APACHE), unicode-ident 1.0.26 (LICENSE-APACHE), utf8parse 0.2.2 (LICENSE-APACHE), whoami 2.1.3 (LICENSE_APACHE)
 
 ```
 Apache License
@@ -1007,7 +1007,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 ```
 
-#### 31 file(s): async-trait 0.1.92 (LICENSE-MIT), curve25519-dalek-derive 0.1.1 (LICENSE-MIT), cxx 1.0.202 (LICENSE-MIT), cxxbridge-macro 1.0.202 (LICENSE-MIT), displaydoc 0.2.7 (LICENSE-MIT), elliptic-curve-tools 0.3.0 (LICENSE-MIT), group 0.14.0 (LICENSE-MIT), itoa 1.0.18 (LICENSE-MIT), link-cplusplus 1.0.12 (LICENSE-MIT), once_cell 1.21.4 (LICENSE-MIT), pin-project-lite 0.2.17 (LICENSE-MIT), portable-atomic 1.15.0 (LICENSE-MIT), proc-macro2 1.0.107 (LICENSE-MIT), quote 1.0.47 (LICENSE-MIT), rsa 0.10.0 (LICENSE-MIT), rustversion 1.0.23 (LICENSE-MIT), serde 1.0.229 (LICENSE-MIT), serde_core 1.0.229 (LICENSE-MIT), serde_derive 1.0.229 (LICENSE-MIT), serde_json 1.0.157 (LICENSE-MIT), syn 2.0.119 (LICENSE-MIT), syn 3.0.6 (LICENSE-MIT), thiserror 2.0.21 (LICENSE-MIT), thiserror-impl 2.0.21 (LICENSE-MIT), unicode-ident 1.0.26 (LICENSE-MIT), vsss-rs 6.0.1 (LICENSE-MIT), wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-MIT), wasi 0.14.7+wasi-0.2.4 (LICENSE-MIT), wasip2 1.0.4+wasi-0.2.12 (LICENSE-MIT), wit-bindgen 0.57.1 (LICENSE-MIT), zmij 1.0.23 (LICENSE-MIT)
+#### 31 file(s): async-trait 0.1.92 (LICENSE-MIT), curve25519-dalek-derive 0.1.1 (LICENSE-MIT), cxx 1.0.202 (LICENSE-MIT), cxxbridge-macro 1.0.202 (LICENSE-MIT), displaydoc 0.2.7 (LICENSE-MIT), elliptic-curve-tools 0.3.0 (LICENSE-MIT), group 0.14.0 (LICENSE-MIT), itoa 1.0.18 (LICENSE-MIT), link-cplusplus 1.0.12 (LICENSE-MIT), once_cell 1.21.4 (LICENSE-MIT), pin-project-lite 0.2.19 (LICENSE-MIT), portable-atomic 1.15.0 (LICENSE-MIT), proc-macro2 1.0.107 (LICENSE-MIT), quote 1.0.47 (LICENSE-MIT), rsa 0.10.0 (LICENSE-MIT), rustversion 1.0.23 (LICENSE-MIT), serde 1.0.230 (LICENSE-MIT), serde_core 1.0.230 (LICENSE-MIT), serde_derive 1.0.230 (LICENSE-MIT), serde_json 1.0.157 (LICENSE-MIT), syn 2.0.119 (LICENSE-MIT), syn 3.0.6 (LICENSE-MIT), thiserror 2.0.21 (LICENSE-MIT), thiserror-impl 2.0.21 (LICENSE-MIT), unicode-ident 1.0.26 (LICENSE-MIT), vsss-rs 6.0.1 (LICENSE-MIT), wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-MIT), wasi 0.14.7+wasi-0.2.4 (LICENSE-MIT), wasip2 1.0.4+wasi-0.2.12 (LICENSE-MIT), wit-bindgen 0.57.1 (LICENSE-MIT), zmij 1.0.23 (LICENSE-MIT)
 
 ```
 Permission is hereby granted, free of charge, to any
@@ -2708,7 +2708,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-#### 3 file(s): ecdsa 0.17.0 (LICENSE-APACHE), ed25519 3.0.0 (LICENSE-APACHE), rfc6979 0.6.0 (LICENSE-APACHE)
+#### 3 file(s): ecdsa 0.17.1 (LICENSE-APACHE), ed25519 3.0.0 (LICENSE-APACHE), rfc6979 0.6.0 (LICENSE-APACHE)
 
 ```
 Apache License
@@ -2914,7 +2914,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
-#### 4 file(s): ecdsa 0.17.0 (LICENSE-MIT), ed25519 3.0.0 (LICENSE-MIT), rfc6979 0.6.0 (LICENSE-MIT), signature 3.0.0 (LICENSE-MIT)
+#### 4 file(s): ecdsa 0.17.1 (LICENSE-MIT), ed25519 3.0.0 (LICENSE-MIT), rfc6979 0.6.0 (LICENSE-MIT), signature 3.0.0 (LICENSE-MIT)
 
 ```
 Copyright (c) 2018-2026 RustCrypto Developers
@@ -2977,7 +2977,7 @@ NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-#### 2 file(s): elliptic-curve 0.14.1 (LICENSE-MIT), p256 0.14.0 (LICENSE-MIT)
+#### 2 file(s): elliptic-curve 0.14.3 (LICENSE-MIT), p256 0.14.0 (LICENSE-MIT)
 
 ```
 Copyright (c) 2020-2026 RustCrypto Developers
@@ -4597,7 +4597,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-#### 6 file(s): num-conv 0.2.2 (LICENSE-Apache), pin-project-lite 0.2.17 (LICENSE-APACHE), portable-atomic 1.15.0 (LICENSE-APACHE), time 0.3.55 (LICENSE-Apache), time-core 0.1.9 (LICENSE-Apache), time-macros 0.2.32 (LICENSE-Apache)
+#### 6 file(s): num-conv 0.2.2 (LICENSE-Apache), pin-project-lite 0.2.19 (LICENSE-APACHE), portable-atomic 1.15.0 (LICENSE-APACHE), time 0.3.55 (LICENSE-Apache), time-core 0.1.9 (LICENSE-Apache), time-macros 0.2.32 (LICENSE-Apache)
 
 ```
 Apache License
