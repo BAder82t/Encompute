@@ -18,7 +18,7 @@ primitives themselves.
 | Library | Version | Used for | Pinned in |
 |---|---|---|---|
 | OpenFHE (`openfhe-development`) | v1.5.1, static libraries | CKKS, BinFHE, BGV | `scripts/install-openfhe.sh` (`OPENFHE_VERSION="v1.5.1"`), checked by `crates/encompute-openfhe/build.rs` |
-| `ed25519-dalek` | 2.2.0 | every signature | `Cargo.lock` |
+| `ed25519-dalek` | 3.0.0 | every signature | `Cargo.lock` |
 | `x25519-dalek` | 3.0.0 | SecAgg key agreement | `Cargo.lock` |
 | `hpke` | 0.14.1 | sealing released keys to an attested session | `crates/encompute-attestation/Cargo.toml` |
 | `chacha20poly1305` | 0.11.0 | every AEAD outside HPKE | `Cargo.lock` |
@@ -407,7 +407,7 @@ Integrity against an active attacker comes from other layers:
   `crates/encompute-secagg/src/crypto.rs`).
 - **Canonical encoding:** canonical JSON (`crates/encompute-verification/src/canonical.rs`)
   is hashed and signed, never an arbitrary serialization.
-- **Signatures:** Ed25519 (`ed25519-dalek` 2.2) for execution receipts,
+- **Signatures:** Ed25519 (`ed25519-dalek` 3.0) for execution receipts,
   service requests and messages, job grants, key grants, audit
   checkpoints, the state anchor, owner authorizations and revocations,
   SecAgg messages and aggregation receipts, privacy receipts, adapter

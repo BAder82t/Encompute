@@ -25,7 +25,7 @@ hmac = "0.12"
 hkdf = "0.12"
 getrandom = "0.2"
 zeroize = "1.8"
-ed25519-dalek = "2.2"
+ed25519-dalek = "3.0"
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto", "use_pem"] }
 postgres = { version = "0.19", features = ["with-serde_json-1"] }
