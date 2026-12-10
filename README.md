@@ -55,6 +55,19 @@ license for commercial use of its technology. The script
 `scripts/audit-commercial-build.sh` is used to make sure that no code from
 TFHE-rs is linked into a production build.
 
+> **Security update: use v0.3.3.** The current supported release is
+> [`v0.3.3`](https://github.com/BAder82t/Encompute/releases/tag/v0.3.3).
+> Security advisory
+> [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
+> (medium) covers privacy-budget accounting and governance-state rollback
+> protection in the control plane. Per the advisory, `encompute-control`
+> `>= 0.3.0-rc.1, < 0.3.1` is affected (the supported stable version
+> affected is 0.3.0, and the four 0.3.0 release candidates share the flaws);
+> the fixed version is 0.3.3. `v0.3.1` and `v0.3.2` were incomplete,
+> unsupported release attempts: they have no completed GitHub release or
+> signed release artifacts, and their container image tags must not be used.
+> Upgrade to v0.3.3.
+
 ## Install
 
 The release wheels include OpenFHE and therefore no compiler is needed to try
@@ -112,12 +125,21 @@ The full tables and the commands to reproduce them are in
 
 ## Status
 
-Release 0.3.3 is a beta. Releases 0.3.1 and 0.3.2 were failed release attempts
-and must not be used. An independent review of 0.3.0-rc.3 has been made. The
-findings and fixes are in the [security findings](docs/security-findings.md)
-and some of the fixes are only partial. Attested key release on Google
+`v0.3.3` is the current supported release. Attested key release on Google
 Confidential Space has been rehearsed locally and in CI. A live run on GCP is
 pending.
+
+Security: see the advisory
+[GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
+and [SECURITY.md](SECURITY.md) (reporting and supported versions). The
+advisory credits the maintainers' internal review, which was AI-assisted and
+is not an independent audit. Internal reviews, assurance suites and test
+matrices in this repository are not independent external audits. Earlier
+documents describe a review of 0.3.0-rc.3 as independent or external; those
+descriptions are kept as history and have not been re-verified. Findings from
+earlier reviews are kept in [docs/security-findings.md](docs/security-findings.md).
+v0.3.3 has documented residual limits: see [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)
+and the advisory's "What 0.3.3 does not fix".
 
 What is supported is in the [support matrix](docs/support-matrix.md) and what
 Encompute does not do is in the [known limitations](KNOWN_LIMITATIONS.md).
