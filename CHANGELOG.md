@@ -1,5 +1,20 @@
 # Changelog
 
+## Unreleased (release/0.3)
+
+- **Dependency advisories.** `curve25519-dalek` 5.1.0 (RUSTSEC-2026-0620),
+  `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650, -0659), `url` 2.5.9
+  (RUSTSEC-2026-0592), `rustls-webpki` 0.103.17 (RUSTSEC-2026-0382),
+  `webpki-roots` 1.0.12 (RUSTSEC-2026-0381) and `ctutils` 0.4.9
+  (RUSTSEC-2026-0385). `ed25519-dalek` 3.0 replaces 2.2, which needed the
+  affected `curve25519-dalek` 4.1.3. jsonwebtoken 12 brings `crypto-bigint`
+  0.7.12 (RUSTSEC-2026-0387), `p256`/`p384` 0.14 and `rsa` 0.10, which
+  RUSTSEC-2023-0071 (Marvin) does not affect, so `deny.toml` and
+  `security/exceptions.toml` no longer carry that exception. With
+  jsonwebtoken 12 an empty HMAC secret is refused when development tokens
+  are signed or checked. Yanked `ecdsa`, `pin-project-lite` and `serde`
+  versions are replaced.
+
 ## 0.3.3 (test harness and rehearsal; first supported release of the 0.3.1 fixes)
 
 0.3.1 and 0.3.2 are failed release attempts. Neither produced a GitHub
