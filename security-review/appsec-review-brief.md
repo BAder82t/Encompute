@@ -8,7 +8,7 @@ Background: [threat-model.md](../docs/threat-model.md) (sections 4.5 to
 
 Stack: Rust services on `tiny_http` 0.12 (plain HTTP), synchronous
 `postgres` 0.19 with `r2d2` pooling, `jsonwebtoken` 11.1, `ureq` 2.12 for
-outbound calls, `ed25519-dalek` 2.2. Python SDK over the same API.
+outbound calls, `ed25519-dalek` 3.0. Python SDK over the same API.
 
 The end-to-end check of this surface is
 [`scripts/enterprise-e2e.sh`](../scripts/enterprise-e2e.sh) (production
