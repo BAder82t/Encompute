@@ -71,7 +71,9 @@ organization-controlled key brokers.
 >
 > **`main` is unreleased development** (version `0.4.0-rc.1` in the source;
 > there is no `v0.4.*` tag or release). Its control-plane security work is
-> still in progress and it is not production-ready.
+> still in progress and it is not production-ready. It does not yet contain
+> the fixes that v0.3.3 made for the advisory above: build and deploy v0.3.3,
+> not `main`. The fixes are being ported to `main`.
 
 ## Who it is for
 

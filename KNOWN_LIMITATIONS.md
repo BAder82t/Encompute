@@ -15,6 +15,11 @@ for what to report.
 > it is not a v0.3.3 behaviour, and nothing here promises that an unfinished
 > protection will ship. `v0.3.0` through `v0.3.2` are not supported (see
 > [SECURITY.md](SECURITY.md)).
+>
+> `main` does not yet contain the fixes that v0.3.3 made for advisory
+> [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
+> (privacy-budget accounting and governance-state rollback protection). They
+> are being ported; until then, do not run `main` with real data.
 
 Related: [support matrix](docs/support-matrix.md),
 [threat model](docs/threat-model.md),
