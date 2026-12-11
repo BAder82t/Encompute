@@ -323,8 +323,8 @@ so the scanners cannot. For every release:
 The ML stack pins (torch 2.3, transformers 4.46, peft 0.12) are what the
 confidential training image and every model package bind; moving them
 changes the image digest and the package format, so it is not a release-branch
-change. It is the first item for 0.4, and the exceptions expire on
-2026-12-31 to force it.
+change. It is the first item for 0.4, and the exceptions, checked again on
+2026-12-11, expire on 2027-03-29 to force it.
 
 ## SBOMs
 

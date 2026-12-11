@@ -343,7 +343,9 @@ Related: [support matrix](docs/support-matrix.md),
   the exact advisory, package and installed version, each with the
   analysis that the code is unreachable, the controls that keep it so, an
   upstream tracking link and an expiry (`security/exceptions.toml`). They
-  expire on 2026-12-31, which forces the upgrade planned for 0.4. For the
+  were checked again on 2026-12-11 and expire on 2027-03-29; the upgrade
+  lands on `main` before then, and this branch stays on PyTorch 2.3 and
+  Transformers 4.46. For the
   Transformers regular-expression CVE (CVE-2025-3263) Encompute's loaders
   refuse a model `config.json` with a `configuration_files` list or over
   1 MiB; the library itself is not fixed, so other code that loads an
