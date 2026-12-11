@@ -30,7 +30,7 @@
 
 [approval]
 approved_by = "BAder82t"  # the release manager's GitHub handle, after review
-approved_on = "2026-09-27"  # YYYY-MM-DD
+approved_on = "2026-12-11"  # YYYY-MM-DD
 
 # 2026-12-11 (owner ruling CR-D2): every entry below was checked again against
 # the code, the locks and the advisories, and re-dated: added 2026-12-11,
