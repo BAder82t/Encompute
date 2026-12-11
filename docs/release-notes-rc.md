@@ -3,8 +3,10 @@
 > Historical notes for 0.3.0-rc.4. The stable release is described in [release-notes-0.3.0.md](release-notes-0.3.0.md).
 
 This is the second published release candidate of
-0.3.0. The independent security review of 0.3.0-rc.3
-([security-review/](../security-review/)) has been completed: it and a
+0.3.0. The security review of 0.3.0-rc.3
+([security-review/](../security-review/)), described here at the time as
+independent (a description kept as history and not re-verified), has been
+completed: it and a
 follow-up review of the fixes reported 62 findings, ENC-SF-2026-033 to
 094, and all are fixed in this release candidate, several of them only
 partly (see "What is still open?"). Features are frozen; only fixes go in

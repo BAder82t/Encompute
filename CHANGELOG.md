@@ -1,7 +1,19 @@
 # Changelog
 
-## Unreleased (release/0.3)
+## 0.3.4 (dependency, image and CI updates)
 
+A narrow patch release of the 0.3 line. It carries the dependency, base
+image and Python lock updates made on `release/0.3` since 0.3.3, the
+re-checked dependency exceptions, CI and packaging changes, and corrected
+documentation. Encompute's own security code is not changed: the only change
+under `crates/*/src` is the adaptation to the jsonwebtoken 12 API in the
+control plane's development-token path (below). No API, artifact format,
+database schema or migration changes. The residual limits of advisory
+GHSA-rm8x-939m-3fgp and of 0.3.3 still apply.
+
+- **Rust patch updates.** `heapless` 0.9.4 (RUSTSEC-2026-0574 to
+  RUSTSEC-2026-0582), `rustix` 1.1.6 (RUSTSEC-2026-0486) and `tokio` 1.53.3
+  (RUSTSEC-2026-0386). These advisories are rated unsound.
 - **Dependency advisories.** `curve25519-dalek` 5.1.0 (RUSTSEC-2026-0620),
   `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650, -0659), `url` 2.5.9
   (RUSTSEC-2026-0592), `rustls-webpki` 0.103.17 (RUSTSEC-2026-0382),
@@ -23,6 +35,34 @@
   brings `certifi` 2026.11.20 (PYSEC-2026-4320), `filelock` 4.4.2, and
   patch releases of `charset-normalizer`, `idna`, `packaging`, `pyyaml` and
   `regex`.
+- **Dependency exceptions re-checked.** Every entry in
+  `security/exceptions.toml` was checked again against the code, the locks
+  and the public advisories. 42 entries are kept (3 critical, 21 high, 18
+  medium; 40 `not_affected`, 2 `accepted_risk`), all added 2026-12-11 and
+  expiring 2027-03-29, and approved as one set on 2026-12-11. Five low
+  `torch` entries are removed (low findings are reported, never blocking).
+  The training image stays on PyTorch 2.3.1 and Transformers 4.46.3. A later
+  release is needed before the exceptions expire.
+- **CI.** The macOS OpenFHE jobs of the CI and release workflows run on
+  `macos-15`: GitHub no longer runs its `macos-14` image.
+- **PyPI workflow (manual).** `scripts/release/build-manylinux-wheel.sh`
+  builds the Linux wheel from a git ref inside the pinned `manylinux_2_28`
+  image and can install and test it in two clean containers; it installs
+  the whole pinned Rust toolchain first. `.github/workflows/pypi.yml` runs
+  only by hand for a published release tag: it builds, tests and audits that
+  Linux wheel, verifies the Sigstore signature of the release's macOS wheel,
+  and with `publish=true` uploads both after approval. The release workflow's
+  own wheels are unchanged (the Linux wheel is still built on Ubuntu 24.04
+  and tagged `manylinux_2_38`). `pyproject.toml` gains project URLs.
+- **Documentation.** The README is short; its previous text is in
+  `docs/guide.md`. The README, the guide, `SECURITY.md`, `KNOWN_LIMITATIONS.md`
+  and the security findings page say that advisory GHSA-rm8x-939m-3fgp came
+  from the maintainers' internal review, which was AI-assisted and is not an
+  independent audit, and that earlier descriptions of the 0.3.0-rc.3 review
+  as independent or external are kept as history and have not been
+  re-verified. The support matrix names release 0.3.4. The upgrade target is
+  0.3.4.
+- Version 0.3.4 and lockfiles.
 
 ## 0.3.3 (test harness and rehearsal; first supported release of the 0.3.1 fixes)
 

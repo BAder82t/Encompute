@@ -2,8 +2,11 @@
 
 This page says how Encompute handles a security finding: from the report,
 through the fix, to the regression test that keeps it fixed. It applies to
-findings from the independent security review, from internal review, and
-from outside reporters.
+findings from the review of 0.3.0-rc.3 (described at the time as
+independent; that description is kept as history and has not been
+re-verified), from internal review (advisory GHSA-rm8x-939m-3fgp came from
+the maintainers' internal review, which was AI-assisted and is not an
+independent audit), and from outside reporters.
 
 The threat model is [threat-model.md](threat-model.md). The cryptographic
 design is [cryptography.md](cryptography.md). The review package is
@@ -173,9 +176,11 @@ yet released.
 | ENC-SF-2026-031 | A stale CKKS bootstrapping error message | Informational | encompute-ckks (`params.rs`) | fixed | @BAder82t | 2026-09-27 | 2026-09-27 | — | `661fec0` (directly on main) | None: message text only | None fits: a wording error with no security property | errors.md |
 | ENC-SF-2026-032 | Resuming fine-tuning after the aggregation coordinator was killed once parties had joined the round reused its SecAgg sequence; the parties refused it as a replay and the resume could not proceed. Fails closed: nothing released, nothing charged | Low | encompute.torch (`finetune.py`) | fixed | @BAder82t | 2026-09-28 | 2026-09-28 | — | release/0.3 (rc.4) | `python/tests/test_finetune_crash.py::test_crash_then_recover_and_resume[kill-coordinator-after-join-False]` | Covered by the fine-tuning crash-recovery invariant | CHANGELOG |
 
-## Independent review of 0.3.0-rc.3 (2026-09-28)
+## Review of 0.3.0-rc.3 (2026-09-28)
 
-An external adversarial review of tag `v0.3.0-rc.3` reported 55 findings:
+An adversarial review of tag `v0.3.0-rc.3` reported 55 findings. It was
+described at the time as external and independent; that description is kept
+as history and has not been re-verified. The findings:
 5 High, 15 Medium, 30 Low and 5 Informational, counting grouped items as
 one. The review's own ID is given in brackets after each title. Owner of all: @BAder82t. All were
 reported and confirmed on 2026-09-28. The fixes are on
@@ -253,7 +258,8 @@ confirmed on 2026-09-29.
 ## Found after 0.3.0 (fixed in 0.3.3)
 
 The fixes were made in the source tagged 0.3.1, were carried unchanged
-through the failed 0.3.2 attempt, and are shipped in 0.3.3.
+through the failed 0.3.2 attempt, and are shipped in 0.3.3 and,
+unchanged, in 0.3.4.
 0.3.1 and 0.3.2 were failed release attempts (no signed artifacts and no
 GitHub release; their tags are kept only as evidence) and must not be used;
 the first supported release containing the fixes is 0.3.3.

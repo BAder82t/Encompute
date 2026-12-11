@@ -55,18 +55,19 @@ license for commercial use of its technology. The script
 `scripts/audit-commercial-build.sh` is used to make sure that no code from
 TFHE-rs is linked into a production build.
 
-> **Security update: use v0.3.3.** The current supported release is
-> [`v0.3.3`](https://github.com/BAder82t/Encompute/releases/tag/v0.3.3).
+> **Security update: use v0.3.4.** The current supported release is
+> [`v0.3.4`](https://github.com/BAder82t/Encompute/releases/tag/v0.3.4).
 > Security advisory
 > [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
 > (medium) covers privacy-budget accounting and governance-state rollback
 > protection in the control plane. Per the advisory, `encompute-control`
 > `>= 0.3.0-rc.1, < 0.3.1` is affected (the supported stable version
 > affected is 0.3.0, and the four 0.3.0 release candidates share the flaws);
-> the fixed version is 0.3.3. `v0.3.1` and `v0.3.2` were incomplete,
+> the fixed version is 0.3.3, and 0.3.4 (dependency, image and CI updates)
+> contains the same fixes. `v0.3.1` and `v0.3.2` were incomplete,
 > unsupported release attempts: they have no completed GitHub release or
 > signed release artifacts, and their container image tags must not be used.
-> Upgrade to v0.3.3.
+> Upgrade to v0.3.4.
 
 ## Install
 
@@ -75,9 +76,9 @@ Encompute. The wheels require Python 3.11 or later. The Linux wheel requires
 glibc 2.38 or later (for example Ubuntu 24.04). Encompute is not on PyPI yet.
 
 ```sh
-R=https://github.com/BAder82t/Encompute/releases/download/v0.3.3
-pip install numpy $R/encompute-0.3.3-cp311-abi3-macosx_11_0_arm64.whl      # macOS arm64
-pip install numpy $R/encompute-0.3.3-cp311-abi3-manylinux_2_38_x86_64.whl  # Linux x86_64
+R=https://github.com/BAder82t/Encompute/releases/download/v0.3.4
+pip install numpy $R/encompute-0.3.4-cp311-abi3-macosx_11_0_arm64.whl      # macOS arm64
+pip install numpy $R/encompute-0.3.4-cp311-abi3-manylinux_2_38_x86_64.whl  # Linux x86_64
 ```
 
 The wheels are signed, see [verifying a release](docs/verify-release.md). To
@@ -125,7 +126,7 @@ The full tables and the commands to reproduce them are in
 
 ## Status
 
-`v0.3.3` is the current supported release. Attested key release on Google
+`v0.3.4` is the current supported release. Attested key release on Google
 Confidential Space has been rehearsed locally and in CI. A live run on GCP is
 pending.
 
@@ -138,14 +139,14 @@ matrices in this repository are not independent external audits. Earlier
 documents describe a review of 0.3.0-rc.3 as independent or external; those
 descriptions are kept as history and have not been re-verified. Findings from
 earlier reviews are kept in [docs/security-findings.md](docs/security-findings.md).
-v0.3.3 has documented residual limits: see [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)
+v0.3.4 has the documented residual limits of v0.3.3: see [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)
 and the advisory's "What 0.3.3 does not fix".
 
 What is supported is in the [support matrix](docs/support-matrix.md) and what
 Encompute does not do is in the [known limitations](KNOWN_LIMITATIONS.md).
 See also the [threat model](docs/threat-model.md),
 [cryptography](docs/cryptography.md), [API stability](docs/api-stability.md),
-[release notes](docs/release-notes-0.3.3.md) and [changelog](CHANGELOG.md).
+[release notes](docs/release-notes-0.3.4.md) and [changelog](CHANGELOG.md).
 
 ## License
 
