@@ -178,7 +178,7 @@ them:
 | group | 0.14.0 | MIT/Apache-2.0 |
 | hash32 | 0.3.1 | MIT OR Apache-2.0 |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 |
-| heapless | 0.9.3 | MIT OR Apache-2.0 |
+| heapless | 0.9.4 | MIT OR Apache-2.0 |
 | heck | 0.5.0 | MIT OR Apache-2.0 |
 | hex | 0.4.3 | MIT OR Apache-2.0 |
 | hkdf | 0.12.4 | MIT OR Apache-2.0 |
@@ -293,7 +293,7 @@ them:
 | time-macros | 0.2.32 | MIT OR Apache-2.0 |
 | tinystr | 0.8.4 | Unicode-3.0 |
 | tinyvec | 1.13.3 | Zlib OR Apache-2.0 OR MIT |
-| tokio | 1.53.1 | MIT |
+| tokio | 1.53.3 | MIT |
 | tokio-postgres | 0.7.18 | MIT OR Apache-2.0 |
 | tokio-util | 0.7.19 | MIT |
 | typenum | 1.20.1 | MIT OR Apache-2.0 |
@@ -1056,7 +1056,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-#### 53 file(s): base64 0.22.1 (LICENSE-APACHE), base64 0.23.1 (LICENSE-APACHE), bitflags 2.13.2 (LICENSE-APACHE), bumpalo 3.20.3 (LICENSE-APACHE), cfg-if 1.0.5 (LICENSE-APACHE), curve25519-dalek-derive 0.1.1 (LICENSE-APACHE), displaydoc 0.2.7 (LICENSE-APACHE), equivalent 1.0.2 (LICENSE-APACHE), ff 0.14.0 (LICENSE-APACHE), form_urlencoded 1.2.3 (LICENSE-APACHE), group 0.14.0 (LICENSE-APACHE), hash32 0.3.1 (LICENSE-APACHE), hashbrown 0.17.1 (LICENSE-APACHE), heapless 0.9.3 (LICENSE-APACHE), heck 0.5.0 (LICENSE-APACHE), idna 1.1.0 (LICENSE-APACHE), idna_adapter 1.2.2 (LICENSE-APACHE), indexmap 2.14.2 (LICENSE-APACHE), js-sys 0.3.105 (LICENSE-APACHE), lock_api 0.4.14 (LICENSE-APACHE), log 0.4.34 (LICENSE-APACHE), num-bigint 0.4.8 (LICENSE-APACHE), num-bigint 0.5.1 (LICENSE-APACHE), num-integer 0.1.47 (LICENSE-APACHE), num-rational 0.4.2 (LICENSE-APACHE), num-traits 0.2.19 (LICENSE-APACHE), once_cell 1.21.4 (LICENSE-APACHE), parking_lot 0.12.5 (LICENSE-APACHE), parking_lot_core 0.9.12 (LICENSE-APACHE), percent-encoding 2.3.2 (LICENSE-APACHE), postgres 0.19.14 (LICENSE-APACHE), postgres-protocol 0.6.12 (LICENSE-APACHE), postgres-types 0.2.14 (LICENSE-APACHE), rsa 0.10.0 (LICENSE-APACHE), rustls 0.23.46 (LICENSE-APACHE), scopeguard 1.2.0 (LICENSE-APACHE), smallvec 1.16.1 (LICENSE-APACHE), socket2 0.6.5 (LICENSE-APACHE), stable_deref_trait 1.2.1 (LICENSE-APACHE), tokio-postgres 0.7.18 (LICENSE-APACHE), unicode-bidi 0.3.18 (LICENSE-APACHE), unicode-normalization 0.1.25 (LICENSE-APACHE), unicode-properties 0.1.4 (LICENSE-APACHE), url 2.5.9 (LICENSE-APACHE), wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-APACHE), wasi 0.14.7+wasi-0.2.4 (LICENSE-APACHE), wasip2 1.0.4+wasi-0.2.12 (LICENSE-APACHE), wasm-bindgen 0.2.128 (LICENSE-APACHE), wasm-bindgen-macro 0.2.128 (LICENSE-APACHE), wasm-bindgen-macro-support 0.2.128 (LICENSE-APACHE), wasm-bindgen-shared 0.2.128 (LICENSE-APACHE), web-sys 0.3.105 (LICENSE-APACHE), wit-bindgen 0.57.1 (LICENSE-APACHE)
+#### 53 file(s): base64 0.22.1 (LICENSE-APACHE), base64 0.23.1 (LICENSE-APACHE), bitflags 2.13.2 (LICENSE-APACHE), bumpalo 3.20.3 (LICENSE-APACHE), cfg-if 1.0.5 (LICENSE-APACHE), curve25519-dalek-derive 0.1.1 (LICENSE-APACHE), displaydoc 0.2.7 (LICENSE-APACHE), equivalent 1.0.2 (LICENSE-APACHE), ff 0.14.0 (LICENSE-APACHE), form_urlencoded 1.2.3 (LICENSE-APACHE), group 0.14.0 (LICENSE-APACHE), hash32 0.3.1 (LICENSE-APACHE), hashbrown 0.17.1 (LICENSE-APACHE), heapless 0.9.4 (LICENSE-APACHE), heck 0.5.0 (LICENSE-APACHE), idna 1.1.0 (LICENSE-APACHE), idna_adapter 1.2.2 (LICENSE-APACHE), indexmap 2.14.2 (LICENSE-APACHE), js-sys 0.3.105 (LICENSE-APACHE), lock_api 0.4.14 (LICENSE-APACHE), log 0.4.34 (LICENSE-APACHE), num-bigint 0.4.8 (LICENSE-APACHE), num-bigint 0.5.1 (LICENSE-APACHE), num-integer 0.1.47 (LICENSE-APACHE), num-rational 0.4.2 (LICENSE-APACHE), num-traits 0.2.19 (LICENSE-APACHE), once_cell 1.21.4 (LICENSE-APACHE), parking_lot 0.12.5 (LICENSE-APACHE), parking_lot_core 0.9.12 (LICENSE-APACHE), percent-encoding 2.3.2 (LICENSE-APACHE), postgres 0.19.14 (LICENSE-APACHE), postgres-protocol 0.6.12 (LICENSE-APACHE), postgres-types 0.2.14 (LICENSE-APACHE), rsa 0.10.0 (LICENSE-APACHE), rustls 0.23.46 (LICENSE-APACHE), scopeguard 1.2.0 (LICENSE-APACHE), smallvec 1.16.1 (LICENSE-APACHE), socket2 0.6.5 (LICENSE-APACHE), stable_deref_trait 1.2.1 (LICENSE-APACHE), tokio-postgres 0.7.18 (LICENSE-APACHE), unicode-bidi 0.3.18 (LICENSE-APACHE), unicode-normalization 0.1.25 (LICENSE-APACHE), unicode-properties 0.1.4 (LICENSE-APACHE), url 2.5.9 (LICENSE-APACHE), wasi 0.11.1+wasi-snapshot-preview1 (LICENSE-APACHE), wasi 0.14.7+wasi-0.2.4 (LICENSE-APACHE), wasip2 1.0.4+wasi-0.2.12 (LICENSE-APACHE), wasm-bindgen 0.2.128 (LICENSE-APACHE), wasm-bindgen-macro 0.2.128 (LICENSE-APACHE), wasm-bindgen-macro-support 0.2.128 (LICENSE-APACHE), wasm-bindgen-shared 0.2.128 (LICENSE-APACHE), web-sys 0.3.105 (LICENSE-APACHE), wit-bindgen 0.57.1 (LICENSE-APACHE)
 
 ```
 Apache License
@@ -3768,7 +3768,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-#### 1 file(s): heapless 0.9.3 (LICENSE-MIT)
+#### 1 file(s): heapless 0.9.4 (LICENSE-MIT)
 
 ```
 Copyright (c) 2017 Jorge Aparicio
@@ -6968,7 +6968,7 @@ Permission is granted to anyone to use this software for any purpose, including 
 3. This notice may not be removed or altered from any source distribution.
 ```
 
-#### 2 file(s): tokio 1.53.1 (LICENSE), tokio-util 0.7.19 (LICENSE)
+#### 2 file(s): tokio 1.53.3 (LICENSE), tokio-util 0.7.19 (LICENSE)
 
 ```
 MIT License
