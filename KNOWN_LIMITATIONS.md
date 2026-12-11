@@ -532,7 +532,8 @@ the advisory's residuals only; the complete list for v0.3.3 is the
   the exact advisory, package and installed version, each with the
   analysis that the code is unreachable, the controls that keep it so, an
   upstream tracking link and an expiry (`security/exceptions.toml`). They
-  expire on 2026-12-31, which forces the upgrade planned for 0.4.
+  were checked again on 2026-12-11 and expire on 2027-03-29, which forces
+  the upgrade, planned on `main` (then the 0.4 line) before that date.
 - **The plan validator is only partly independent.** It recomputes the
   program's semantics and applies its own floor of core requirements, but
   its exact-equality check still uses the planner's own derivation.
