@@ -7,14 +7,17 @@ not changed: the one change under `crates/*/src` adapts the control plane's
 development-token code to the jsonwebtoken 12 API (see "Development tokens"
 below); everything else there, including the anchor, the privacy accounting,
 the key brokers and the governance checks, is the code of 0.3.3. No API,
-artifact format, database schema or migration changes. 0.3.3 and 0.3.0 are not modified: their tags, artifacts
+artifact format, database schema or migration changes. A compiled artifact (`.encompute`) records the
+version of Encompute that compiled it, so 0.3.4 refuses one compiled by 0.3.3 (`error[ENC1401]: manifest.json differs from what this Encompute writes; recompile the artifact`)
+until it is recompiled with `encompute compile`. Receipts, the state anchor and development tokens written by
+0.3.3 were checked to verify under 0.3.4. 0.3.3 and 0.3.0 are not modified: their tags, artifacts
 and digests stay as published.
 
 ## Who should upgrade
 
 0.3.4 is the current supported release and supersedes 0.3.3. Upgrade from
-0.3.3 to get the dependency and base image fixes; there is no migration and
-no operator action (see
+0.3.3 to get the dependency and base image fixes; there is no database
+migration, but recompile your compiled artifacts (`.encompute`) with 0.3.4 (see
 [Upgrading from 0.3.3 to 0.3.4](deployment.md#upgrading-from-033-to-034)).
 From 0.3.0, follow
 [Upgrading from 0.3.0 to 0.3.3](deployment.md#upgrading-from-030-to-033-security-upgrade)

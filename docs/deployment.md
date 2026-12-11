@@ -240,8 +240,11 @@ migrate` reports schema version 4 before and after.
 1. Back up the database and the anchor, together, as for any upgrade (step 1
    of the next section).
 2. Replace the 0.3.3 binaries or images with 0.3.4 and start them. There is
-   no migration and no operator action.
-3. In development mode only: an empty `ENCOMPUTE_DEV_TOKEN_SECRET` is now
+   no database migration.
+3. Recompile your compiled artifacts (`.encompute`) with 0.3.4 (`encompute
+   compile`): an artifact records the version that compiled it, and 0.3.4
+   refuses one compiled by 0.3.3 with ENC1401.
+4. In development mode only: an empty `ENCOMPUTE_DEV_TOKEN_SECRET` is now
    refused when development tokens are signed or checked. Set a non-empty
    secret. Production mode refuses development tokens, as before.
 

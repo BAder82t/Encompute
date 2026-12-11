@@ -8,7 +8,8 @@ re-checked dependency exceptions, CI and packaging changes, and corrected
 documentation. Encompute's own security code is not changed: the only change
 under `crates/*/src` is the adaptation to the jsonwebtoken 12 API in the
 control plane's development-token path (below). No API, artifact format,
-database schema or migration changes. The residual limits of advisory
+database schema or migration changes. Compiled artifacts (`.encompute`) record the version that
+compiled them: recompile them with 0.3.4 (it refuses one compiled by 0.3.3 with ENC1401). The residual limits of advisory
 GHSA-rm8x-939m-3fgp and of 0.3.3 still apply.
 
 - **Rust patch updates.** `heapless` 0.9.4 (RUSTSEC-2026-0574 to

@@ -46,7 +46,7 @@ see [support-matrix.md](support-matrix.md). For API and CLI stability, see
 
 | Change | What we promise |
 |---|---|
-| Patch release (0.3.x) | No format changes. Everything written by 0.3.y reads in 0.3.z. |
+| Patch release (0.3.x) | No format changes: the database, receipts, bundles and the state anchor written by 0.3.y read in 0.3.z. A compiled artifact records the version of Encompute that compiled it, so it is recompiled after each release (ENC1401). |
 | Minor release (0.4, 0.5, …) before 1.0 | Formats may change. Each change is listed in the CHANGELOG under "Breaking", with its migration. Signed evidence from the previous minor release stays verifiable. |
 | 1.0 and later | Readers accept the current and the previous major version of every format. |
 
@@ -310,6 +310,7 @@ development-token change below.
 | Artifact | What changed | What to do |
 |---|---|---|
 | Database, state anchor, privacy ledgers | Nothing | Nothing: there is no migration. Back up the database and the anchor before the upgrade, as for any upgrade |
+| Compiled artifacts (`.encompute`) | They record the version that compiled them, now 0.3.4: 0.3.4 refuses one compiled by 0.3.3 (ENC1401) | Recompile from the source with `encompute compile` (`program.eir` inside the artifact is the source of truth) |
 | Development tokens (`ENCOMPUTE_DEV_TOKEN_SECRET`, development mode only) | An empty secret is refused when development tokens are signed or checked (jsonwebtoken 12); 0.3.3 used the empty key | Set a non-empty secret. Production mode refuses development tokens, as before |
 | A 0.3.0 installation | The changes of 0.3.3 above | Follow [Changes in 0.3.3](#changes-in-033) and [the upgrade steps](deployment.md#upgrading-from-030-to-033-security-upgrade), installing 0.3.4 |
 | Going back to 0.3.3 | The formats are the same | Unsupported: it brings back the dependency and base image findings 0.3.4 fixes |
