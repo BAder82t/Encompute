@@ -1886,14 +1886,23 @@ pub fn witness_state(
 /// once written, so entries are never stale; the cache is emptied when it
 /// reaches [`NODE_CACHE_MAX`] entries.
 #[derive(Default)]
-pub struct NodeCache(std::sync::Mutex<HashMap<(String, u32, u64), Hash>>);
+pub struct NodeCache {
+    nodes: std::sync::Mutex<HashMap<(String, u32, u64), Hash>>,
+    queries: std::sync::atomic::AtomicU64,
+}
+
+impl NodeCache {
+    /// Statements that read tree nodes for inclusion proofs through this
+    /// cache (a page of them is one, however many events it holds). The
+    /// count belongs to the cache, and so to one control plane: tests that
+    /// share a process each count their own.
+    pub fn node_queries(&self) -> u64 {
+        self.queries.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
 
 /// The most subtrees [`NodeCache`] holds.
 pub const NODE_CACHE_MAX: usize = 50_000;
-
-/// Statements that read tree nodes for inclusion proofs (a page of them is
-/// one, however many events it holds).
-pub static NODE_QUERIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The events of `partition` in `(after, size]` (at most `limit`), each
 /// with its leaf hash and its inclusion proof in the first `size` events.
@@ -2024,7 +2033,7 @@ fn prove_events(
     let mut known: HashMap<(u32, u64), Hash> = HashMap::new();
     let mut missing = vec![];
     {
-        let held = cache.0.lock().unwrap_or_else(|e| e.into_inner());
+        let held = cache.nodes.lock().unwrap_or_else(|e| e.into_inner());
         for (l, i) in &needed {
             match held.get(&(partition.to_owned(), *l, *i)) {
                 Some(h) => {
@@ -2035,7 +2044,9 @@ fn prove_events(
         }
     }
     if !missing.is_empty() {
-        NODE_QUERIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        cache
+            .queries
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let levels: Vec<i32> = missing.iter().map(|(l, _)| *l as i32).collect();
         let idxs: Vec<i64> = missing.iter().map(|(_, i)| *i as i64).collect();
         for r in c
@@ -2051,7 +2062,7 @@ fn prove_events(
             let (l, i, h): (i32, i64, String) = (r.get(0), r.get(1), r.get(2));
             known.insert((l as u32, i as u64), parse_hash("tree node", &h)?);
         }
-        let mut held = cache.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut held = cache.nodes.lock().unwrap_or_else(|e| e.into_inner());
         if held.len() + missing.len() > NODE_CACHE_MAX {
             held.clear();
         }

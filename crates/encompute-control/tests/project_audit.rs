@@ -1285,16 +1285,15 @@ fn malformed_parameters_are_refused_and_empty_projects_answer_alike() {
 /// cached), pages are capped at 200 events, and a caller is limited.
 #[test]
 fn a_page_costs_a_bounded_number_of_statements() {
-    use std::sync::atomic::Ordering;
     let Some(pa) = pa() else { return };
     let g = &pa.g;
     pa.events(pa.p(), "big", 3000);
     let url = |after: u64, limit: u64| {
         format!("/v1/projects/{}/audit?after={after}&limit={limit}", pa.p())
     };
-    let counter = || govlog::NODE_QUERIES.load(Ordering::Relaxed);
-    // Other tests run in this process in sequence only (one test binary,
-    // run alone here), so the counter is this test's.
+    // The counter belongs to this test's own control plane: the other tests
+    // of this binary run in parallel threads and cannot move it.
+    let counter = || g.t.control.node_cache.node_queries();
     let before = counter();
     let start = std::time::Instant::now();
     let page = g.t.ok(&g.tax_admin, "GET", &url(1000, 100000), None);
