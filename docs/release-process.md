@@ -41,7 +41,7 @@ Semantic versioning. Release candidates carry `-rc.N`:
 | first candidate | `v0.3.0-rc.1` | `0.3.0-rc.1` | `0.3.0rc1` |
 | next candidate | `v0.3.0-rc.2` | `0.3.0-rc.2` | `0.3.0rc2` |
 | release | `v0.3.0` | `0.3.0` | `0.3.0` |
-| patch | `v0.3.3` | `0.3.3` | `0.3.3` |
+| patch | `v0.3.4` | `0.3.4` | `0.3.4` |
 
 `v0.3.1` and `v0.3.2` exist only as failed release attempts. Neither has a
 GitHub release or signed artifacts. Their tags are immutable, kept as
@@ -60,7 +60,9 @@ supported (the public image tags `0.3.1` and `0.3.2` belong to them).
   proves the adversarial window or fails loudly as INCONCLUSIVE.
 
 `v0.3.3` carries the same product code with the corrected helper and the
-rehearsal below.
+rehearsal below. `v0.3.4`, the current release, adds dependency, container
+image and CI updates and the re-checked exceptions (expiring 2027-03-29) to
+the same security code.
 
 The Python version is the PEP 440 spelling of the same version.
 `scripts/release/check-version.sh <tag>` checks that the tag, `Cargo.toml`,
@@ -615,8 +617,8 @@ an encrypted CKKS evaluation. It also has to pass the commercial dependency
 audit.
 
 ```sh
-gh workflow run pypi.yml -f tag=v0.3.3                  # dry run
-gh workflow run pypi.yml -f tag=v0.3.3 -f publish=true  # upload, after approval
+gh workflow run pypi.yml -f tag=v0.3.4                  # dry run
+gh workflow run pypi.yml -f tag=v0.3.4 -f publish=true  # upload, after approval
 ```
 
 If we don't have `publish=true` we will just do a dry run and upload

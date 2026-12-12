@@ -1,9 +1,9 @@
 # Support matrix
 
 This is the one authoritative list of what Encompute supports, for release
-0.3.0. The README's status table is a
-summary of this page. If they disagree, this page wins, and the README is a
-bug.
+0.3.4 (the support statuses are those of 0.3.0; 0.3.3 and 0.3.4 did not
+change them). The README's status section points here. If they disagree,
+this page wins, and the README is a bug.
 
 ## Statuses
 

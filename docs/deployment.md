@@ -230,13 +230,34 @@ encrypted assets
   nothing. There is no fallback to local or plaintext keys. Production
   brokers refuse development stores.
 
+## Upgrading from 0.3.3 to 0.3.4
+
+0.3.4 updates dependencies, container base images and CI. It changes no
+database schema, API, wire format or anchor format, and it does not change
+the control plane's handling of ledgers, anchors or revocations: `encompute-control
+migrate` reports schema version 4 before and after.
+
+1. Back up the database and the anchor, together, as for any upgrade (step 1
+   of the next section).
+2. Replace the 0.3.3 binaries or images with 0.3.4 and start them. There is
+   no database migration.
+3. Recompile your compiled artifacts (`.encompute`) with 0.3.4 (`encompute
+   compile`): an artifact records the version that compiled it, and 0.3.4
+   refuses one compiled by 0.3.3 with ENC1401.
+4. In development mode only: an empty `ENCOMPUTE_DEV_TOKEN_SECRET` is now
+   refused when development tokens are signed or checked. Set a non-empty
+   secret. Production mode refuses development tokens, as before.
+
 ## Upgrading from 0.3.0 to 0.3.3 (security upgrade)
 
-The first supported release containing these fixes is 0.3.3. 0.3.1 and
+The first supported release containing these fixes is 0.3.3. The current
+release is 0.3.4, which has the same ledger, anchor and revocation code:
+from 0.3.0, install 0.3.4 wherever this section says 0.3.3; the steps are the
+same. 0.3.1 and
 0.3.2 were failed release attempts (no signed artifacts and no GitHub
 release; their tags are kept only as evidence, and the public `0.3.1` and
 `0.3.2` image tags belong to those attempts) and must not be used: do not
-upgrade to either, and if you built one from source, move to 0.3.3.
+upgrade to either, and if you built one from source, move to 0.3.4.
 
 0.3.3 changes no database schema, API, wire format or anchor format:
 `encompute-control migrate` reports schema version 4 before and after, and

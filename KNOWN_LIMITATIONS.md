@@ -25,7 +25,11 @@ Related: [support matrix](docs/support-matrix.md),
   judge it against; evaluating validity at execution time is planned. An
   authorization without a purpose or policy applies to every purpose or
   policy, and authorizations name no project.
-- **An independent security review of 0.3.0-rc.3 has reported.** Its
+- **No independent audit.** Advisory GHSA-rm8x-939m-3fgp came from the
+  maintainers' internal review, which was AI-assisted and is not an
+  independent audit. A security review of 0.3.0-rc.3 has reported; earlier
+  documents describe it as independent or external, and that description is
+  kept as history and has not been re-verified. Its
   55 findings, 7 more from a later review of their fixes
   (ENC-SF-2026-033 to 094), and the fixes are listed in
   [docs/security-findings.md](docs/security-findings.md). Some are only
@@ -345,7 +349,8 @@ Related: [support matrix](docs/support-matrix.md),
   upstream tracking link and an expiry (`security/exceptions.toml`). They
   were checked again on 2026-12-11 and expire on 2027-03-29; the upgrade
   lands on `main` before then, and this branch stays on PyTorch 2.3 and
-  Transformers 4.46. For the
+  Transformers 4.46. 0.3.4 ships with these exceptions, so a later release
+  is needed before 2027-03-29. For the
   Transformers regular-expression CVE (CVE-2025-3263) Encompute's loaders
   refuse a model `config.json` with a `configuration_files` list or over
   1 MiB; the library itself is not fixed, so other code that loads an
@@ -412,7 +417,7 @@ Related: [support matrix](docs/support-matrix.md),
   implemented; full database-writer TOCTOU resistance is NOT INDEPENDENTLY
   ESTABLISHED; the B3 limitation is unchanged (authority recreated under a
   new ID is not detected).
-- **Release boundary.** 0.3.3 strengthens externally anchored privacy accounting, revocation and denial operations against identified database rollback attacks. It does not provide comprehensive protection against every form of database-administrator compromise or independently authenticate every newly introduced authority record.
+- **Release boundary.** 0.3.3 strengthens externally anchored privacy accounting, revocation and denial operations against identified database rollback attacks. It does not provide comprehensive protection against every form of database-administrator compromise or independently authenticate every newly introduced authority record. 0.3.4 does not change the code behind this boundary.
 - **A ledger the anchor holds no genesis for refuses spends (ENC-SF-2026-412,
   fixed in 0.3.3).** If a crash or an anchor outage falls between a
   registration's commit and its anchoring (or a database writer inserts a
