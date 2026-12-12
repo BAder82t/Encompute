@@ -103,9 +103,12 @@ const MAX_SEQUENCE: u64 = (1 << 53) - 1;
 /// crashes can neither lose a round nor tear the file.
 ///
 /// A join also records, before contributing, its round's charge to the
-/// party's asset as `pending`, and keeps it until the round's receipt is
-/// recorded: a round that fails, is killed or whose receipt is withheld
-/// stays counted against the budget (fail-closed). An asset whose receipt
+/// party's asset as `pending`, and never drops it: the budget check counts
+/// it unless the ledger shown holds the round's own reservation with the
+/// same charge, so a round that fails, is killed or whose receipt is
+/// withheld stays counted (fail-closed), and no receipt, even one from a
+/// substitute ledger, erases it. The file grows by one entry per round.
+/// An asset whose receipt
 /// was refused is `unresolved`: no later join of a round charging it runs
 /// until the owner resolves it (advisory GHSA-j974-rrjp-mqwq).
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -191,10 +194,15 @@ impl JoinState {
     /// otherwise something wrote the state during the round, and writing
     /// over it could replace a newer checkpoint with an older or forked one.
     ///
-    /// Recorded, the round's pending charges are dropped: the ledger past
-    /// the new checkpoint counts them. Refused, every asset concerned is
-    /// marked unresolved, the round's pending charge stays counted, and the
-    /// error says so; the caller writes the state either way.
+    /// Recorded or refused, the round's pending charges stay: the advance
+    /// is checked, not that the new entries chain from the ledger shown, so
+    /// a substitute ledger at least two entries longer is recorded, and
+    /// dropping the charges on its word would let it erase them. A charge
+    /// stops counting separately only while the ledger shown to a join
+    /// holds the round's own reservation with the same charge
+    /// ([`encompute_runtime::dp::PendingCharge`]). Refused, every asset
+    /// concerned is also marked unresolved, and the error says so; the
+    /// caller writes the state either way.
     fn record_round(
         &mut self,
         round_id: &str,
@@ -237,11 +245,9 @@ impl JoinState {
             for (asset, cp) in charged {
                 self.record_checkpoint(asset, cp.clone())?;
             }
-            // Only a charge whose asset's checkpoint was recorded is retired:
-            // one the receipt does not show stays counted.
-            self.pending.retain(|p| {
-                p.round_id != round_id || !charged.iter().any(|(a, _)| a == &p.asset_id)
-            });
+            // The round's pending charges are kept: this checks how far the
+            // ledger advanced, not that it is the one shown, and a
+            // substitute long enough passes (review round 2, N1).
             return Ok(());
         }
         let mut msg = vec![];
@@ -1564,7 +1570,10 @@ mod tests {
     /// It used to be accepted with nothing recorded, so the release was
     /// never counted. Now it is refused, the asset is left unresolved, and
     /// the round's pending charge stays counted. A receipt that advances is
-    /// recorded and retires the pending charge of each asset it records.
+    /// recorded and also keeps every pending charge (review round 2, N1):
+    /// it may come from a substitute ledger long enough to pass, and only a
+    /// ledger shown to a later join that holds the round's own reservation
+    /// stands in for the charge.
     #[test]
     fn a_receipt_that_does_not_advance_the_checkpoint_is_refused_and_left_unresolved() {
         let fresh = || {
@@ -1612,16 +1621,28 @@ mod tests {
             assert!(st.unresolved["gradient-a"].contains("round r3"), "{case}");
             assert_eq!(st.pending, vec![pending("r3", "gradient-a")], "{case}");
         }
-        // Advancing: recorded, and the charge it records is retired; one of
-        // an asset the receipt does not show stays counted.
-        let mut st = fresh();
-        st.pending.push(pending("r3", "gradient-c"));
-        let checked = st.base.checkpoints.clone();
-        st.record_round("r3", &checked, &at4, &[("gradient-a".into(), cp(6, "r6"))])
+        // Advancing, even far past the ledger shown (a substitute at least
+        // two entries longer): recorded, and no charge is dropped, neither
+        // the one of the asset it records nor one it does not show.
+        for seq in [6, 40] {
+            let mut st = fresh();
+            st.pending.push(pending("r3", "gradient-c"));
+            let checked = st.base.checkpoints.clone();
+            st.record_round(
+                "r3",
+                &checked,
+                &at4,
+                &[("gradient-a".into(), cp(seq, "r"))],
+            )
             .unwrap();
-        assert_eq!(st.base.checkpoints["gradient-a"], cp(6, "r6"));
-        assert!(st.unresolved.is_empty());
-        assert_eq!(st.pending, vec![pending("r3", "gradient-c")]);
+            assert_eq!(st.base.checkpoints["gradient-a"], cp(seq, "r"));
+            assert!(st.unresolved.is_empty());
+            assert_eq!(
+                st.pending,
+                vec![pending("r3", "gradient-a"), pending("r3", "gradient-c")],
+                "a recorded receipt dropped a pending charge (receipt at {seq})"
+            );
+        }
     }
 
     /// Advisory GHSA-j974-rrjp-mqwq: a round's checkpoints are recorded by
