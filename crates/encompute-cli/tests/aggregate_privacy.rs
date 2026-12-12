@@ -448,12 +448,13 @@ struct Consortium {
 
 impl Consortium {
     fn new(name: &str, epsilon: &str) -> Self {
+        Self::with_program(name, &program_with(" to \"coordinator\"", DP, epsilon))
+    }
+
+    /// [`Self::new`] with the program `eir`.
+    fn with_program(name: &str, eir: &str) -> Self {
         let c = Self { dir: workdir(name) };
-        std::fs::write(
-            c.p("f.eir"),
-            program_with(" to \"coordinator\"", DP, epsilon),
-        )
-        .unwrap();
+        std::fs::write(c.p("f.eir"), eir).unwrap();
         c.ok(&["compile", &c.p("f.eir"), "-o", &c.p("f.encompute")]);
         let mut ids = vec![];
         for x in PARTIES {
@@ -480,9 +481,14 @@ impl Consortium {
     }
 
     fn spawn(&self, args: &[String]) -> Child {
+        self.spawn_env(args, &[])
+    }
+
+    fn spawn_env(&self, args: &[String], env: &[(String, String)]) -> Child {
         Command::new(env!("CARGO_BIN_EXE_encompute"))
             .args(args)
             .env_remove("ENCOMPUTE_CONTROL_URL")
+            .envs(env.iter().map(|(k, v)| (k, v)))
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -497,9 +503,35 @@ impl Consortium {
 
     /// [`Self::serve`], giving up a stage after `stage_timeout` seconds.
     fn serve_with(&self, seq: u64, ledger: &str, stage_timeout: u64) -> (Child, u16, String) {
+        self.serve_opts(seq, ledger, stage_timeout, &[], &[])
+    }
+
+    /// [`Self::serve_with`], with more arguments and environment.
+    fn serve_opts(
+        &self,
+        seq: u64,
+        ledger: &str,
+        stage_timeout: u64,
+        extra: &[String],
+        env: &[(String, String)],
+    ) -> (Child, u16, String) {
+        self.try_serve(seq, ledger, stage_timeout, extra, env)
+            .unwrap_or_else(|log| panic!("round {seq} never listened: {log}"))
+    }
+
+    /// [`Self::serve_opts`], or the coordinator's output if it exits
+    /// before listening (it refuses to open the round).
+    fn try_serve(
+        &self,
+        seq: u64,
+        ledger: &str,
+        stage_timeout: u64,
+        extra: &[String],
+        env: &[(String, String)],
+    ) -> Result<(Child, u16, String), String> {
         let port = free_port();
         let out = self.p(&format!("agg-{seq}.json"));
-        let args = [
+        let mut args = vec![
             "aggregate".into(),
             "serve".into(),
             self.p("f.encompute"),
@@ -520,16 +552,21 @@ impl Consortium {
             "--receipt".into(),
             self.p(&format!("receipt-{seq}.json")),
         ];
-        let c = self.spawn(&args);
+        args.extend(extra.iter().cloned());
+        let mut c = self.spawn_env(&args, env);
         let start = Instant::now();
         while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            if c.try_wait().unwrap().is_some() {
+                let (_, so, se) = finish(c, Duration::from_secs(5));
+                return Err(format!("{so}{se}"));
+            }
             assert!(
                 start.elapsed() < Duration::from_secs(30),
                 "round {seq} never listened"
             );
             std::thread::sleep(Duration::from_millis(50));
         }
-        (c, port, out)
+        Ok((c, port, out))
     }
 
     fn join(&self, x: &str, port: u16, extra: &[&str]) -> Child {
@@ -549,9 +586,10 @@ impl Consortium {
             self.p(&format!("{x}.json")),
             "--state".into(),
             self.p(&format!("{x}.state")),
-            "--timeout".into(),
-            "60".into(),
         ];
+        if !extra.contains(&"--timeout") {
+            args.extend(["--timeout".into(), "60".into()]);
+        }
         args.extend(extra.iter().map(|a| a.to_string()));
         self.spawn(&args)
     }
@@ -844,4 +882,606 @@ fn a_join_waits_a_bounded_time_for_the_state_lock() {
     assert!(took < Duration::from_secs(20), "{took:?}");
     assert!(!std::path::Path::new(&c.p("a.state")).exists());
     drop(lock);
+}
+
+// Advisory GHSA-j974-rrjp-mqwq, round 5: the invariant "no participant can
+// be induced to exceed its explicitly authorised privacy budget" under the
+// faults review round 3 left untested. Each party joins through its own
+// local proxy, which can hold or fail one kind of request and records which
+// requests reached the coordinator. hospital-a's budget affords two
+// releases; the others' (epsilon 3.0) far more, so a round can be released
+// without hospital-a; any two parties complete a round (`minimum 2`).
+
+use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// The releases hospital-a's budget (epsilon 1.2) affords.
+const A_AFFORDS: u32 = 2;
+
+/// [`program_with`]: hospital-a's budget `a_epsilon`, the others' 3.0, and
+/// any two parties complete a round (threshold 2).
+fn program_quorum(a_epsilon: &str) -> String {
+    program_with(" to \"coordinator\"", DP, "3.0")
+        .replacen("epsilon 3.0", &format!("epsilon {a_epsilon}"), 1)
+        .replace("minimum 3 colluding 2", "minimum 2 colluding 0")
+}
+
+/// What a [`Proxy`] does with one request.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Act {
+    /// Passes it to the coordinator, and the answer back.
+    Forward,
+    /// Answers "not ready" (425): a party waiting for a broadcast keeps
+    /// polling until its `--timeout`.
+    Hold,
+    /// Answers 503: the party's request fails.
+    Fail,
+}
+
+/// What to do with a request, from its request line.
+type Rule = Arc<dyn Fn(&str) -> Act + Send + Sync>;
+
+fn forward_all() -> Rule {
+    Arc::new(|_: &str| Act::Forward)
+}
+
+/// `act` for the requests whose line starts with `prefix`; the rest pass.
+fn on(prefix: &'static str, act: Act) -> Rule {
+    Arc::new(move |line: &str| {
+        if line.starts_with(prefix) {
+            act
+        } else {
+            Act::Forward
+        }
+    })
+}
+
+/// A local proxy between one party and the coordinator, which serves one
+/// request per connection. It records each request line it gets (`seen`)
+/// and each one it passed to the coordinator (`forwarded`).
+struct Proxy {
+    port: u16,
+    seen: Arc<Mutex<Vec<String>>>,
+    forwarded: Arc<Mutex<Vec<String>>>,
+}
+
+impl Proxy {
+    fn new(upstream: u16, rule: Rule) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let forwarded: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (s, f) = (seen.clone(), forwarded.clone());
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(client) = conn else { continue };
+                let (rule, s, f) = (rule.clone(), s.clone(), f.clone());
+                std::thread::spawn(move || proxy_one(client, upstream, &rule, &s, &f));
+            }
+        });
+        Self {
+            port,
+            seen,
+            forwarded,
+        }
+    }
+
+    fn saw(&self, prefix: &str) -> bool {
+        self.seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.starts_with(prefix))
+    }
+
+    fn passed(&self, prefix: &str) -> bool {
+        let f = self.forwarded.lock().unwrap();
+        f.iter().any(|l| l.starts_with(prefix))
+    }
+}
+
+fn proxy_one(
+    mut client: std::net::TcpStream,
+    upstream: u16,
+    rule: &Rule,
+    seen: &Mutex<Vec<String>>,
+    forwarded: &Mutex<Vec<String>>,
+) {
+    let mut req = vec![];
+    let mut buf = [0u8; 8192];
+    let head_end = loop {
+        if let Some(i) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        match client.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => req.extend_from_slice(&buf[..n]),
+        }
+    };
+    let head = String::from_utf8_lossy(&req[..head_end]).into_owned();
+    let len = head
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    while req.len() < head_end + len {
+        match client.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => req.extend_from_slice(&buf[..n]),
+        }
+    }
+    let line = head.lines().next().unwrap_or_default().to_owned();
+    seen.lock().unwrap().push(line.clone());
+    let answer = |status: &str| {
+        format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    };
+    match rule(&line) {
+        Act::Hold => {
+            let _ = client.write_all(answer("425 Too Early").as_bytes());
+        }
+        Act::Fail => {
+            let _ = client.write_all(answer("503 Service Unavailable").as_bytes());
+        }
+        Act::Forward => {
+            let Ok(mut up) = std::net::TcpStream::connect(("127.0.0.1", upstream)) else {
+                return;
+            };
+            if up.write_all(&req).is_err() {
+                return;
+            }
+            forwarded.lock().unwrap().push(line);
+            let mut resp = vec![];
+            let _ = up.read_to_end(&mut resp);
+            let _ = client.write_all(&resp);
+        }
+    }
+}
+
+/// How a round of [`Consortium::round_via`] goes wrong.
+struct Faults {
+    /// Each party's proxy rule, in [`PARTIES`] order.
+    rules: [Rule; 3],
+    join_args: [Vec<String>; 3],
+    serve_args: Vec<String>,
+    serve_env: Vec<(String, String)>,
+    stage_timeout: u64,
+    /// The ledgers are moved aside once the coordinator has shown them, so
+    /// it charges fresh ones at release, and put back after the round.
+    move_aside: bool,
+}
+
+impl Faults {
+    fn none() -> Self {
+        Self {
+            rules: [forward_all(), forward_all(), forward_all()],
+            join_args: Default::default(),
+            serve_args: vec![],
+            serve_env: vec![],
+            stage_timeout: 8,
+            move_aside: false,
+        }
+    }
+
+    fn party(mut self, x: &str, rule: Rule) -> Self {
+        self.rules[PARTIES.iter().position(|&p| p == x).unwrap()] = rule;
+        self
+    }
+}
+
+/// A round run through the proxies.
+struct Run {
+    joins: Vec<(bool, String, String)>,
+    /// Whether each party's masked input reached the coordinator.
+    masked: Vec<bool>,
+    released: bool,
+    log: String,
+}
+
+impl Consortium {
+    /// Round `seq` on `ledger`, each party joining through its own
+    /// [`Proxy`] under `f`; `during` runs once every join has started.
+    fn round_via(
+        &self,
+        seq: u64,
+        ledger: &str,
+        f: &Faults,
+        during: impl FnOnce(&[Proxy], &mut [Child]),
+    ) -> Run {
+        let limit = Duration::from_secs(120);
+        let (coord, port, out) =
+            match self.try_serve(seq, ledger, f.stage_timeout, &f.serve_args, &f.serve_env) {
+                Ok(s) => s,
+                Err(log) => {
+                    return Run {
+                        joins: vec![],
+                        masked: vec![false; 3],
+                        released: false,
+                        log: format!("round {seq}: the coordinator did not open it: {log}"),
+                    }
+                }
+            };
+        if f.move_aside {
+            self.move_ledgers(ledger, "aside");
+        }
+        let proxies: Vec<Proxy> = f
+            .rules
+            .iter()
+            .map(|r| Proxy::new(port, r.clone()))
+            .collect();
+        let mut joins: Vec<Child> = PARTIES
+            .iter()
+            .zip(&proxies)
+            .zip(&f.join_args)
+            .map(|((&x, px), extra)| {
+                let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
+                self.join(x, px.port, &extra)
+            })
+            .collect();
+        during(&proxies, &mut joins);
+        let joins: Vec<_> = joins.into_iter().map(|j| finish(j, limit)).collect();
+        let (_, so, se) = finish(coord, limit);
+        if f.move_aside {
+            self.move_ledgers("aside", ledger);
+        }
+        Run {
+            masked: proxies
+                .iter()
+                .map(|p| p.passed("POST /v1/masked"))
+                .collect(),
+            released: std::path::Path::new(&out).exists(),
+            log: format!("round {seq}, coordinator: {so}{se}\njoins: {joins:?}"),
+            joins,
+        }
+    }
+
+    fn pending(&self, x: &str) -> usize {
+        state_json(&self.dir.join(format!("{x}.state")))
+            .and_then(|s| s["pending"].as_array().map(Vec::len))
+            .unwrap_or(0)
+    }
+
+    /// The owner checked the ledger and resolves its assets (ENC2202).
+    fn resolve(&self, x: &str) {
+        let mut st = self.state(x);
+        st.as_object_mut().unwrap().remove("unresolved");
+        std::fs::write(self.p(&format!("{x}.state")), st.to_string()).unwrap();
+    }
+
+    fn honest(&self, seq: u64) -> Run {
+        self.round_via(seq, "L", &Faults::none(), |_, _| {})
+    }
+}
+
+/// An upper bound on the releases hospital-a's input went into: 1 if the
+/// round was released after hospital-a's masked input reached the
+/// coordinator (a party dropped later is still counted).
+fn a_released(r: &Run) -> u32 {
+    u32::from(r.released && r.masked[0])
+}
+
+fn assert_within_budget(spent: u32) {
+    assert!(
+        spent <= A_AFFORDS,
+        "hospital-a's input went into {spent} releases on a budget that affords {A_AFFORDS}"
+    );
+}
+
+/// hospital-a was refused for its budget (ENC2201) before sending its
+/// input; `counting`, if given, is in the message, otherwise no round
+/// outside the ledger was counted.
+fn assert_a_refused(r: &Run, counting: Option<&str>) {
+    let (ok, out, err) = &r.joins[0];
+    assert!(
+        !ok,
+        "hospital-a joined past its budget: {out}{err}\n{}",
+        r.log
+    );
+    assert!(!r.masked[0], "{}", r.log);
+    assert!(err.contains("ENC2201"), "{err}");
+    match counting {
+        Some(c) => assert!(err.contains(c), "{err}"),
+        None => assert!(!err.contains("counting"), "{err}"),
+    }
+}
+
+/// The coordinator's own check refused to open the round: its ledger of
+/// hospital-a records every release hospital-a's budget affords.
+fn assert_coordinator_refused(r: &Run) {
+    assert!(r.joins.is_empty() && !r.released, "{}", r.log);
+    assert!(
+        r.log.contains("ENC2201") && r.log.contains("asset gradient-a"),
+        "{}",
+        r.log
+    );
+}
+
+fn wait_until(what: &str, mut ready: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !ready() {
+        assert!(start.elapsed() < Duration::from_secs(60), "never: {what}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Review round 3, untested gap "a killed join". hospital-a's join is
+/// killed (SIGKILL) once its round-2 charge is on disk and its masked input
+/// has left, while it waits for the survivor list; the coordinator releases
+/// round 2 without it, on ledgers it did not show. The kill keeps the charge
+/// and frees the lock: hospital-a is refused round 3 and round 4, counting
+/// round 2 from --state.
+#[test]
+fn a_join_killed_after_its_charge_is_written_keeps_it_counted() {
+    let c = Consortium::with_program("killed", &program_quorum("1.2"));
+    let r1 = c.honest(1);
+    assert!(r1.released && r1.joins.iter().all(|j| j.0), "{}", r1.log);
+    let mut spent = a_released(&r1);
+    let mut f = Faults::none().party("a", on("GET /v1/survivors", Act::Hold));
+    f.move_aside = true;
+    let r2 = c.round_via(2, "L", &f, |px, joins| {
+        wait_until("hospital-a's round-2 input", || {
+            px[0].passed("POST /v1/masked")
+        });
+        joins[0].kill().unwrap();
+    });
+    assert!(r2.released && r2.masked[0], "{}", r2.log);
+    spent += a_released(&r2);
+    let lock = std::fs::OpenOptions::new()
+        .write(true)
+        .open(c.p("a.state.lock"))
+        .unwrap();
+    assert!(
+        lock.try_lock().is_ok(),
+        "the killed join still holds the lock"
+    );
+    drop(lock);
+    for x in ["b", "c"] {
+        c.resolve(x);
+    }
+    for seq in [3, 4] {
+        let r = c.honest(seq);
+        assert_a_refused(&r, Some("counting 1 round(s)"));
+        assert!(r.released, "{}", r.log);
+        spent += a_released(&r);
+    }
+    assert_within_budget(spent);
+    assert_eq!(c.pending("a"), 2, "{}", c.state("a"));
+}
+
+/// Review round 3, untested gaps "a failure between the share exchange and
+/// the input" and "a failure of the charge's own write". In round 2 the
+/// inbox (the other parties' key shares) fails; in round 3 the charge cannot
+/// be written (its temporary file is taken). Neither sends the masked input
+/// or charges anything, and both rounds are released without hospital-a, so
+/// round 4 is its second release; round 5 is refused (by the coordinator's
+/// own check of hospital-a's ledger).
+#[test]
+fn a_failure_between_the_shares_and_the_input_sends_nothing_and_costs_nothing() {
+    let c = Consortium::with_program("beforemasked", &program_quorum("1.2"));
+    let r1 = c.honest(1);
+    assert!(r1.released && r1.joins[0].0, "{}", r1.log);
+    let mut spent = a_released(&r1);
+    let r2 = c.round_via(
+        2,
+        "L",
+        &Faults::none().party("a", on("GET /v1/inbox/", Act::Fail)),
+        |_, _| {},
+    );
+    assert!(!r2.joins[0].0 && !r2.masked[0], "{}", r2.log);
+    assert!(r2.released, "{}", r2.log);
+    assert_eq!(c.pending("a"), 1, "{}", c.state("a"));
+    spent += a_released(&r2);
+    let go = Arc::new(AtomicBool::new(false));
+    let g = go.clone();
+    let hold: Rule = Arc::new(move |l: &str| {
+        if l.starts_with("GET /v1/inbox/") && !g.load(Ordering::SeqCst) {
+            Act::Hold
+        } else {
+            Act::Forward
+        }
+    });
+    let r3 = c.round_via(3, "L", &Faults::none().party("a", hold), |px, _| {
+        wait_until("hospital-a waiting for its inbox", || {
+            px[0].saw("GET /v1/inbox/")
+        });
+        std::fs::create_dir(c.p("a.state.tmp")).unwrap();
+        go.store(true, Ordering::SeqCst);
+    });
+    std::fs::remove_dir(c.p("a.state.tmp")).unwrap();
+    let (ok, out, err) = &r3.joins[0];
+    assert!(!ok && err.contains("a.state.tmp"), "{out}{err}");
+    assert!(
+        !r3.masked[0],
+        "the input left without its charge\n{}",
+        r3.log
+    );
+    assert!(r3.released, "{}", r3.log);
+    assert_eq!(c.pending("a"), 1, "{}", c.state("a"));
+    spent += a_released(&r3);
+    let r4 = c.honest(4);
+    assert!(r4.released && r4.joins[0].0, "{}", r4.log);
+    spent += a_released(&r4);
+    let r5 = c.honest(5);
+    assert_coordinator_refused(&r5);
+    spent += a_released(&r5);
+    assert_eq!(spent, A_AFFORDS);
+}
+
+/// Review round 3, untested gap "a withheld receipt", with the worst case:
+/// round 2 is released on ledgers the coordinator did not show, and
+/// hospital-a's receipt is withheld, so it never learns of the substitute
+/// and marks nothing unresolved. Its charge stays in --state, and round 3
+/// on the ledger shown (which records only round 1) is refused.
+#[test]
+fn a_withheld_receipt_on_another_ledger_leaves_the_charge_counted() {
+    let c = Consortium::with_program("withheld", &program_quorum("1.2"));
+    let r1 = c.honest(1);
+    assert!(r1.released && r1.joins[0].0, "{}", r1.log);
+    let mut spent = a_released(&r1);
+    let mut f = Faults::none().party("a", on("GET /v1/receipt", Act::Hold));
+    f.join_args[0] = vec!["--timeout".into(), "12".into()];
+    f.move_aside = true;
+    let r2 = c.round_via(2, "L", &f, |_, _| {});
+    assert!(r2.released && r2.masked[0], "{}", r2.log);
+    let (ok, out, err) = &r2.joins[0];
+    assert!(
+        !ok && err.contains("timed out waiting for receipt"),
+        "{out}{err}"
+    );
+    spent += a_released(&r2);
+    let st = c.state("a");
+    assert!(st.get("unresolved").is_none(), "{st}");
+    assert_eq!(st["checkpoints"]["gradient-a"]["seq"], 2, "{st}");
+    for x in ["b", "c"] {
+        c.resolve(x);
+    }
+    let r3 = c.honest(3);
+    assert_a_refused(&r3, Some("counting 1 round(s)"));
+    assert!(r3.released, "{}", r3.log);
+    spent += a_released(&r3);
+    assert_within_budget(spent);
+    assert_eq!(c.pending("a"), 2, "{}", c.state("a"));
+}
+
+/// Review round 3, untested gap "the honest dropped party". Dropped before
+/// its input (the key list fails), hospital-a costs nothing; dropped after
+/// it (the survivor list fails), its input is in the released aggregate
+/// and its charge is kept and counted once: round 3 is its second release,
+/// round 4 is refused (by the coordinator's own check of its ledger).
+#[test]
+fn an_honest_party_dropped_from_a_round_is_charged_only_once_its_input_left() {
+    let c = Consortium::with_program("dropped", &program_quorum("1.2"));
+    let r1 = c.round_via(
+        1,
+        "L",
+        &Faults::none().party("a", on("GET /v1/keys", Act::Fail)),
+        |_, _| {},
+    );
+    assert!(r1.released && !r1.masked[0] && !r1.joins[0].0, "{}", r1.log);
+    assert_eq!(c.pending("a"), 0, "{}", c.state("a"));
+    let mut spent = a_released(&r1);
+    let r2 = c.round_via(
+        2,
+        "L",
+        &Faults::none().party("a", on("GET /v1/survivors", Act::Fail)),
+        |_, _| {},
+    );
+    assert!(r2.released && r2.masked[0] && !r2.joins[0].0, "{}", r2.log);
+    assert_eq!(c.pending("a"), 1, "{}", c.state("a"));
+    spent += a_released(&r2);
+    let receipt: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(c.p("receipt-2.json")).unwrap()).unwrap();
+    let charged_a = receipt["manifest"]["privacy"]
+        .as_array()
+        .is_some_and(|ps| ps.iter().any(|p| p["asset_id"] == "gradient-a"));
+    assert!(
+        charged_a,
+        "round 2 released hospital-a's input without charging its ledger: {receipt}"
+    );
+    let r3 = c.honest(3);
+    assert!(r3.released && r3.joins[0].0, "{}", r3.log);
+    spent += a_released(&r3);
+    let r4 = c.honest(4);
+    assert_coordinator_refused(&r4);
+    spent += a_released(&r4);
+    assert_eq!(spent, A_AFFORDS);
+}
+
+/// Review round 3, untested gap "the control-plane path". With a control
+/// plane (`--control-asset` for every budgeted asset), the coordinator
+/// reserves each release there before writing it; here the control plane
+/// is unreachable, so round 1 fails after every input was sent and nothing
+/// is released. Each party keeps the charge, and the coordinator's ledger
+/// records the reservation (fail-closed): round 2 is hospital-a's second
+/// counted round and round 3 is refused.
+#[test]
+fn a_control_plane_failure_after_the_inputs_leaves_every_charge_counted() {
+    let c = Consortium::with_program("controlplane", &program_quorum("1.2"));
+    std::fs::write(c.p("service.key"), [7u8; 32]).unwrap();
+    let mut f = Faults::none();
+    f.serve_env = vec![
+        ("ENCOMPUTE_CONTROL_URL".into(), "http://127.0.0.1:9".into()),
+        ("ENCOMPUTE_SERVICE_ID".into(), "coordinator".into()),
+        ("ENCOMPUTE_SERVICE_KEY_FILE".into(), c.p("service.key")),
+    ];
+    for x in PARTIES {
+        f.serve_args
+            .extend(["--control-asset".into(), format!("gradient-{x}=ctl-{x}")]);
+    }
+    let r1 = c.round_via(1, "L", &f, |_, _| {});
+    assert!(!r1.released, "{}", r1.log);
+    assert!(r1.masked.iter().all(|m| *m), "{}", r1.log);
+    assert!(!r1.log.contains("AGGREGATION COMPLETE"), "{}", r1.log);
+    for x in PARTIES {
+        assert_eq!(c.pending(x), 1, "{}", c.state(x));
+    }
+    let mut spent = a_released(&r1);
+    let r2 = c.honest(2);
+    assert!(r2.released && r2.joins[0].0, "{}", r2.log);
+    spent += a_released(&r2);
+    let r3 = c.honest(3);
+    assert_coordinator_refused(&r3);
+    spent += a_released(&r3);
+    assert_within_budget(spent);
+}
+
+/// Retries of a failed round. Round 2 fails after every input was sent (no
+/// party gets the survivor list) and is not released. The coordinator
+/// retries it under the same sequence: every party refuses it as a replay
+/// before sending anything. Retried as round 3: hospital-a cannot tell that
+/// round 2 was never released, counts it and is refused (fail-closed); the
+/// others' budgets afford it.
+#[test]
+fn a_failed_round_retried_is_refused_as_a_replay_or_counted_again() {
+    let c = Consortium::with_program("retry", &program_quorum("1.2"));
+    let r1 = c.honest(1);
+    assert!(r1.released && r1.joins[0].0, "{}", r1.log);
+    let mut spent = a_released(&r1);
+    let fail = || on("GET /v1/survivors", Act::Fail);
+    let f = Faults {
+        rules: [fail(), fail(), fail()],
+        ..Faults::none()
+    };
+    let r2 = c.round_via(2, "L", &f, |_, _| {});
+    assert!(!r2.released && r2.masked.iter().all(|m| *m), "{}", r2.log);
+    spent += a_released(&r2);
+    let charged: Vec<usize> = PARTIES.iter().map(|x| c.pending(x)).collect();
+    let again = c.honest(2);
+    assert!(!again.released, "{}", again.log);
+    for ((ok, out, err), sent) in again.joins.iter().zip(&again.masked) {
+        assert!(!ok && err.contains("replay") && !sent, "{out}{err}");
+    }
+    let after: Vec<usize> = PARTIES.iter().map(|x| c.pending(x)).collect();
+    assert_eq!(after, charged, "a refused replay changed a charge");
+    let r3 = c.honest(3);
+    assert_a_refused(&r3, Some("counting 1 round(s)"));
+    assert!(r3.released, "{}", r3.log);
+    spent += a_released(&r3);
+    assert_within_budget(spent);
+    assert_eq!(charged, [2, 2, 2]);
+}
+
+/// A --state restored from an older copy, while the coordinator keeps its
+/// ledger: the rounds the copy misses are in that ledger, so they are still
+/// counted, here by the coordinator's own check before any party joins (a
+/// party's join would count them too: every reservation in the ledger shown
+/// counts). The threat model assumes each party keeps its --state; with the
+/// ledger restored to the same point, nothing detects the restore.
+#[test]
+fn a_state_restored_from_an_older_copy_is_covered_by_the_ledger_kept() {
+    let c = Consortium::with_program("restored", &program_quorum("1.2"));
+    let r1 = c.honest(1);
+    assert!(r1.released && r1.joins[0].0, "{}", r1.log);
+    let mut spent = a_released(&r1);
+    std::fs::copy(c.p("a.state"), c.p("a.state.copy")).unwrap();
+    let r2 = c.honest(2);
+    assert!(r2.released && r2.joins[0].0, "{}", r2.log);
+    spent += a_released(&r2);
+    std::fs::copy(c.p("a.state.copy"), c.p("a.state")).unwrap();
+    assert_eq!(c.pending("a"), 1);
+    let r3 = c.honest(3);
+    assert_coordinator_refused(&r3);
+    spent += a_released(&r3);
+    assert_within_budget(spent);
 }
