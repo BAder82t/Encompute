@@ -19,7 +19,9 @@ use encompute_verification::canonical::canonical_json;
 use encompute_verification::{hex, unhex};
 
 use crate::accountant::gaussian_rho;
-use crate::ledger::{Genesis, Ledger, LedgerView, PrivacyEvent, ScopeRef, LEDGER_VERSION};
+use crate::ledger::{
+    Genesis, Ledger, LedgerView, PendingCharge, PrivacyEvent, ScopeRef, LEDGER_VERSION,
+};
 use crate::sampler::{discrete_gaussian, Csprng, CSPRNG};
 use crate::scoped::LINKAGE_NONE;
 use crate::tagged;
@@ -279,8 +281,38 @@ impl ReleaseSpec {
         Ok(())
     }
 
+    /// The charge this release makes to `c`, as a data owner records it
+    /// before contributing (advisory GHSA-j974-rrjp-mqwq).
+    pub fn pending(&self, c: &Charged) -> Result<PendingCharge> {
+        Ok(PendingCharge {
+            round_id: self.round_id.clone(),
+            asset_id: c.asset_id.clone(),
+            privacy_policy_id: self.privacy_policy_id.clone(),
+            event_id: self.event_id(&c.asset_id),
+            sensitivity: sensitivity(
+                &c.budget.unit,
+                &self.mechanism,
+                &self.codec,
+                self.vector_len,
+            ),
+            sigma2: sigma2(&self.mechanism, &self.codec)?,
+            sampling_rate: self.mechanism.sampling_rate,
+        })
+    }
+
     /// Refuses the release if `view` (the ledger of `c`) cannot afford it.
     pub fn check(&self, c: &Charged, view: &LedgerView) -> Result<()> {
+        self.check_pending(c, view, &[])
+    }
+
+    /// [`Self::check`], also counting `pending` charges the ledger does not
+    /// record.
+    pub fn check_pending(
+        &self,
+        c: &Charged,
+        view: &LedgerView,
+        pending: &[PendingCharge],
+    ) -> Result<()> {
         if view.genesis != self.genesis(c) {
             return Err(Error::new(
                 Code::PrivacyLedger,
@@ -290,7 +322,7 @@ impl ReleaseSpec {
                 ),
             ));
         }
-        view.check(self.rho(c)?, self.mechanism.sampling_rate)
+        view.check_pending(pending, self.rho(c)?, self.mechanism.sampling_rate)
             .map(|_| ())
     }
 }
