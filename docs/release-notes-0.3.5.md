@@ -136,8 +136,7 @@ These limits remain, and are listed in
   asset, has no checkpoint to compare. First use is trusted.
 - **A budget belongs to an asset ID under one privacy policy**, not to the
   records behind it.
-- The control plane's own enforcement was not part of this fix, and its
-  database-backed tests are for the release gate.
+- The control plane's own enforcement is unchanged by this fix.
 - The residual limits of 0.3.3 and 0.3.4 still apply (see the
   [0.3.4 notes](release-notes-0.3.4.md)).
 

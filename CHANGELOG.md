@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.5 — 2026-12-12 (security fix: the privacy budget of `aggregate join`)
+## 0.3.5 (security fix: the privacy budget of `aggregate join`)
 
 A security release of the 0.3 line. It fixes advisory GHSA-j974-rrjp-mqwq
 (below) and changes nothing else: dependencies, base images, locks and the
@@ -88,8 +88,8 @@ the fix was an AI-assisted internal review, not an independent audit.
   whole single-host environment, or a coordinator rolling back to match,
   with enough colluding parties), nothing detects it and spent budget is
   spent again; a test of the fix (kept as a patch, not in the suite) measured
-  one party's input going into three releases on a budget of two. Keep `--state` out of restorable backups, or never
-  restore it to an older copy. The threat model assumes each party keeps its
+  one party's input going into three releases on a budget of two. Keep
+  `--state` out of restorable backups, or never restore it to an older copy. The threat model assumes each party keeps its
   `--state`. Closing this needs an anchor for `--state` outside its own
   failure domain, which is design work for a later release.
 

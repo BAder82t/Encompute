@@ -602,9 +602,9 @@ stated.
 
 ## Found after 0.3.4 (fixed in 0.3.5)
 
-Advisory GHSA-j974-rrjp-mqwq. The fix was reviewed in five rounds of
-AI-assisted internal review by the maintainers; this is not an independent
-audit. Confirmed on 2026-12-12 by executed runs of
+Advisory GHSA-j974-rrjp-mqwq. The fix was reviewed internally by the
+maintainers, with AI assistance, in three review rounds, and tested again
+under injected faults; this is not an independent audit. Confirmed on 2026-12-12 by executed runs of
 the released 0.3.3 CLI (24 of 24 forked pairs released both rounds) and by
 the regression test below against the 0.3.4 code. The receipt from another
 ledger was found by the review of the fix (2026-12-12) and is shown by a
@@ -735,7 +735,7 @@ is separate.
   `a_join_holding_the_state_lock_excludes_every_other`,
   `privacy.rs::a_forked_ledger_is_refused_and_named` and
   `privacy.rs::pending_charges_count_until_a_ledger_records_the_same_reservation`
-  cover the parts. Round 5 added CLI tests of injected faults (a join killed
+  cover the parts. Later CLI tests inject faults (a join killed
   after its charge was written, a failure between the shares and the input,
   a withheld receipt on another ledger, a party dropped before and after its
   input, a control plane that fails after the inputs, a failed round retried,
@@ -770,8 +770,8 @@ is separate.
   keep the coordinator's receipts. A party that discards its `--state`, or
   that never joined a round of the asset, has no checkpoint to compare
   (first use is trusted).
-- Residual, measured in round 5 and not fixed (the owner froze the
-  scope; it is in every version with `aggregate join`): a `--state`
+- Residual, measured by the fault tests and not fixed in 0.3.5 (it is in
+  every version with `aggregate join`): a `--state`
   restored from an older copy. While the coordinator keeps its ledger, it
   is safe: the coordinator refuses the round (ENC2201; a test covers it).
   If the ledgers are restored to the same point as the states (one backup
