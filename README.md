@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/encompute-logo-dark.png">
+    <img src="docs/assets/encompute-logo.png" alt="Encompute" width="440">
+  </picture>
+</p>
+
 # Encompute
 
 **Encompute is a compiler and trust runtime for confidential AI and
