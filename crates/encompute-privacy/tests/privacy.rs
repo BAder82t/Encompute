@@ -243,6 +243,40 @@ fn tampering_rollback_and_reset_are_detected() {
     assert_eq!(e.code, Code::PrivacyLedger);
 }
 
+/// Advisory GHSA-j974-rrjp-mqwq: a copy of a ledger directory charged for
+/// another release (a fork) is refused against a checkpoint of the
+/// original, and at the same sequence number the error names the fork.
+#[test]
+fn a_forked_ledger_is_refused_and_named() {
+    let (d, f) = (dir("fork-a"), dir("fork-b"));
+    let mut rng = Csprng::from_os().unwrap();
+    release(&spec(1, 3.0), &d, &[0; 16], &mut rng, &key()).unwrap();
+    for e in std::fs::read_dir(&d).unwrap() {
+        let e = e.unwrap();
+        std::fs::copy(e.path(), f.join(e.file_name())).unwrap();
+    }
+    let out = release(&spec(2, 3.0), &d, &[0; 16], &mut rng, &key()).unwrap();
+    let seen = Checkpoint {
+        seq: out.receipts[0].ledger_seq,
+        root: out.receipts[0].ledger_root.clone(),
+    };
+    release(&spec(3, 3.0), &f, &[0; 16], &mut rng, &key()).unwrap();
+    let original = ledger::read(&d.join("gradient-a.ledger")).unwrap();
+    original.extends(&seen).unwrap();
+    let fork = ledger::read(&f.join("gradient-a.ledger")).unwrap();
+    assert_eq!(fork.checkpoint().unwrap().seq, seen.seq);
+    let e = fork.extends(&seen).unwrap_err();
+    assert_eq!(e.code, Code::PrivacyLedger);
+    assert!(e.message.contains("forked"), "{}", e.message);
+    assert!(e.message.contains(&seen.root), "{}", e.message);
+    // Charged further, the fork is still refused.
+    release(&spec(4, 3.0), &f, &[0; 16], &mut rng, &key()).unwrap();
+    let fork = ledger::read(&f.join("gradient-a.ledger")).unwrap();
+    let e = fork.extends(&seen).unwrap_err();
+    assert_eq!(e.code, Code::PrivacyLedger);
+    assert!(e.message.contains("forked"), "{}", e.message);
+}
+
 #[test]
 fn receipts_bind_output_ledger_and_parameters() {
     let d = dir("receipt");
