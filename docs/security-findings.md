@@ -655,8 +655,9 @@ is separate.
     checkpoint; the join accepted it as a success and recorded nothing, so
     no state counted the release, and the next round was checked against
     the same unchanged ledger. Any number of releases.
-  - A longer substitute: the same, with another ledger of the asset at
-    least two entries longer than the one shown put in place at release
+  - A substitute: the same, with another ledger of the asset at least as
+    long as the one shown (its receipt is then at least two entries past
+    it) put in place at release
     (built beforehand, for example from cheap releases with the public
     library; an unattested coordinator needs no file at all). The receipt
     advanced, the join recorded it, and later rounds were checked against
@@ -740,7 +741,7 @@ is separate.
   budget, and so a coordinator, or an unreliable network, that fails every
   round after the inputs are sent can exhaust a budget without releasing
   anything. Pending charges are never dropped: `--state` grows by one entry
-  per such round, there is no command to drop one, and an owner reviews
+  per round joined past the owner's input, there is no command to drop one, and an owner reviews
   them in the `--state` JSON (round, asset, ledger event, charge). A party
   dropped from a round's contributors after sending its input keeps its
   charge (an over-count). A round is refused while any participant's asset
@@ -750,8 +751,8 @@ is separate.
   asset is resolved by editing `--state` (no command yet). The party checks
   that the receipt's checkpoint advances, not that the new entries chain
   from the ledger it was shown: the protocol does not send them. A
-  substitute ledger at least two entries longer is therefore recorded,
-  not detected, and later rounds must extend it; each owner's budget still
+  substitute ledger at least as long as the one shown is therefore
+  recorded, not detected (an equal-length one too), and later rounds must extend it; each owner's budget still
   counts every round it sent input to, but the coordinator's ledger and the
   receipts' cumulative epsilon then understate the spend, and only the
   owners' `--state` files hold the full count. The lock holds on one host, under one path, on a local

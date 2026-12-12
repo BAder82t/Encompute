@@ -48,7 +48,7 @@
     round that fails after the input was sent therefore still costs budget,
     even when it failed honestly (fail-closed), and a party dropped from the
     round keeps the charge; a round that fails before costs nothing.
-    `--state` grows by one entry per such round;
+    `--state` grows by one entry per round joined past the owner's input;
   - a receipt is recorded only if each charged asset's checkpoint advances
     past the one the join checked, and by at least a reservation and a
     commit past the ledger shown before the round, by compare-and-set on
@@ -59,8 +59,8 @@
     unresolved is joined until the owner checks the ledger and resolves it
     (ENC2202 in docs/errors.md). The check bounds how far the checkpoint
     advances, not that the new entries chain from the ledger shown (the
-    receipt does not carry them): a substitute ledger at least two entries
-    longer is recorded, and the coordinator's ledger then understates the
+    receipt does not carry them): a substitute ledger at least as long as
+    the ledger shown is recorded, and the coordinator's ledger then understates the
     spend, but each owner's budget still counts every round it sent input
     to.
 

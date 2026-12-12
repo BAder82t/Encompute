@@ -110,8 +110,9 @@ const MAX_SEQUENCE: u64 = (1 << 53) - 1;
 /// withheld stays counted (fail-closed), and no receipt, even one from a
 /// substitute ledger, erases it. The file grows by one entry per round.
 /// An asset whose receipt
-/// was refused is `unresolved`: no later join of a round charging it runs
-/// until the owner resolves it (advisory GHSA-j974-rrjp-mqwq).
+/// was refused is `unresolved`: no later join of a round in which any
+/// participant's asset is unresolved runs until the owner resolves it
+/// (advisory GHSA-j974-rrjp-mqwq).
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct JoinState {
     #[serde(flatten)]
@@ -197,7 +198,7 @@ impl JoinState {
     ///
     /// Recorded or refused, the round's pending charges stay: the advance
     /// is checked, not that the new entries chain from the ledger shown, so
-    /// a substitute ledger at least two entries longer is recorded, and
+    /// a substitute ledger at least as long as the one shown is recorded, and
     /// dropping the charges on its word would let it erase them. A charge
     /// stops counting separately only while the ledger shown to a join
     /// holds the round's own reservation with the same charge
@@ -1630,7 +1631,7 @@ mod tests {
             assert_eq!(st.pending, vec![pending("r3", "gradient-a")], "{case}");
         }
         // Advancing, even far past the ledger shown (a substitute at least
-        // two entries longer): recorded, and no charge is dropped, neither
+        // as long as the ledger shown): recorded, and no charge is dropped, neither
         // the one of the asset it records nor one it does not show.
         for seq in [6, 40] {
             let mut st = fresh();

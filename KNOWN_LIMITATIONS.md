@@ -354,7 +354,7 @@ Related: [support matrix](docs/support-matrix.md),
   checks that the receipt's checkpoint advances past the ledger shown, not
   that the new entries chain from it: the protocol does not send them. A
   coordinator (or its host) that swaps in another ledger of the asset at
-  least two entries longer at release gets its receipt recorded, and later
+  least as long as the one shown at release gets its receipt recorded, and later
   rounds must extend that ledger. The owner's budget still counts every
   round it sent input to (pending charges above), but the coordinator's
   ledger and the receipts' cumulative epsilon then understate the spend:
