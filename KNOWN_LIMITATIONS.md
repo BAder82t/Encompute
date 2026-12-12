@@ -314,23 +314,53 @@ Related: [support matrix](docs/support-matrix.md),
   other path. Never delete or replace `STATE.lock` while a join runs (for
   example as a "stale lock" cleanup): the next join would take a new lock
   and run at the same time.
-- **A round a join has committed to costs budget even if it fails.** Before
-  contributing, the join writes the round's charge to `--state`
-  (`pending`). A round that then fails, is killed, or whose receipt is
-  withheld or refused stays counted against the asset's budget: the owner
-  cannot tell a round that never released from a release charged to a
-  ledger it is not shown. An honest failure therefore spends budget
-  (fail-closed). The charge stops counting separately once the ledger shown
-  to a later join records that round's reservation.
+- **A round whose input a join has sent costs budget even if it fails.**
+  Just before its masked input leaves (the first message that depends on
+  the values), the join writes the round's charge to `--state` (`pending`),
+  under the state's lock. A round that fails before that (at the key
+  advertisement or the key shares) costs nothing. A round that fails after
+  it, is killed, or whose receipt is withheld, invalid or refused stays
+  counted against the asset's budget: the owner cannot tell a round that
+  never released from a release charged to a ledger it is not shown. An
+  honest failure therefore spends budget (fail-closed), and a coordinator,
+  or an unreliable network, that fails every round after the inputs are
+  sent can exhaust a budget without releasing anything. A party the
+  coordinator drops from a round's contributors after it sent its input
+  keeps that charge too (an over-count).
+- **Pending charges are never dropped.** A recorded receipt does not remove
+  one: the charge stops counting separately only while the ledger shown to
+  a join holds that round's own reservation with the same charge, so a
+  substitute ledger cannot erase it. `--state` therefore grows by one
+  `pending` entry per round joined past the input (a few hundred bytes),
+  and each join scans them against the ledger shown. An owner reviews them
+  in the `--state` JSON (for example `jq .pending STATE`): each names the
+  round, the asset, the ledger event and the charge (sensitivity, noise
+  variance, sampling rate). A charge whose event the asset's ledger does
+  not hold is a round the ledger does not record: ask the coordinator's
+  operator why. There is no command to drop a charge, and deleting one by
+  hand undoes this protection.
 - **A refused receipt leaves its asset unresolved until the owner acts.** A
   receipt whose checkpoint does not advance (the coordinator charged
   another ledger than the one it showed) or that another process wrote over
-  is refused, and its assets are marked unresolved in `--state`: no round
-  charging them is joined until the owner checks the ledger and resolves
-  them by editing `--state` (ENC2202 in docs/errors.md); there is no command
-  for this yet. The party checks that the receipt's checkpoint advances,
-  not that the new entries chain from the ledger it was shown: the protocol
-  does not send them. Keep the coordinator's receipts.
+  is refused, and its assets are marked unresolved in `--state`. Every
+  later round in which any participant's asset is unresolved in this
+  `--state` is refused before contributing, not only a round charging the
+  owner's own asset, so one refused receipt also stops the owner's rounds
+  of other aggregation specs naming that asset, until the owner checks the
+  ledger and resolves it by editing `--state` (ENC2202 in docs/errors.md);
+  there is no command for this yet. An invalid or withheld receipt leaves
+  the charge counted but marks nothing unresolved.
+- **A substitute ledger long enough is recorded, not detected.** The party
+  checks that the receipt's checkpoint advances past the ledger shown, not
+  that the new entries chain from it: the protocol does not send them. A
+  coordinator (or its host) that swaps in another ledger of the asset at
+  least two entries longer at release gets its receipt recorded, and later
+  rounds must extend that ledger. The owner's budget still counts every
+  round it sent input to (pending charges above), but the coordinator's
+  ledger and the receipts' cumulative epsilon then understate the spend:
+  only the owner's `--state` holds the full count. Keep `--state` and the
+  coordinator's receipts; a party that discards its `--state` loses the
+  count.
 - **Organization-level DP protects organizations, not individuals.** A
   hospital's whole update is the unit. Use patient-level DP-SGD
   (`privacy="strong-patient"`) to protect individual patients.

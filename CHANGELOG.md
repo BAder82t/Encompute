@@ -40,20 +40,29 @@
     ledger has N entries but M were already seen: it was rolled back or
     reset", or "the ledger is forked" for a copy with as many entries and
     another root). Joins that share one `--state` run one after the other;
-  - before contributing, the join writes the round's charge to its asset
-    into `--state` as pending. The budget check counts it unless the ledger
-    shown records that round's reservation with the same charge, and a
-    recorded receipt retires it. A round that fails after the join
-    committed to it therefore still costs budget, even when it failed
-    honestly (fail-closed);
+  - just before its masked input is sent, the join writes the round's
+    charge to its asset into `--state` as pending, and never drops it. The
+    budget check counts it unless the ledger shown holds that round's own
+    reservation with the same charge, so no receipt, not even one from a
+    substitute ledger long enough to pass the check below, erases it. A
+    round that fails after the input was sent therefore still costs budget,
+    even when it failed honestly (fail-closed), and a party dropped from the
+    round keeps the charge; a round that fails before costs nothing.
+    `--state` grows by one entry per such round;
   - a receipt is recorded only if each charged asset's checkpoint advances
     past the one the join checked, and by at least a reservation and a
     commit past the ledger shown before the round, by compare-and-set on
     the checkpoints the join checked; an older or forked checkpoint never
     replaces a newer one. Otherwise the join fails (ENC2202), does not print
     CONTRIBUTION ACCEPTED, keeps the charge counted, and marks the asset
-    unresolved in `--state`: no round charging it is joined until the owner
-    checks the ledger and resolves it (ENC2202 in docs/errors.md).
+    unresolved in `--state`: no round in which any participant's asset is
+    unresolved is joined until the owner checks the ledger and resolves it
+    (ENC2202 in docs/errors.md). The check bounds how far the checkpoint
+    advances, not that the new entries chain from the ledger shown (the
+    receipt does not carry them): a substitute ledger at least two entries
+    longer is recorded, and the coordinator's ledger then understates the
+    spend, but each owner's budget still counts every round it sent input
+    to.
 
   Two honest rounds that overlap on one ledger directory are affected too:
   the round whose ledger was shown before the party's other round released
