@@ -102,8 +102,9 @@ const MAX_SEQUENCE: u64 = (1 << 53) - 1;
 /// file atomically (temporary file, fsync, rename): concurrent joins and
 /// crashes can neither lose a round nor tear the file.
 ///
-/// A join also records, before contributing, its round's charge to the
-/// party's asset as `pending`, and never drops it: the budget check counts
+/// A join also records, just before its masked input is sent, its round's
+/// charge to the party's asset as `pending`, and never drops it (a round
+/// that fails before costs nothing): the budget check counts
 /// it unless the ledger shown holds the round's own reservation with the
 /// same charge, so a round that fails, is killed or whose receipt is
 /// withheld stays counted (fail-closed), and no receipt, even one from a
@@ -873,23 +874,30 @@ pub fn aggregate(cmd: AggregateCmd) -> Result<ExitCode> {
             // Written before contributing: a round this party may have
             // contributed to is never joined again, even if this join fails.
             st.record_sequence(&spec_id, p.round.sequence);
-            // So is the round's charge to this party's asset: counted
-            // whatever happens next, until the round's receipt is recorded
-            // (advisory GHSA-j974-rrjp-mqwq).
+            st.write(&state)?;
+            // The round's charge to this party's asset, written (still
+            // under the lock) just before the masked input leaves, the
+            // first message that depends on the values: from then on it is
+            // counted whatever happens, and never dropped (advisory
+            // GHSA-j974-rrjp-mqwq). A round that fails before (at the keys
+            // or the shares) costs nothing.
             let round_id = p.round.id()?;
+            let mut charges = vec![];
             if let Some(release) =
                 approved
                     .plan
                     .release_spec(&round_id, None, std::slice::from_ref(&party))?
             {
                 for c in &release.charged {
-                    st.pending.push(release.pending(c)?);
+                    charges.push(release.pending(c)?);
                 }
             }
-            st.write(&state)?;
             let shown = p.shown.clone();
             let coordinator_key = p.round.coordinator_key.clone();
-            let r = client.participate(p)?;
+            let r = client.participate_with(p, || {
+                st.pending.extend(charges);
+                st.write(&state)
+            })?;
             verify_aggregation_receipt(&r, &approved, None, None)?;
             // Remember where this asset's ledger stands: a later ledger must
             // extend it (rollback and reset detection).

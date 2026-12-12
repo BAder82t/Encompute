@@ -489,13 +489,29 @@ impl ParticipantClient {
 
     /// Runs this party's side of the round to the end; returns the
     /// receipt.
-    pub fn participate(&self, mut p: RoundParticipant) -> Result<AggregationReceipt> {
+    pub fn participate(&self, p: RoundParticipant) -> Result<AggregationReceipt> {
+        self.participate_with(p, || Ok(()))
+    }
+
+    /// [`Self::participate`], running `before_input` once this party's
+    /// masked input is ready and before it is sent: the first message that
+    /// depends on the party's values (the key advertisement and the key
+    /// shares do not). If `before_input` fails, nothing more is sent. A data
+    /// owner records the round's privacy charge there (advisory
+    /// GHSA-j974-rrjp-mqwq), so a round that fails earlier costs nothing.
+    pub fn participate_with(
+        &self,
+        mut p: RoundParticipant,
+        before_input: impl FnOnce() -> Result<()>,
+    ) -> Result<AggregationReceipt> {
         let party = p.party().as_str().to_owned();
         self.send("join", &p.advertise()?)?;
         let keys: KeysBroadcast = self.wait("keys")?;
         self.send("shares", &p.share_keys(&keys)?)?;
         let inbox: Inbox = self.wait(&format!("inbox/{party}"))?;
-        self.send("masked", &p.masked_input(&inbox)?)?;
+        let masked = p.masked_input(&inbox)?;
+        before_input()?;
+        self.send("masked", &masked)?;
         let survivors: Survivors = self.wait("survivors")?;
         self.send("consistency", &p.consistency(&survivors)?)?;
         let unmask: UnmaskRequest = self.wait("unmask")?;
