@@ -635,13 +635,17 @@ fn a_receipt_from_another_ledger_than_the_one_shown_is_refused_and_left_unresolv
             "{log}"
         );
         // Nothing forgotten: the checkpoint stays, the asset is unresolved
-        // and round 3's charge is still counted.
+        // and round 3's charge is still counted (with those of rounds 1
+        // and 2, which ledger L records: pending charges are never dropped).
         let asset = format!("gradient-{x}");
         assert_eq!(st["checkpoints"][&asset]["seq"], 4, "{log}");
         assert!(st["unresolved"][&asset].is_string(), "{log}");
         let pending = st["pending"].as_array().expect("pending");
-        assert_eq!(pending.len(), 1, "{log}");
-        assert_eq!(pending[0]["asset_id"], asset.as_str(), "{log}");
+        assert_eq!(pending.len(), 3, "{log}");
+        assert!(
+            pending.iter().all(|p| p["asset_id"] == asset.as_str()),
+            "{log}"
+        );
     }
     // The ledgers are back where they were shown; the next round on them is
     // refused before anyone contributes.
@@ -659,6 +663,78 @@ fn a_receipt_from_another_ledger_than_the_one_shown_is_refused_and_left_unresolv
     let _ = coord.kill();
     let _ = coord.wait();
     assert!(!std::path::Path::new(&out).exists(), "round 4 was released");
+}
+
+/// Advisory GHSA-j974-rrjp-mqwq (review round 2, finding N1). The receipt
+/// check bounds only how far the charged ledger advanced, not that it is
+/// the ledger shown: a substitute at least two entries longer, put in place
+/// at release, gets a receipt that advances, and the join records it. A
+/// recorded receipt used to retire the round's pending charge, as every
+/// earlier round's had been: the substitute, which never held the rounds
+/// run on the ledger shown, then stood in for the whole spend. Now pending
+/// charges are kept, and one stops counting separately only when the ledger
+/// shown holds its own reservation.
+///
+/// The budget, epsilon 1.85, affords five releases. The operator builds S
+/// (three releases, same genesis); rounds 1 and 2 run on L; round 3 is
+/// shown on L (4 entries) and charged on S (6 entries). Round 4 on S would
+/// be S's four releases and itself, five, which used to be released; each
+/// owner still counts rounds 1 and 2 as well, seven: refused.
+#[test]
+fn a_receipt_from_a_longer_substitute_ledger_leaves_every_round_counted() {
+    let c = Consortium::new("substitute", "1.85");
+    // S, built beforehand; here through rounds joined with other states.
+    for seq in [101, 102, 103] {
+        let (joins, log, released) = c.round(seq, "S");
+        assert!(released, "building S, round {seq}: {log}");
+        for (ok, out, err) in &joins {
+            assert!(ok, "building S, round {seq}: {out}{err}");
+        }
+    }
+    for x in PARTIES {
+        std::fs::remove_file(c.p(&format!("{x}.state"))).unwrap();
+    }
+    for seq in [1, 2] {
+        let (joins, log, released) = c.round(seq, "L");
+        assert!(released, "round {seq}: {log}");
+        for (ok, out, err) in &joins {
+            assert!(ok, "round {seq}: {out}{err}");
+        }
+    }
+    // Round 3, shown on L, released on S swapped in once the coordinator
+    // listens. The residual: the receipt advances past the ledger shown
+    // and the checkpoint in --state, so it is recorded.
+    let limit = Duration::from_secs(120);
+    let (coord, port, out) = c.serve(3, "L");
+    c.move_ledgers("L", "shown");
+    c.move_ledgers("S", "L");
+    let joins: Vec<Child> = PARTIES.iter().map(|&x| c.join(x, port, &[])).collect();
+    for (j, x) in joins.into_iter().zip(PARTIES) {
+        let (ok, out, err) = finish(j, limit);
+        assert!(ok, "hospital-{x}: {out}{err}");
+        assert_eq!(c.state(x)["checkpoints"][format!("gradient-{x}")]["seq"], 8);
+    }
+    let (_, so, se) = finish(coord, limit);
+    assert!(
+        std::path::Path::new(&out).exists(),
+        "round 3: {so}{se}"
+    );
+    // Round 4 on S, which extends every recorded checkpoint.
+    let (joins, log, released) = c.round(4, "L");
+    assert!(
+        !released,
+        "round 4 was released: 7 releases on a budget of 5 (rounds 1 and 2 forgotten)\n{log}\n{joins:?}"
+    );
+    for (ok, out, err) in &joins {
+        assert!(!ok, "{out}{err}");
+        assert!(err.contains("ENC2201"), "{err}");
+        assert!(err.contains("counting 2 round(s)"), "{err}");
+    }
+    for x in PARTIES {
+        let st = c.state(x);
+        let pending = st["pending"].as_array().map(Vec::len);
+        assert_eq!(pending, Some(3), "hospital-{x}: {st}");
+    }
 }
 
 /// Advisory GHSA-j974-rrjp-mqwq (review finding F2). A join that failed
