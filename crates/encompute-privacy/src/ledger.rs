@@ -122,6 +122,26 @@ pub struct LedgerView {
     pub entries: Vec<Entry>,
 }
 
+/// A release a data owner contributed to, counted against its asset's
+/// budget whether or not a ledger records it (advisory
+/// GHSA-j974-rrjp-mqwq). The owner writes it before contributing to a
+/// round, so a round that fails, is killed, or whose receipt is withheld
+/// stays counted: the owner cannot tell a round that never released from a
+/// release charged to a ledger it is not shown. A ledger that records the
+/// release's reservation already counts it, so it is never counted twice.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PendingCharge {
+    pub round_id: String,
+    pub asset_id: String,
+    pub privacy_policy_id: String,
+    /// The release's ledger event (its reservation's ID).
+    pub event_id: String,
+    pub sensitivity: u64,
+    pub sigma2: u64,
+    pub sampling_rate: Option<f64>,
+}
+
 /// Where a reader last saw a ledger: it must only ever grow from here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -267,6 +287,39 @@ impl LedgerView {
         Ok(out)
     }
 
+    /// [`Self::releases`], plus the `pending` charges of this ledger's asset
+    /// and privacy policy that it does not record; and how many those were.
+    /// A pending charge is recorded only by a reservation of its event that
+    /// charges exactly as much: any other is counted in addition.
+    fn releases_with(&self, pending: &[PendingCharge]) -> Result<(Vec<(f64, Option<f64>)>, usize)> {
+        let mut out = self.releases()?;
+        let mut n = 0;
+        for p in pending {
+            let recorded = self.entries.iter().any(|e| {
+                matches!(
+                    &e.event,
+                    PrivacyEvent::Reserve { event_id, mechanism, sensitivity, sigma2, .. }
+                        if event_id == &p.event_id
+                            && *sensitivity == p.sensitivity
+                            && *sigma2 == p.sigma2
+                            && mechanism.sampling_rate == p.sampling_rate
+                )
+            });
+            if p.asset_id != self.genesis.asset_id
+                || p.privacy_policy_id != self.genesis.privacy_policy_id
+                || recorded
+            {
+                continue;
+            }
+            out.push((
+                accountant::gaussian_rho(p.sensitivity, p.sigma2)?,
+                p.sampling_rate,
+            ));
+            n += 1;
+        }
+        Ok((out, n))
+    }
+
     /// The accumulated cost, in ledger order.
     pub fn cost(&self) -> Result<Cost> {
         cost_of(&self.releases()?, &self.genesis.budget)
@@ -282,15 +335,38 @@ impl LedgerView {
 
     /// Refuses a release that would exceed the budget.
     pub fn check(&self, rho: f64, sampling_rate: Option<f64>) -> Result<Cost> {
-        let after = self.cost_after(rho, sampling_rate)?;
+        self.check_pending(&[], rho, sampling_rate)
+    }
+
+    /// [`Self::check`], also counting the `pending` charges of this asset
+    /// and policy that the ledger does not record (a data owner's rounds
+    /// whose release it has not seen recorded).
+    pub fn check_pending(
+        &self,
+        pending: &[PendingCharge],
+        rho: f64,
+        sampling_rate: Option<f64>,
+    ) -> Result<Cost> {
+        let (mut releases, n) = self.releases_with(pending)?;
+        let spent = cost_of(&releases, &self.genesis.budget)?;
+        releases.push((rho, sampling_rate));
+        let after = cost_of(&releases, &self.genesis.budget)?;
         if after.epsilon > self.genesis.budget.epsilon {
+            let counted = if n == 0 {
+                String::new()
+            } else {
+                format!(
+                    " (counting {n} round(s) this party contributed to that the ledger does not \
+                     record)"
+                )
+            };
             return Err(Error::new(
                 Code::PrivacyBudgetExceeded,
                 format!(
-                    "RELEASE DENIED: asset {} has spent epsilon {:.4} of {}; this release \
-                     would bring it to {:.4} (delta {:e})",
+                    "RELEASE DENIED: asset {} has spent epsilon {:.4} of {}{counted}; this \
+                     release would bring it to {:.4} (delta {:e})",
                     self.genesis.asset_id,
-                    self.cost()?.epsilon,
+                    spent.epsilon,
                     self.genesis.budget.epsilon,
                     after.epsilon,
                     self.genesis.budget.delta

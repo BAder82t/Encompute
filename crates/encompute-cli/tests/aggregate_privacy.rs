@@ -41,6 +41,11 @@ fn workdir(name: &str) -> std::path::PathBuf {
 /// Three hospitals with patient-level budgets; `to` completes the output
 /// line and `dp` the aggregate declaration.
 fn program(to: &str, dp: &str) -> String {
+    program_with(to, dp, "3.0")
+}
+
+/// [`program`], with each asset's budget `epsilon`.
+fn program_with(to: &str, dp: &str, epsilon: &str) -> String {
     let mut eir = String::from(
         "encompute 0.1\nprogram fedavg precision 0.001 purpose \"t\"\nparty \"coordinator\" \"C\"\n",
     );
@@ -50,7 +55,7 @@ fn program(to: &str, dp: &str) -> String {
     for x in ["a", "b", "c"] {
         eir.push_str(&format!(
             "asset \"gradient-{x}\" gradient owners [\"hospital-{x}\"] readers [\"coordinator\"] \
-             purposes [\"t\"] release aggregate_only privacy unit \"patient\" epsilon 3.0 \
+             purposes [\"t\"] release aggregate_only privacy unit \"patient\" epsilon {epsilon} \
              delta 1e-6\n"
         ));
     }
@@ -422,5 +427,304 @@ fn concurrent_joins_on_a_forked_ledger_never_release_an_uncounted_round() {
     for (ok, _, err) in &second {
         assert!(!ok && err.contains("ENC2202"), "{log}");
     }
+    // The order was the one meant: a second join started while the first
+    // held the lock, and waited for it (review finding F6).
+    assert!(
+        second
+            .iter()
+            .any(|(_, _, err)| err.contains("waiting for another join")),
+        "no second join waited for the first\n{log}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+const PARTIES: [&str; 3] = ["a", "b", "c"];
+
+/// The three hospitals of [`program_with`] (budget `epsilon`), compiled,
+/// with identities and values; serves and joins rounds through the CLI.
+struct Consortium {
+    dir: std::path::PathBuf,
+}
+
+impl Consortium {
+    fn new(name: &str, epsilon: &str) -> Self {
+        let c = Self { dir: workdir(name) };
+        std::fs::write(
+            c.p("f.eir"),
+            program_with(" to \"coordinator\"", DP, epsilon),
+        )
+        .unwrap();
+        c.ok(&["compile", &c.p("f.eir"), "-o", &c.p("f.encompute")]);
+        let mut ids = vec![];
+        for x in PARTIES {
+            let (party, key) = (format!("hospital-{x}"), c.p(&format!("{x}.key")));
+            ids.push(
+                c.ok(&["aggregate", "identity", "--party", &party, "--key", &key])
+                    .trim()
+                    .to_owned(),
+            );
+            std::fs::write(c.p(&format!("{x}.json")), "[0.1, 0.2, -0.3, 0.4]").unwrap();
+        }
+        std::fs::write(c.p("parties.json"), format!("[{}]", ids.join(","))).unwrap();
+        c
+    }
+
+    fn p(&self, f: &str) -> String {
+        self.dir.join(f).to_str().unwrap().to_owned()
+    }
+
+    fn ok(&self, args: &[&str]) -> String {
+        let (code, out, err) = encompute(args);
+        assert_eq!(code, 0, "{args:?}: {out}{err}");
+        out
+    }
+
+    fn spawn(&self, args: &[String]) -> Child {
+        Command::new(env!("CARGO_BIN_EXE_encompute"))
+            .args(args)
+            .env_remove("ENCOMPUTE_CONTROL_URL")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    /// A coordinator serving round `seq` on ledger directory `ledger`,
+    /// listening (so its ledgers are shown) before this returns.
+    fn serve(&self, seq: u64, ledger: &str) -> (Child, u16, String) {
+        let port = free_port();
+        let out = self.p(&format!("agg-{seq}.json"));
+        let args = [
+            "aggregate".into(),
+            "serve".into(),
+            self.p("f.encompute"),
+            "--parties".into(),
+            self.p("parties.json"),
+            "--key".into(),
+            self.p("coord.key"),
+            "--listen".into(),
+            format!("127.0.0.1:{port}"),
+            "--sequence".into(),
+            seq.to_string(),
+            "--stage-timeout".into(),
+            "20".into(),
+            "--ledger".into(),
+            self.p(ledger),
+            "--out".into(),
+            out.clone(),
+            "--receipt".into(),
+            self.p(&format!("receipt-{seq}.json")),
+        ];
+        let c = self.spawn(&args);
+        let start = Instant::now();
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "round {seq} never listened"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        (c, port, out)
+    }
+
+    fn join(&self, x: &str, port: u16, extra: &[&str]) -> Child {
+        let mut args = vec![
+            "aggregate".into(),
+            "join".into(),
+            self.p("f.encompute"),
+            "--parties".into(),
+            self.p("parties.json"),
+            "--coordinator".into(),
+            format!("http://127.0.0.1:{port}"),
+            "--party".into(),
+            format!("hospital-{x}"),
+            "--key".into(),
+            self.p(&format!("{x}.key")),
+            "--values".into(),
+            self.p(&format!("{x}.json")),
+            "--state".into(),
+            self.p(&format!("{x}.state")),
+            "--timeout".into(),
+            "60".into(),
+        ];
+        args.extend(extra.iter().map(|a| a.to_string()));
+        self.spawn(&args)
+    }
+
+    /// Round `seq` on `ledger`, every party joining once: the joins'
+    /// results, and the coordinator's with whether it released.
+    fn round(&self, seq: u64, ledger: &str) -> (Vec<(bool, String, String)>, String, bool) {
+        let limit = Duration::from_secs(120);
+        let (c, port, out) = self.serve(seq, ledger);
+        let joins: Vec<Child> = PARTIES.iter().map(|&x| self.join(x, port, &[])).collect();
+        let joins = joins.into_iter().map(|j| finish(j, limit)).collect();
+        let (_, so, se) = finish(c, limit);
+        (
+            joins,
+            format!("{so}{se}"),
+            std::path::Path::new(&out).exists(),
+        )
+    }
+
+    fn state(&self, x: &str) -> serde_json::Value {
+        state_json(&self.dir.join(format!("{x}.state"))).expect("state")
+    }
+
+    /// Moves every asset's ledger file in `from` to `to`, replacing any.
+    fn move_ledgers(&self, from: &str, to: &str) {
+        std::fs::create_dir_all(self.p(to)).unwrap();
+        for x in PARTIES {
+            let f = format!("gradient-{x}.ledger");
+            std::fs::rename(self.dir.join(from).join(&f), self.dir.join(to).join(&f)).unwrap();
+        }
+    }
+}
+
+impl Drop for Consortium {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Round `seq` on L, its ledgers moved aside once the coordinator has shown
+/// them (so it charges fresh ones at release), then put back: asserts the
+/// round released and returns the joins' results.
+fn release_on_a_ledger_moved_aside(c: &Consortium, seq: u64) -> Vec<(bool, String, String)> {
+    let limit = Duration::from_secs(120);
+    let (coord, port, out) = c.serve(seq, "L");
+    c.move_ledgers("L", "aside");
+    let joins: Vec<Child> = PARTIES.iter().map(|&x| c.join(x, port, &[])).collect();
+    let joins: Vec<_> = joins.into_iter().map(|j| finish(j, limit)).collect();
+    let (_, so, se) = finish(coord, limit);
+    c.move_ledgers("aside", "L");
+    assert!(
+        std::path::Path::new(&out).exists(),
+        "round {seq} was not released: {so}{se}\n{joins:?}"
+    );
+    joins
+}
+
+/// Advisory GHSA-j974-rrjp-mqwq (review finding F1). The offer shows the
+/// ledgers when the round opens; at release the coordinator opens whatever
+/// is in its ledger directory, creating a missing ledger. An operator who
+/// moved the ledger files aside meanwhile got the round released on fresh
+/// ledgers: every receipt showed entry 2, below each party's checkpoint, and
+/// the join accepted it and recorded nothing, so no state counted the
+/// release (repeatable every round, with no concurrency). Now a receipt
+/// whose checkpoint does not advance is refused (ENC2202), the success line
+/// is not printed, the round's charge stays counted, and the asset is
+/// unresolved: no later round charging it is joined.
+#[test]
+fn a_receipt_from_another_ledger_than_the_one_shown_is_refused_and_left_unresolved() {
+    let c = Consortium::new("moved", "3.0");
+    for seq in [1, 2] {
+        let (joins, log, released) = c.round(seq, "L");
+        assert!(released, "round {seq}: {log}");
+        for (ok, out, err) in &joins {
+            assert!(ok, "round {seq}: {out}{err}");
+        }
+    }
+    let joins = release_on_a_ledger_moved_aside(&c, 3);
+    for ((ok, out, err), x) in joins.iter().zip(PARTIES) {
+        let st = c.state(x);
+        let log = format!("hospital-{x}: {out}{err}\nstate: {st}");
+        assert!(!ok, "a release on another ledger was accepted\n{log}");
+        assert!(!out.contains("CONTRIBUTION ACCEPTED"), "{log}");
+        assert!(err.contains("ENC2202"), "{log}");
+        assert!(
+            err.contains("another ledger than the one it showed"),
+            "{log}"
+        );
+        // Nothing forgotten: the checkpoint stays, the asset is unresolved
+        // and round 3's charge is still counted.
+        let asset = format!("gradient-{x}");
+        assert_eq!(st["checkpoints"][&asset]["seq"], 4, "{log}");
+        assert!(st["unresolved"][&asset].is_string(), "{log}");
+        let pending = st["pending"].as_array().expect("pending");
+        assert_eq!(pending.len(), 1, "{log}");
+        assert_eq!(pending[0]["asset_id"], asset.as_str(), "{log}");
+    }
+    // The ledgers are back where they were shown; the next round on them is
+    // refused before anyone contributes.
+    let limit = Duration::from_secs(120);
+    let (mut coord, port, out) = c.serve(4, "L");
+    let joins: Vec<Child> = PARTIES.iter().map(|&x| c.join(x, port, &[])).collect();
+    for (j, x) in joins.into_iter().zip(PARTIES) {
+        let (ok, out, err) = finish(j, limit);
+        assert!(!ok, "hospital-{x} joined an unresolved asset: {out}{err}");
+        assert!(
+            err.contains("ENC2202") && err.contains("unresolved"),
+            "{err}"
+        );
+    }
+    let _ = coord.kill();
+    let _ = coord.wait();
+    assert!(!std::path::Path::new(&out).exists(), "round 4 was released");
+}
+
+/// Advisory GHSA-j974-rrjp-mqwq (review finding F2). A join that failed
+/// after contributing (here: its receipt refused after the release) used
+/// to leave the round's charge counted nowhere, so the next round on a
+/// ledger that did not record it was checked against the full budget. Now
+/// the charge is written to --state before contributing and stays counted.
+/// The budget affords two releases: round 1, then round 2 (released, its
+/// joins failed); round 3 is refused although its ledger shows one release.
+#[test]
+fn a_join_that_fails_after_contributing_leaves_its_charge_counted() {
+    let c = Consortium::new("pending", "1.2");
+    let (joins, log, released) = c.round(1, "L");
+    assert!(released, "round 1: {log}");
+    for (ok, out, err) in &joins {
+        assert!(ok, "round 1: {out}{err}");
+    }
+    for (ok, out, err) in release_on_a_ledger_moved_aside(&c, 2) {
+        assert!(!ok, "round 2: {out}{err}");
+    }
+    // The owners check the ledger and resolve the assets (docs/errors.md,
+    // ENC2202): no round is joined while they are unresolved.
+    for x in PARTIES {
+        let mut st = c.state(x);
+        st.as_object_mut().unwrap().remove("unresolved");
+        std::fs::write(c.p(&format!("{x}.state")), st.to_string()).unwrap();
+    }
+    let (joins, log, released) = c.round(3, "L");
+    assert!(
+        !released,
+        "round 3 was released: 3 releases on a budget of 2\n{log}\n{joins:?}"
+    );
+    for (ok, out, err) in &joins {
+        assert!(!ok, "{out}{err}");
+        assert!(err.contains("ENC2201"), "{err}");
+        assert!(err.contains("counting 1 round(s)"), "{err}");
+    }
+}
+
+/// Review finding F4: a join waiting for another join with the same
+/// --state used to wait without bound (a slow coordinator could hold a
+/// party's lock for a whole round). Now it gives up after --lock-timeout,
+/// sending nothing.
+#[test]
+fn a_join_waits_a_bounded_time_for_the_state_lock() {
+    let c = Consortium::new("lockwait", "3.0");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .open(c.p("a.state.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    // Nothing listens: the join never gets past the lock.
+    let start = Instant::now();
+    let j = c.join("a", free_port(), &["--lock-timeout", "2"]);
+    let (ok, out, err) = finish(j, Duration::from_secs(30));
+    let took = start.elapsed();
+    assert!(!ok, "{out}{err}");
+    assert!(err.contains("waiting for another join"), "{err}");
+    assert!(
+        err.contains("still running after 2 s") && err.contains("--lock-timeout"),
+        "the wait was not bounded ({took:?}): {err}"
+    );
+    assert!(took < Duration::from_secs(20), "{took:?}");
+    assert!(!std::path::Path::new(&c.p("a.state")).exists());
+    drop(lock);
 }

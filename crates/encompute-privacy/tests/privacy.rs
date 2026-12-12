@@ -526,3 +526,55 @@ fn preset_levels_charge_their_effective_noise() {
     let rho = s.rho(&s.charged[0]).unwrap();
     assert_eq!(receipt.rho_cost.parse::<f64>().unwrap(), rho);
 }
+
+/// Advisory GHSA-j974-rrjp-mqwq (review finding F2): a data owner counts
+/// the charge of a round it contributed to (pending) until a ledger records
+/// that round's reservation, charging as much. Before, a round whose join
+/// failed after contributing was counted nowhere the owner could see.
+#[test]
+fn pending_charges_count_until_a_ledger_records_the_same_reservation() {
+    let d = dir("pending");
+    let mut rng = Csprng::from_os().unwrap();
+    // A budget that affords exactly three releases.
+    let rho = spec(1, 3.0).rho(&spec(1, 3.0).charged[0]).unwrap();
+    let eps = |k: usize| {
+        ledger::cost_of(&vec![(rho, None); k], &budget(3.0))
+            .unwrap()
+            .epsilon
+    };
+    let affords3 = (eps(3) + eps(4)) / 2.0;
+    let s = |round: u32| spec(round, affords3);
+    let (a, b) = (s(1).charged[0].clone(), s(1).charged[1].clone());
+    release(&s(1), &d, &[0; 16], &mut rng, &key()).unwrap();
+    let view = ledger::read(&d.join("gradient-a.ledger")).unwrap();
+    // One release recorded, round 2 checked: one pending charge fits, two
+    // do not, and the refusal says why.
+    let (p8, p9) = (s(8).pending(&a).unwrap(), s(9).pending(&a).unwrap());
+    s(2).check(&a, &view).unwrap();
+    s(2).check_pending(&a, &view, std::slice::from_ref(&p9))
+        .unwrap();
+    let e = s(2)
+        .check_pending(&a, &view, &[p8.clone(), p9.clone()])
+        .unwrap_err();
+    assert_eq!(e.code, Code::PrivacyBudgetExceeded);
+    assert!(e.message.contains("counting 2 round(s)"), "{}", e.message);
+    // Another asset's pending charges are not this one's.
+    let others = [s(8).pending(&b).unwrap(), s(9).pending(&b).unwrap()];
+    s(2).check_pending(&a, &view, &others).unwrap();
+    // Round 9 released on this ledger: it records the pending charge, which
+    // is not counted twice.
+    release(&s(9), &d, &[0; 16], &mut rng, &key()).unwrap();
+    let view = ledger::read(&d.join("gradient-a.ledger")).unwrap();
+    s(2).check_pending(&a, &view, std::slice::from_ref(&p9))
+        .unwrap();
+    // A reservation of that event charging less does not record it.
+    let more = encompute_privacy::PendingCharge {
+        sensitivity: p9.sensitivity + 1,
+        ..p9.clone()
+    };
+    let e = s(2).check_pending(&a, &view, &[more]).unwrap_err();
+    assert_eq!(e.code, Code::PrivacyBudgetExceeded);
+    // Still unrecorded, round 8's charge leaves no room for round 2.
+    let e = s(2).check_pending(&a, &view, &[p8, p9]).unwrap_err();
+    assert!(e.message.contains("counting 1 round(s)"), "{}", e.message);
+}

@@ -538,6 +538,9 @@ pub struct PartyState<'a> {
     pub verifier: Option<&'a encompute_attestation::Verifier>,
     /// Checkpoints of every budgeted asset this party has seen.
     pub known: BTreeMap<String, encompute_privacy::Checkpoint>,
+    /// Releases this party contributed to and still counts against its
+    /// budget (advisory GHSA-j974-rrjp-mqwq).
+    pub pending: Vec<encompute_privacy::PendingCharge>,
 }
 
 /// Joins with the privacy and coordinator checks (see
@@ -578,6 +581,7 @@ pub fn join_checked(
             coordinator,
             all_ledgers: Some(&offer.ledgers),
             known: Some(&state.known),
+            pending: &state.pending,
         },
     )
 }

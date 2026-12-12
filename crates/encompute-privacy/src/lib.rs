@@ -12,7 +12,7 @@ pub mod release;
 pub mod sampler;
 
 pub use accountant::{Cost, PrivacyAccountant, Zcdp};
-pub use ledger::{Checkpoint, Entry, Genesis, Ledger, LedgerView, PrivacyEvent};
+pub use ledger::{Checkpoint, Entry, Genesis, Ledger, LedgerView, PendingCharge, PrivacyEvent};
 pub use release::{
     release, sensitivity, sigma2, verify_privacy_receipt, Charged, PrivacyReceipt, ReleaseSpec,
     Released,
