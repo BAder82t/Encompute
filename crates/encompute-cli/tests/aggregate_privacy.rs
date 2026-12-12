@@ -721,10 +721,7 @@ fn a_receipt_from_a_longer_substitute_ledger_leaves_every_round_counted() {
         assert_eq!(c.state(x)["checkpoints"][format!("gradient-{x}")]["seq"], 8);
     }
     let (_, so, se) = finish(coord, limit);
-    assert!(
-        std::path::Path::new(&out).exists(),
-        "round 3: {so}{se}"
-    );
+    assert!(std::path::Path::new(&out).exists(), "round 3: {so}{se}");
     // Round 4 on S, which extends every recorded checkpoint.
     let (joins, log, released) = c.round(4, "L");
     assert!(

@@ -1636,13 +1636,8 @@ mod tests {
             let mut st = fresh();
             st.pending.push(pending("r3", "gradient-c"));
             let checked = st.base.checkpoints.clone();
-            st.record_round(
-                "r3",
-                &checked,
-                &at4,
-                &[("gradient-a".into(), cp(seq, "r"))],
-            )
-            .unwrap();
+            st.record_round("r3", &checked, &at4, &[("gradient-a".into(), cp(seq, "r"))])
+                .unwrap();
             assert_eq!(st.base.checkpoints["gradient-a"], cp(seq, "r"));
             assert!(st.unresolved.is_empty());
             assert_eq!(
