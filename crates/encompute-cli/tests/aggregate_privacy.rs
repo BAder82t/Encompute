@@ -708,6 +708,7 @@ fn a_join_waits_a_bounded_time_for_the_state_lock() {
     let c = Consortium::new("lockwait", "3.0");
     let lock = std::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .read(true)
         .write(true)
         .open(c.p("a.state.lock"))

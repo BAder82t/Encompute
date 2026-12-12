@@ -142,6 +142,9 @@ pub struct PendingCharge {
     pub sampling_rate: Option<f64>,
 }
 
+/// Charged releases: each one's zCDP cost and sampling rate.
+type Releases = Vec<(f64, Option<f64>)>;
+
 /// Where a reader last saw a ledger: it must only ever grow from here.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -291,7 +294,7 @@ impl LedgerView {
     /// and privacy policy that it does not record; and how many those were.
     /// A pending charge is recorded only by a reservation of its event that
     /// charges exactly as much: any other is counted in addition.
-    fn releases_with(&self, pending: &[PendingCharge]) -> Result<(Vec<(f64, Option<f64>)>, usize)> {
+    fn releases_with(&self, pending: &[PendingCharge]) -> Result<(Releases, usize)> {
         let mut out = self.releases()?;
         let mut n = 0;
         for p in pending {
