@@ -491,6 +491,11 @@ impl Consortium {
     /// A coordinator serving round `seq` on ledger directory `ledger`,
     /// listening (so its ledgers are shown) before this returns.
     fn serve(&self, seq: u64, ledger: &str) -> (Child, u16, String) {
+        self.serve_with(seq, ledger, 20)
+    }
+
+    /// [`Self::serve`], giving up a stage after `stage_timeout` seconds.
+    fn serve_with(&self, seq: u64, ledger: &str, stage_timeout: u64) -> (Child, u16, String) {
         let port = free_port();
         let out = self.p(&format!("agg-{seq}.json"));
         let args = [
@@ -506,7 +511,7 @@ impl Consortium {
             "--sequence".into(),
             seq.to_string(),
             "--stage-timeout".into(),
-            "20".into(),
+            stage_timeout.to_string(),
             "--ledger".into(),
             self.p(ledger),
             "--out".into(),
@@ -771,6 +776,44 @@ fn a_join_that_fails_after_contributing_leaves_its_charge_counted() {
         assert!(!ok, "{out}{err}");
         assert!(err.contains("ENC2201"), "{err}");
         assert!(err.contains("counting 1 round(s)"), "{err}");
+    }
+}
+
+/// Review round 2, finding N2: the round's charge was written before the
+/// first message (the key advertisement), so a round that failed before any
+/// input was sent (here: one party of three joined, and the coordinator
+/// gave up at the key stage) cost the owner a charge for ever, with nothing
+/// released. Now it is written just before the masked input leaves: such a
+/// round costs nothing (its sequence is still recorded), and a round that
+/// gets past it is charged.
+#[test]
+fn a_round_that_fails_before_the_input_is_sent_costs_nothing() {
+    let c = Consortium::new("beforeinput", "3.0");
+    let limit = Duration::from_secs(120);
+    let (coord, port, out) = c.serve_with(1, "L", 3);
+    let (ok, o, e) = finish(c.join("a", port, &[]), limit);
+    let (_, so, se) = finish(coord, limit);
+    assert!(!ok, "{o}{e}");
+    assert!(!std::path::Path::new(&out).exists(), "{so}{se}");
+    let st = c.state("a");
+    assert_eq!(
+        st["pending"].as_array().map(Vec::len).unwrap_or(0),
+        0,
+        "a round that failed before the input was charged\n{st}"
+    );
+    assert!(
+        st["sequences"]
+            .as_object()
+            .is_some_and(|m| !m.is_empty() && m.values().all(|v| v == 1)),
+        "{st}"
+    );
+    // Past the input: charged (and kept after the receipt).
+    let (joins, log, released) = c.round(2, "L");
+    assert!(released, "round 2: {log}");
+    for ((ok, out, err), x) in joins.iter().zip(PARTIES) {
+        assert!(ok, "hospital-{x}: {out}{err}");
+        let st = c.state(x);
+        assert_eq!(st["pending"].as_array().map(Vec::len), Some(1), "{st}");
     }
 }
 
