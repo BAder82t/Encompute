@@ -370,9 +370,18 @@ impl LedgerView {
             }
         };
         if at != seen.root {
+            // As many entries as were seen, ending elsewhere: a second
+            // ledger next to the one seen (advisory GHSA-j974-rrjp-mqwq).
+            if seen.seq > 0 && self.entries.len() as u64 == seen.seq {
+                return Err(ledger_err(format!(
+                    "the ledger is forked: it has the {} entries already seen, but its root is \
+                     {at}, not the {} seen: two ledgers exist where one was seen",
+                    seen.seq, seen.root
+                )));
+            }
             return Err(ledger_err(
-                "the ledger does not extend the last one seen: it was rewritten, rolled back \
-                 or reset",
+                "the ledger does not extend the last one seen: it was forked, rewritten, rolled \
+                 back or reset",
             ));
         }
         Ok(())

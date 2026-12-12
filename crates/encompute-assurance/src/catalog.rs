@@ -1081,10 +1081,15 @@ pub const INVARIANTS: &[Invariant] = &[
         (Adversarial, "test:crates/encompute-secagg/src/round_tests.rs::a_receipt_of_budgeted_assets_without_privacy_receipts_does_not_verify"),
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_sealed_budgeted_aggregate_without_dp_does_not_compile"),
     ]),
-    inv!("INV-206", "secagg", "A party's round state is never lost or lowered: updates run under an exclusive lock and are written atomically, and the state is monotonic per aggregation spec (ENC-SF-2026-071).", [
+    inv!("INV-206", "secagg", "A party's round state is never lost or lowered: updates run under an exclusive lock and are written atomically, and the state is monotonic per aggregation spec (ENC-SF-2026-071). A join holds that lock from reading the ledger checkpoints, through the round, until the new checkpoints are written, so a second join with the same state waits and checks against them; a checkpoint at a recorded sequence number with another root (a forked ledger) is refused, and a round's checkpoints are recorded only over the ones the join checked, never an older or forked one over a newer one (ENC-SF-2026-414).", [
         (Positive, "test:crates/encompute-cli/src/aggregate.rs::state_is_monotonic_and_per_spec"),
         (Negative, "test:crates/encompute-cli/src/aggregate.rs::state_is_monotonic_and_per_spec"),
+        (Negative, "test:crates/encompute-cli/src/aggregate.rs::a_forked_checkpoint_is_refused_and_an_older_one_never_recorded"),
+        (Negative, "test:crates/encompute-cli/src/aggregate.rs::a_round_is_recorded_only_over_the_checkpoints_it_checked"),
+        (Negative, "test:crates/encompute-privacy/tests/privacy.rs::a_forked_ledger_is_refused_and_named"),
         (Adversarial, "test:crates/encompute-cli/src/aggregate.rs::concurrent_state_updates_are_never_lost"),
+        (Adversarial, "test:crates/encompute-cli/src/aggregate.rs::a_join_holding_the_state_lock_excludes_every_other"),
+        (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::concurrent_joins_on_a_forked_ledger_never_release_an_uncounted_round"),
     ]),
     inv!("INV-207", "dp", "The charged sensitivity covers one privacy unit's largest possible influence: 1 x clip_norm only for a unit inside a party with Poisson sampling (DP-SGD, where the attested workload clips each sampled unit), 2 x clip_norm otherwise; explain never claims a per-unit clip that is not enforced. A named privacy level resolves, in Rust for every caller including Python, to twice its listed noise for a unit inside a party (once for an organization), so its cost per release is the level's documented one; the mechanism records the level beside the effective noise that is sampled, charged and receipted, the compiler refuses a level whose noise is not exactly that, and privacy explain and the trust report show preset, sensitivity factor and effective noise (ENC-SF-2026-068).", [
         (Positive, "test:crates/encompute-privacy/tests/privacy.rs::sensitivity_bounds_the_encoded_difference"),

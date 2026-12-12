@@ -146,14 +146,61 @@ impl JoinState {
         *e = (*e).max(n);
     }
 
-    /// Keeps the furthest checkpoint seen of each asset's ledger.
-    fn record_checkpoint(&mut self, asset: &str, cp: encompute_runtime::dp::Checkpoint) {
+    /// Keeps the furthest checkpoint seen of each asset's ledger: an older
+    /// checkpoint never replaces a newer one. A checkpoint at the recorded
+    /// sequence number with another root is a forked ledger (two ledgers
+    /// where this party saw one): refused, and nothing is replaced
+    /// (advisory GHSA-j974-rrjp-mqwq).
+    fn record_checkpoint(
+        &mut self,
+        asset: &str,
+        cp: encompute_runtime::dp::Checkpoint,
+    ) -> Result<()> {
         match self.base.checkpoints.get(asset) {
-            Some(old) if old.seq > cp.seq => {}
+            Some(old) if old.seq == cp.seq && old.root != cp.root => Err(Error::new(
+                Code::PrivacyLedger,
+                format!(
+                    "asset {asset}'s ledger is forked: this round's receipt shows entry {} with \
+                     root {}, but this --state recorded root {} at that entry: two ledgers exist \
+                     where one was seen",
+                    cp.seq, cp.root, old.root
+                ),
+            )),
+            Some(old) if old.seq >= cp.seq => Ok(()),
             _ => {
                 self.base.checkpoints.insert(asset.to_owned(), cp);
+                Ok(())
             }
         }
+    }
+
+    /// Records a round's ledger checkpoints by compare-and-set: every
+    /// charged asset's checkpoint in the state must still be the one the
+    /// join checked the round's ledgers against (`checked`). Otherwise
+    /// something wrote the state during the round, and nothing is recorded:
+    /// writing over it could replace a newer checkpoint with an older or
+    /// forked one.
+    fn record_round(
+        &mut self,
+        checked: &std::collections::BTreeMap<String, encompute_runtime::dp::Checkpoint>,
+        charged: &[(String, encompute_runtime::dp::Checkpoint)],
+    ) -> Result<()> {
+        for (asset, _) in charged {
+            if self.base.checkpoints.get(asset) != checked.get(asset) {
+                return Err(Error::new(
+                    Code::PrivacyLedger,
+                    format!(
+                        "asset {asset}'s ledger checkpoint in --state changed during this round \
+                         (written by another process): nothing was recorded; check the ledger \
+                         before joining again"
+                    ),
+                ));
+            }
+        }
+        for (asset, cp) in charged {
+            self.record_checkpoint(asset, cp.clone())?;
+        }
+        Ok(())
     }
 
     /// Replaces `p` atomically: a temporary file (mode 0600) in the same
@@ -186,9 +233,12 @@ impl JoinState {
         Ok(())
     }
 
-    /// Runs `f` on the current state under the state's exclusive lock and
-    /// writes the result.
-    fn update<T>(p: &Path, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+    /// Takes the state's exclusive lock (`STATE.lock`, beside the state:
+    /// the state file itself is replaced by each write), waiting while
+    /// another process holds it. The lock is held until the returned file
+    /// is dropped or the process exits. A lock that cannot be taken is an
+    /// error: nothing runs without it. With `say`, a wait is announced.
+    fn lock(p: &Path, say: bool) -> Result<std::fs::File> {
         let lock_path = sibling(p, "lock");
         let lock = std::fs::OpenOptions::new()
             .create(true)
@@ -196,7 +246,28 @@ impl JoinState {
             .write(true)
             .open(&lock_path)
             .map_err(|e| io(&lock_path, e))?;
-        lock.lock().map_err(|e| io(&lock_path, e))?;
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(std::fs::TryLockError::WouldBlock) => {
+                if say {
+                    eprintln!(
+                        "waiting for another join with this --state to finish ({} is locked)",
+                        lock_path.display()
+                    );
+                }
+                lock.lock().map_err(|e| io(&lock_path, e))?;
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(io(&lock_path, e)),
+        }
+        Ok(lock)
+    }
+
+    /// Runs `f` on the current state under the state's exclusive lock and
+    /// writes the result. (`aggregate join` holds the lock for its whole
+    /// round instead.)
+    #[cfg(test)]
+    fn update<T>(p: &Path, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let lock = Self::lock(p, false)?;
         let mut st = Self::read(p)?;
         let out = f(&mut st)?;
         st.write(p)?;
@@ -699,40 +770,47 @@ pub fn aggregate(cmd: AggregateCmd) -> Result<ExitCode> {
             let identity = key_file(&key)?;
             let labels_own: Option<Vec<String>> = labels.as_deref().map(json).transpose()?;
             let client = ParticipantClient::new(&coordinator, Duration::from_secs(timeout));
-            // Checked and recorded under the state's lock: two concurrent
-            // joins cannot both accept the same round (review finding
-            // SA-2).
-            let p = JoinState::update(&state, |st| {
-                let seen = asset
-                    .as_ref()
-                    .and_then(|a| st.base.checkpoints.get(a).cloned());
-                let p = join_checked(
-                    &client,
-                    &approved,
-                    &party,
-                    identity,
-                    &values,
-                    PartyState {
-                        labels: labels_own.clone(),
-                        attestation,
-                        last_sequence: st.last_sequence(&spec_id),
-                        seen,
-                        verifier: verifier.as_ref(),
-                        known: st.base.checkpoints.clone(),
-                    },
-                )?;
-                if p.round.sequence > MAX_SEQUENCE {
-                    return Err(Error::new(
-                        Code::AggregationBinding,
-                        format!(
-                            "round {} is beyond the largest sequence {MAX_SEQUENCE}: refused",
-                            p.round.sequence
-                        ),
-                    ));
-                }
-                st.record_sequence(&spec_id, p.round.sequence);
-                Ok(p)
-            })?;
+            // The state's lock is held for the whole join: from reading the
+            // ledger checkpoints, through the round, until the new ones are
+            // written (or the join fails). A second join with this --state
+            // waits, then checks the ledgers against this round's
+            // checkpoints. Released before the round, it let two rounds on
+            // copies of one ledger both pass the check against the same
+            // checkpoint, and one of the two charges was never counted
+            // (advisory GHSA-j974-rrjp-mqwq). Two joins also cannot both
+            // accept the same round (review finding SA-2).
+            let lock = JoinState::lock(&state, true)?;
+            let mut st = JoinState::read(&state)?;
+            let checked = st.base.checkpoints.clone();
+            let seen = asset.as_ref().and_then(|a| checked.get(a).cloned());
+            let p = join_checked(
+                &client,
+                &approved,
+                &party,
+                identity,
+                &values,
+                PartyState {
+                    labels: labels_own,
+                    attestation,
+                    last_sequence: st.last_sequence(&spec_id),
+                    seen,
+                    verifier: verifier.as_ref(),
+                    known: checked.clone(),
+                },
+            )?;
+            if p.round.sequence > MAX_SEQUENCE {
+                return Err(Error::new(
+                    Code::AggregationBinding,
+                    format!(
+                        "round {} is beyond the largest sequence {MAX_SEQUENCE}: refused",
+                        p.round.sequence
+                    ),
+                ));
+            }
+            // Written before contributing: a round this party may have
+            // contributed to is never joined again, even if this join fails.
+            st.record_sequence(&spec_id, p.round.sequence);
+            st.write(&state)?;
             let coordinator_key = p.round.coordinator_key.clone();
             let r = client.participate(p)?;
             verify_aggregation_receipt(&r, &approved, None, None)?;
@@ -756,18 +834,26 @@ pub fn aggregate(cmd: AggregateCmd) -> Result<ExitCode> {
                     ));
                 }
             }
-            JoinState::update(&state, |st| {
-                for pr in &r.manifest.privacy {
-                    st.record_checkpoint(
-                        &pr.asset_id,
+            let charged: Vec<_> = r
+                .manifest
+                .privacy
+                .iter()
+                .map(|pr| {
+                    (
+                        pr.asset_id.clone(),
                         encompute_runtime::dp::Checkpoint {
                             seq: pr.ledger_seq,
                             root: pr.ledger_root.clone(),
                         },
-                    );
-                }
-                Ok(())
-            })?;
+                    )
+                })
+                .collect();
+            // Still under the lock: re-read, compare-and-set on the
+            // checkpoints this join checked, then write and unlock.
+            let mut st = JoinState::read(&state)?;
+            st.record_round(&checked, &charged)?;
+            st.write(&state)?;
+            drop(lock);
             println!("CONTRIBUTION ACCEPTED (only the aggregate is released)");
             print_manifest(&r);
             if let Some(line) = spent {
@@ -1457,14 +1543,14 @@ mod tests {
                     seq: 10,
                     root: "r10".into(),
                 },
-            );
+            )?;
             st.record_checkpoint(
                 "gradient-a",
                 encompute_runtime::dp::Checkpoint {
                     seq: 4,
                     root: "r4".into(),
                 },
-            );
+            )?;
             Ok(())
         })
         .unwrap();
@@ -1487,5 +1573,102 @@ mod tests {
         });
         assert!(r.is_err());
         assert_eq!(JoinState::read(&p).unwrap().last_sequence("a"), Some(12));
+    }
+
+    fn cp(seq: u64, root: &str) -> encompute_runtime::dp::Checkpoint {
+        encompute_runtime::dp::Checkpoint {
+            seq,
+            root: root.into(),
+        }
+    }
+
+    /// Advisory GHSA-j974-rrjp-mqwq: a receipt's checkpoint at the recorded
+    /// sequence number with another root is a forked ledger. It used to
+    /// replace the recorded one (the later write won); now it is refused,
+    /// naming the fork, and the recorded checkpoint stays. An older
+    /// checkpoint never replaces a newer one.
+    #[test]
+    fn a_forked_checkpoint_is_refused_and_an_older_one_never_recorded() {
+        let mut st = JoinState::default();
+        st.record_checkpoint("gradient-a", cp(4, "r4")).unwrap();
+        let e = st.record_checkpoint("gradient-a", cp(4, "f4")).unwrap_err();
+        assert_eq!(e.code, Code::PrivacyLedger);
+        assert!(e.message.contains("forked"), "{}", e.message);
+        assert!(e.message.contains("r4") && e.message.contains("f4"));
+        assert_eq!(st.base.checkpoints["gradient-a"], cp(4, "r4"));
+        // The same checkpoint again changes nothing; an older one is kept
+        // out; a newer one is recorded.
+        st.record_checkpoint("gradient-a", cp(4, "r4")).unwrap();
+        st.record_checkpoint("gradient-a", cp(2, "r2")).unwrap();
+        assert_eq!(st.base.checkpoints["gradient-a"], cp(4, "r4"));
+        st.record_checkpoint("gradient-a", cp(6, "r6")).unwrap();
+        assert_eq!(st.base.checkpoints["gradient-a"], cp(6, "r6"));
+        // A whole round is recorded only if no checkpoint is forked.
+        let checked = st.base.checkpoints.clone();
+        let r = st.record_round(
+            &checked,
+            &[
+                ("gradient-b".into(), cp(2, "b2")),
+                ("gradient-a".into(), cp(6, "f6")),
+            ],
+        );
+        assert_eq!(r.unwrap_err().code, Code::PrivacyLedger);
+    }
+
+    /// Advisory GHSA-j974-rrjp-mqwq: a round's checkpoints are recorded by
+    /// compare-and-set on the checkpoints the join checked. If the state
+    /// changed during the round, nothing is written over it.
+    #[test]
+    fn a_round_is_recorded_only_over_the_checkpoints_it_checked() {
+        let p = state_path("cas");
+        JoinState::update(&p, |st| st.record_checkpoint("gradient-a", cp(4, "r4"))).unwrap();
+        let checked = JoinState::read(&p).unwrap().base.checkpoints;
+        // Another process records a later checkpoint during the round.
+        JoinState::update(&p, |st| st.record_checkpoint("gradient-a", cp(8, "r8"))).unwrap();
+        let r = JoinState::update(&p, |st| {
+            st.record_round(&checked, &[("gradient-a".into(), cp(6, "x6"))])
+        });
+        assert_eq!(r.unwrap_err().code, Code::PrivacyLedger);
+        assert_eq!(
+            JoinState::read(&p).unwrap().base.checkpoints["gradient-a"],
+            cp(8, "r8")
+        );
+        // Unchanged since the check: recorded.
+        let checked = JoinState::read(&p).unwrap().base.checkpoints;
+        JoinState::update(&p, |st| {
+            st.record_round(&checked, &[("gradient-a".into(), cp(10, "r10"))])
+        })
+        .unwrap();
+        assert_eq!(
+            JoinState::read(&p).unwrap().base.checkpoints["gradient-a"],
+            cp(10, "r10")
+        );
+    }
+
+    /// Advisory GHSA-j974-rrjp-mqwq: while a join holds the state's lock
+    /// (for its whole round), another join with the same state waits.
+    #[test]
+    fn a_join_holding_the_state_lock_excludes_every_other() {
+        let p = state_path("held");
+        let lock = JoinState::lock(&p, false).unwrap();
+        let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waiter = {
+            let (p, released) = (p.clone(), released.clone());
+            std::thread::spawn(move || {
+                JoinState::update(&p, |st| {
+                    // Runs only once the first join has finished.
+                    assert!(released.load(std::sync::atomic::Ordering::SeqCst));
+                    st.record_sequence("spec", 2);
+                    Ok(())
+                })
+                .unwrap();
+            })
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!waiter.is_finished(), "the second join did not wait");
+        released.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(lock);
+        waiter.join().unwrap();
+        assert_eq!(JoinState::read(&p).unwrap().last_sequence("spec"), Some(2));
     }
 }
