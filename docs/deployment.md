@@ -230,6 +230,37 @@ encrypted assets
   nothing. There is no fallback to local or plaintext keys. Production
   brokers refuse development stores.
 
+## Upgrading from 0.3.4 to 0.3.5
+
+0.3.5 fixes advisory GHSA-j974-rrjp-mqwq in `encompute aggregate join`. It
+changes no database schema, API, anchor format or wire format, and the
+control plane is unchanged: `encompute-control migrate` reports schema
+version 4 before and after.
+
+1. Back up the database and the anchor, together, as for any upgrade. Keep
+   each party's `--state` file out of any backup that could be restored over
+   a newer one: a `--state` restored to an older copy can spend budget again
+   if the coordinator's ledger is restored to the same point, and nothing
+   detects it (see KNOWN_LIMITATIONS.md).
+2. Replace the 0.3.4 binaries or images with 0.3.5 on every party and on the
+   coordinator, and start them. There is no database migration. A party is
+   protected only by its own 0.3.5 `aggregate join`.
+3. Recompile your compiled artifacts (`.encompute`) with 0.3.5 (`encompute
+   compile`): an artifact records the version that compiled it, and 0.3.5
+   refuses one compiled by 0.3.4 with ENC1401.
+4. Joins that share one `--state` now run one after the other (a second waits
+   up to `--lock-timeout`, default 600 seconds), and a round that fails
+   after the party's input was sent still costs that party's budget. Do not
+   go back to 0.3.4 with a `--state` that 0.3.5 wrote: its pending charges
+   would be lost.
+5. Run `jq .pending STATE` on each party's `--state` after the first rounds to
+   see the recorded charges, and `jq .unresolved STATE` to see assets that
+   need the owner's check (ENC2202 in [errors.md](errors.md)).
+
+From 0.3.3, install 0.3.5 and follow [Upgrading from 0.3.3 to
+0.3.4](#upgrading-from-033-to-034) too. From 0.3.0, see the section after
+it and install 0.3.5 where it says 0.3.3.
+
 ## Upgrading from 0.3.3 to 0.3.4
 
 0.3.4 updates dependencies, container base images and CI. It changes no
@@ -251,13 +282,13 @@ migrate` reports schema version 4 before and after.
 ## Upgrading from 0.3.0 to 0.3.3 (security upgrade)
 
 The first supported release containing these fixes is 0.3.3. The current
-release is 0.3.4, which has the same ledger, anchor and revocation code:
-from 0.3.0, install 0.3.4 wherever this section says 0.3.3; the steps are the
+release is 0.3.5, which has the same ledger, anchor and revocation code:
+from 0.3.0, install 0.3.5 wherever this section says 0.3.3; the steps are the
 same. 0.3.1 and
 0.3.2 were failed release attempts (no signed artifacts and no GitHub
 release; their tags are kept only as evidence, and the public `0.3.1` and
 `0.3.2` image tags belong to those attempts) and must not be used: do not
-upgrade to either, and if you built one from source, move to 0.3.4.
+upgrade to either, and if you built one from source, move to 0.3.5.
 
 0.3.3 changes no database schema, API, wire format or anchor format:
 `encompute-control migrate` reports schema version 4 before and after, and

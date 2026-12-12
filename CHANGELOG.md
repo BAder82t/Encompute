@@ -1,6 +1,15 @@
 # Changelog
 
-## Unreleased (0.3.5)
+## 0.3.5 — 2026-12-12 (security fix: the privacy budget of `aggregate join`)
+
+A security release of the 0.3 line. It fixes advisory GHSA-j974-rrjp-mqwq
+(below) and changes nothing else: dependencies, base images, locks and the
+dependency exceptions are those of 0.3.4. Version 0.3.5 and the lockfiles
+only move the workspace version. Compiled artifacts (`.encompute`) record the
+version that compiled them: 0.3.5 refuses one compiled by 0.3.4 (`ENC1401`)
+until it is recompiled (see "Recompiling" in
+[docs/release-notes-0.3.5.md](docs/release-notes-0.3.5.md)). The review of
+the fix was an AI-assisted internal review, not an independent audit.
 
 ### Security
 
@@ -30,7 +39,8 @@
     timeout, a killed process) recorded no charge, though the round may
     have released.
 
-  0.3.0 to 0.3.4 have this join flow. Now:
+  0.3.0-rc.1 to 0.3.4 have this join flow (rc.1 to rc.3 with no lock at
+  all; by reading the code). Now:
   - a join holds the state's lock from reading the checkpoints, through the
     round, until the new checkpoints are written (or the join fails). A
     second join with the same `--state` waits, and says so on stderr, for at
@@ -46,8 +56,11 @@
     reservation with the same charge, so no receipt, not even one from a
     substitute ledger long enough to pass the check below, erases it. A
     round that fails after the input was sent therefore still costs budget,
-    even when it failed honestly (fail-closed), and a party dropped from the
-    round keeps the charge; a round that fails before costs nothing.
+    even when it failed honestly (fail-closed). A party dropped after its
+    input stays among the round's contributors, so its ledger is charged
+    and the round counts once; it is an over-count only if the round fails
+    or is released without that input. A round that fails before the input
+    costs nothing.
     `--state` grows by one entry per round joined past the owner's input;
   - a receipt is recorded only if each charged asset's checkpoint advances
     past the one the join checked, and by at least a reservation and a
@@ -67,6 +80,18 @@
   Two honest rounds that overlap on one ledger directory are affected too:
   the round whose ledger was shown before the party's other round released
   is refused with ENC2202. Run such rounds one after the other.
+
+  Not fixed, and not new in 0.3.5 (every version with `aggregate join` has
+  it): a `--state` restored from an older copy. While the coordinator keeps
+  its ledger this is safe: the coordinator refuses the round (ENC2201). If
+  the ledgers are restored to the same point as the states (one backup of a
+  whole single-host environment, or a coordinator rolling back to match,
+  with enough colluding parties), nothing detects it and spent budget is
+  spent again; a test of the fix (kept as a patch, not in the suite) measured
+  one party's input going into three releases on a budget of two. Keep `--state` out of restorable backups, or never
+  restore it to an older copy. The threat model assumes each party keeps its
+  `--state`. Closing this needs an anchor for `--state` outside its own
+  failure domain, which is design work for a later release.
 
 ## 0.3.4 (dependency, image and CI updates)
 

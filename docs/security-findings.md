@@ -602,17 +602,19 @@ stated.
 
 ## Found after 0.3.4 (fixed in 0.3.5)
 
-Advisory GHSA-j974-rrjp-mqwq. Confirmed on 2026-12-12 by executed runs of
+Advisory GHSA-j974-rrjp-mqwq. The fix was reviewed in five rounds of
+AI-assisted internal review by the maintainers; this is not an independent
+audit. Confirmed on 2026-12-12 by executed runs of
 the released 0.3.3 CLI (24 of 24 forked pairs released both rounds) and by
 the regression test below against the 0.3.4 code. The receipt from another
 ledger was found by the review of the fix (2026-12-12) and is shown by a
-regression test that fails without the new check. 0.3.0 to 0.3.4 have the
-same join flow (by code reading of the tags). The development line has it too (by code reading); its fix
+regression test that fails without the new check. 0.3.0-rc.1 to 0.3.4 have the
+same join flow (by code reading of the tags; rc.1 to rc.3 with no lock at all). The development line has it too (by code reading); its fix
 is separate.
 
 | ID | Title | Severity | Component | Status | Owner | Reported | Confirmed | Target | Fix | Test | Invariant | Docs |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| ENC-SF-2026-414 | A coordinator got releases that the owners' `--state` never counted (concurrent joins on a forked ledger; a receipt from another ledger than the one shown; a join that failed after contributing): a privacy budget overspent (GHSA-j974-rrjp-mqwq). Present in 0.3.0 to 0.3.4; fixed in 0.3.5: each owner's `--state` counts every round it sent input to, whatever ledger it is shown; a substitute ledger long enough is still recorded, not detected (residual) | High (CVSS 7.1) | encompute-cli (`aggregate.rs`), encompute-privacy (`ledger.rs`, `release.rs`), encompute-secagg (`round.rs`, `service.rs`) | fixed | @BAder82t | 2026-12-12 | 2026-12-12 | 0.3.5 | see CHANGELOG | `crates/encompute-cli/tests/aggregate_privacy.rs::concurrent_joins_on_a_forked_ledger_never_release_an_uncounted_round`, `crates/encompute-cli/src/aggregate.rs::a_forked_checkpoint_is_refused_and_an_older_one_never_recorded`, `crates/encompute-cli/src/aggregate.rs::a_round_is_recorded_only_over_the_checkpoints_it_checked`, `crates/encompute-cli/src/aggregate.rs::a_join_holding_the_state_lock_excludes_every_other`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_receipt_from_another_ledger_than_the_one_shown_is_refused_and_left_unresolved`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_join_that_fails_after_contributing_leaves_its_charge_counted`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_join_waits_a_bounded_time_for_the_state_lock`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_receipt_from_a_longer_substitute_ledger_leaves_every_round_counted`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_round_that_fails_before_the_input_is_sent_costs_nothing`, `crates/encompute-cli/src/aggregate.rs::a_receipt_that_does_not_advance_the_checkpoint_is_refused_and_left_unresolved`, `crates/encompute-privacy/tests/privacy.rs::a_forked_ledger_is_refused_and_named`, `crates/encompute-privacy/tests/privacy.rs::pending_charges_count_until_a_ledger_records_the_same_reservation` | INV-206 (extended) | threat-model.md §4.4, KNOWN_LIMITATIONS.md, errors.md, assurance.md, guide.md, compatibility.md, CHANGELOG.md |
+| ENC-SF-2026-414 | A coordinator got releases that the owners' `--state` never counted (concurrent joins on a forked ledger; a receipt from another ledger than the one shown; a join that failed after contributing): a privacy budget overspent (GHSA-j974-rrjp-mqwq). Present in 0.3.0-rc.1 to 0.3.4; fixed in 0.3.5: each owner's `--state` counts every round it sent input to, whatever ledger it is shown; a substitute ledger long enough is still recorded, not detected (residual) | High (CVSS 7.1) | encompute-cli (`aggregate.rs`), encompute-privacy (`ledger.rs`, `release.rs`), encompute-secagg (`round.rs`, `service.rs`) | fixed | @BAder82t | 2026-12-12 | 2026-12-12 | 0.3.5 | see CHANGELOG | `crates/encompute-cli/tests/aggregate_privacy.rs::concurrent_joins_on_a_forked_ledger_never_release_an_uncounted_round`, `crates/encompute-cli/src/aggregate.rs::a_forked_checkpoint_is_refused_and_an_older_one_never_recorded`, `crates/encompute-cli/src/aggregate.rs::a_round_is_recorded_only_over_the_checkpoints_it_checked`, `crates/encompute-cli/src/aggregate.rs::a_join_holding_the_state_lock_excludes_every_other`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_receipt_from_another_ledger_than_the_one_shown_is_refused_and_left_unresolved`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_join_that_fails_after_contributing_leaves_its_charge_counted`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_join_waits_a_bounded_time_for_the_state_lock`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_receipt_from_a_longer_substitute_ledger_leaves_every_round_counted`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_round_that_fails_before_the_input_is_sent_costs_nothing`, `crates/encompute-cli/src/aggregate.rs::a_receipt_that_does_not_advance_the_checkpoint_is_refused_and_left_unresolved`, `crates/encompute-privacy/tests/privacy.rs::a_forked_ledger_is_refused_and_named`, `crates/encompute-privacy/tests/privacy.rs::pending_charges_count_until_a_ledger_records_the_same_reservation` | INV-206 (extended) | threat-model.md §4.4, KNOWN_LIMITATIONS.md, errors.md, assurance.md, guide.md, compatibility.md, CHANGELOG.md |
 
 ### ENC-SF-2026-414: releases the owner's `--state` never counted overspent a budget
 
@@ -733,7 +735,13 @@ is separate.
   `a_join_holding_the_state_lock_excludes_every_other`,
   `privacy.rs::a_forked_ledger_is_refused_and_named` and
   `privacy.rs::pending_charges_count_until_a_ledger_records_the_same_reservation`
-  cover the parts.
+  cover the parts. Round 5 added CLI tests of injected faults (a join killed
+  after its charge was written, a failure between the shares and the input,
+  a withheld receipt on another ledger, a party dropped before and after its
+  input, a control plane that fails after the inputs, a failed round retried,
+  and a `--state` restored while the coordinator keeps its ledger); each
+  asserts that no party's input goes into more releases than its budget
+  affords.
 - Residual: two honest rounds that overlap on one ledger directory no
   longer both run for a party with one `--state`: the round whose ledger was
   shown before the party's other round released is refused (ENC2202). An
@@ -743,8 +751,9 @@ is separate.
   anything. Pending charges are never dropped: `--state` grows by one entry
   per round joined past the owner's input, there is no command to drop one, and an owner reviews
   them in the `--state` JSON (round, asset, ledger event, charge). A party
-  dropped from a round's contributors after sending its input keeps its
-  charge (an over-count). A round is refused while any participant's asset
+  dropped after sending its input stays among the round's contributors,
+  so its ledger is charged and the round counts once; it is an over-count
+  only if the round fails or is released without that input. A round is refused while any participant's asset
   is unresolved in the party's `--state`, not only its own, so one refused
   receipt also blocks the owner's other specs naming that asset; an
   invalid or withheld receipt marks nothing unresolved. An unresolved
@@ -761,6 +770,19 @@ is separate.
   keep the coordinator's receipts. A party that discards its `--state`, or
   that never joined a round of the asset, has no checkpoint to compare
   (first use is trusted).
+- Residual, measured in round 5 and not fixed (the owner froze the
+  scope; it is in every version with `aggregate join`): a `--state`
+  restored from an older copy. While the coordinator keeps its ledger, it
+  is safe: the coordinator refuses the round (ENC2201; a test covers it).
+  If the ledgers are restored to the same point as the states (one backup
+  of a whole single-host environment, or a coordinator rolling back to
+  match an owner it knows restored, with enough colluding parties to meet
+  `minimum`), nothing detects it, and spent budget is spent again: a test
+  that is not in the suite saw one party's input in three releases on a
+  budget of two. Keep `--state` out of restorable backups, or never
+  restore it to an older copy; the threat model assumes each party keeps
+  its `--state`. Closing it needs an anchor for `--state` outside its own
+  failure domain, like the control plane's state anchor: design work.
 - Invariant: INV-206 (extended).
 - Docs changed: threat-model.md §4.4, KNOWN_LIMITATIONS.md, errors.md,
   assurance.md, guide.md, compatibility.md, CHANGELOG.md.

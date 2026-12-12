@@ -287,7 +287,15 @@ DP noise, the coordinator's attestation when the plan requires it.
 
 - At most `colluding` parties collude with the coordinator.
 - Each party persists its round state (`--state`) so it never rejoins a
-  failed round.
+  failed round, and never restores it to an older copy. A `--state`
+  restored from an older copy is safe while the coordinator keeps its
+  ledger (the coordinator refuses the round, ENC2201). If the ledgers are
+  restored to the same point (one backup of a whole single-host
+  environment, or a coordinator rolling back to match, with enough
+  colluding parties), nothing detects it and spent budget is spent again.
+  Keep `--state` out of restorable backups. This is in every version with
+  `aggregate join`; an anchor for `--state` outside its own failure domain
+  would close it and is not built.
 - A budget belongs to an asset ID under one privacy policy, not to the
   records behind it. Owners keep their `--state`: it holds every asset ID
   they have contributed to one ledger, and so to one policy. A program that

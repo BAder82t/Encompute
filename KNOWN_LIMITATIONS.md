@@ -324,9 +324,10 @@ Related: [support matrix](docs/support-matrix.md),
   never released from a release charged to a ledger it is not shown. An
   honest failure therefore spends budget (fail-closed), and a coordinator,
   or an unreliable network, that fails every round after the inputs are
-  sent can exhaust a budget without releasing anything. A party the
-  coordinator drops from a round's contributors after it sent its input
-  keeps that charge too (an over-count).
+  sent can exhaust a budget without releasing anything. A party that is
+  dropped after it sent its input stays among the round's contributors:
+  its ledger is charged and the round counts once. The charge is an
+  over-count only if the round fails, or is released without that input.
 - **Pending charges are never dropped.** A recorded receipt does not remove
   one: the charge stops counting separately only while the ledger shown to
   a join holds that round's own reservation with the same charge, so a
@@ -361,6 +362,20 @@ Related: [support matrix](docs/support-matrix.md),
   only the owner's `--state` holds the full count. Keep `--state` and the
   coordinator's receipts; a party that discards its `--state` loses the
   count.
+- **A `--state` restored from an older copy can spend budget again.** This
+  is in every version that has `aggregate join` and is not fixed in 0.3.5.
+  While the coordinator keeps its ledger, a restored `--state` is safe: the
+  coordinator refuses the round (ENC2201, a test covers it). If the
+  ledgers are restored to the same point as the states, nothing detects it
+  and spent budget is spent again. That happens when one backup restores a
+  whole single-host environment, or when a coordinator rolls back to match
+  an owner it knows restored, with enough colluding parties to meet the
+  minimum. A test of the fix, kept as a patch and not in the suite,
+  measured one party's input going into three releases on a budget of two.
+  Keep `--state` out of restorable backups, or never restore it to an older
+  copy. The threat model assumes each party keeps its `--state`. Closing
+  this needs an anchor for `--state` outside its own failure domain, like
+  the control plane's state anchor: design work, not a patch.
 - **Organization-level DP protects organizations, not individuals.** A
   hospital's whole update is the unit. Use patient-level DP-SGD
   (`privacy="strong-patient"`) to protect individual patients.
