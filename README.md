@@ -33,14 +33,14 @@ def approve(age: secret[u8, 0:120], income: secret[u32, 0:1_000_000],
     return (age >= 18) & (debt * 100 < income * 40) & (risk <= 650)
 
 x = np.random.default_rng(1).uniform(-1, 1, 32)
-score(x)                                         # 0.76889  plaintext reference
-score(x, mode="encrypted")                       # 0.76916  CKKS on OpenFHE
-approve(35, 100_000, 20_000, 400, mode="mock")   # True, exactly
+print(score(x))                                  # 0.76889  plaintext reference
+print(score(x, mode="encrypted"))                # 0.76916  CKKS on OpenFHE
+print(approve(35, 100_000, 20_000, 400, mode="mock"))  # True, exactly
 print(approve.test(cases=1000))                  # 1000 matches, 0 mismatches
 print(score.explain())                           # plan, parameters, precision
 ```
 
-The results in the comments are taken from the v0.3.3 release wheel. Real
+The results in the comments are taken from the v0.3.4 release wheel. Real
 numbers run on CKKS within the declared precision. Integers and Booleans run
 exactly. Range analysis proves that no operation would cause an overflow. A
 secret in an `if`, `print` or `int()` would give a compile-time error with a
