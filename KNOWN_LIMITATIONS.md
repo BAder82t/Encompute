@@ -294,14 +294,43 @@ Related: [support matrix](docs/support-matrix.md),
   also drawn from the registered asset's single budget, whatever the
   program's noise.
 - **Joins that share one `--state` run one at a time.** A join holds the
-  state's lock for its whole round, so that it records the ledger's new
-  checkpoint before another join checks against it (advisory
-  GHSA-j974-rrjp-mqwq): a second join waits. Two rounds a coordinator
-  serves at the same time on one ledger therefore do not both run for such
-  a party: the round whose ledger was shown before the party's other round
-  released is refused (ENC2202). Run such rounds one after the other. A
-  forked ledger is refused, not kept as evidence: keep the coordinator's
-  receipts.
+  state's lock (`STATE.lock`, next to the state file) for its whole round,
+  so that it records the ledger's new checkpoint before another join checks
+  against it (advisory GHSA-j974-rrjp-mqwq): a second join waits, at most
+  `--lock-timeout` seconds (default 600), then fails without sending
+  anything. The lock covers every aggregation spec, so a slow coordinator
+  can make a party miss another coordinator's rounds for that long. Two
+  rounds a coordinator serves at the same time on one ledger do not both
+  run for such a party: the round whose ledger was shown before the party's
+  other round released is refused (ENC2202, "the ledger has N entries but
+  N+2 were already seen: it was rolled back or reset"). Run such rounds one
+  after the other. A forked ledger is refused, not kept as evidence: keep
+  the coordinator's receipts.
+- **The state lock holds on one host, under one path, on a local disk.**
+  Keep `--state` on a local filesystem: on a network filesystem `flock` may
+  lock only on the local host, so two hosts sharing one `--state` can both
+  run. Always pass the same path: a symlink or hard link to the state gets
+  its own `STATE.lock` next to it and does not exclude a join that uses the
+  other path. Never delete or replace `STATE.lock` while a join runs (for
+  example as a "stale lock" cleanup): the next join would take a new lock
+  and run at the same time.
+- **A round a join has committed to costs budget even if it fails.** Before
+  contributing, the join writes the round's charge to `--state`
+  (`pending`). A round that then fails, is killed, or whose receipt is
+  withheld or refused stays counted against the asset's budget: the owner
+  cannot tell a round that never released from a release charged to a
+  ledger it is not shown. An honest failure therefore spends budget
+  (fail-closed). The charge stops counting separately once the ledger shown
+  to a later join records that round's reservation.
+- **A refused receipt leaves its asset unresolved until the owner acts.** A
+  receipt whose checkpoint does not advance (the coordinator charged
+  another ledger than the one it showed) or that another process wrote over
+  is refused, and its assets are marked unresolved in `--state`: no round
+  charging them is joined until the owner checks the ledger and resolves
+  them by editing `--state` (ENC2202 in docs/errors.md); there is no command
+  for this yet. The party checks that the receipt's checkpoint advances,
+  not that the new entries chain from the ledger it was shown: the protocol
+  does not send them. Keep the coordinator's receipts.
 - **Organization-level DP protects organizations, not individuals.** A
   hospital's whole update is the unit. Use patient-level DP-SGD
   (`privacy="strong-patient"`) to protect individual patients.

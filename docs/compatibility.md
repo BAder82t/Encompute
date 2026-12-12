@@ -184,7 +184,7 @@ model (a new package, a new spec). Existing adapters keep their lineage.
 |---|---|
 | Versions | Plan, spec, round, receipt and protocol versions are all 1; protocol `secagg-bonawitz17` (`crates/encompute-secagg/src/round.rs`). |
 | On mismatch | Spec or protocol (`encagg1:`): ENC2106. Round (`encround1:`): ENC2102. Aggregation receipt: ENC2104. |
-| Party state (`aggregate join --state`) | JSON: the global `sequence` and the ledger `checkpoints` as before, plus `sequences`, the last round joined per aggregation spec ID. The older global `sequence` stays a floor for every spec. A file holding only a number (the oldest format) still reads. Updates take an exclusive lock on `STATE.lock` and replace the file atomically. Sequences above 2^53 − 1 are refused (ENC2102). |
+| Party state (`aggregate join --state`) | JSON: the global `sequence` and the ledger `checkpoints` as before, plus `sequences`, the last round joined per aggregation spec ID. The older global `sequence` stays a floor for every spec. A file holding only a number (the oldest format) still reads. Updates take an exclusive lock on `STATE.lock` and replace the file atomically. From 0.3.5 it may also hold `pending` (charges of rounds joined and not yet recorded) and `unresolved` (assets whose receipt was refused), each omitted when empty; an older version does not count or honour them, so do not go back to one with such a state. Sequences above 2^53 − 1 are refused (ENC2102). |
 | Migration | None. A round is short-lived: start a new round with the new version. Aggregation receipts are signed and stay readable. An rc.3 `--state` file is read as is and gains `sequences` on the next join. |
 
 ### Attestation and key broker state

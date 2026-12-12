@@ -604,66 +604,121 @@ stated.
 
 Advisory GHSA-j974-rrjp-mqwq. Confirmed on 2026-12-12 by executed runs of
 the released 0.3.3 CLI (24 of 24 forked pairs released both rounds) and by
-the regression test below against the 0.3.4 code. 0.3.0 to 0.3.4 have the
-same join flow. The development line has it too (by code reading); its fix
+the regression test below against the 0.3.4 code. The receipt from another
+ledger was found by the review of the fix (2026-12-12) and is shown by a
+regression test that fails without the new check. 0.3.0 to 0.3.4 have the
+same join flow (by code reading of the tags). The development line has it too (by code reading); its fix
 is separate.
 
 | ID | Title | Severity | Component | Status | Owner | Reported | Confirmed | Target | Fix | Test | Invariant | Docs |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
-| ENC-SF-2026-414 | Concurrent joins with one `--state` released two rounds on copies of one ledger while every record counted one charge: a privacy budget overspent (GHSA-j974-rrjp-mqwq). Present in 0.3.0 to 0.3.4; fixed in 0.3.5 | High | encompute-cli (`aggregate.rs`), encompute-privacy (`ledger.rs`) | fixed | @BAder82t | 2026-12-12 | 2026-12-12 | 0.3.5 | see CHANGELOG | `crates/encompute-cli/tests/aggregate_privacy.rs::concurrent_joins_on_a_forked_ledger_never_release_an_uncounted_round`, `crates/encompute-cli/src/aggregate.rs::a_forked_checkpoint_is_refused_and_an_older_one_never_recorded`, `crates/encompute-cli/src/aggregate.rs::a_round_is_recorded_only_over_the_checkpoints_it_checked`, `crates/encompute-cli/src/aggregate.rs::a_join_holding_the_state_lock_excludes_every_other`, `crates/encompute-privacy/tests/privacy.rs::a_forked_ledger_is_refused_and_named` | INV-206 (extended) | threat-model.md §4.4, KNOWN_LIMITATIONS.md, assurance.md, CHANGELOG.md |
+| ENC-SF-2026-414 | A coordinator got releases that the owners' `--state` never counted (concurrent joins on a forked ledger; a receipt from another ledger than the one shown; a join that failed after contributing): a privacy budget overspent (GHSA-j974-rrjp-mqwq). Present in 0.3.0 to 0.3.4; fixed in 0.3.5 | High (CVSS 7.1) | encompute-cli (`aggregate.rs`), encompute-privacy (`ledger.rs`, `release.rs`), encompute-secagg (`round.rs`, `service.rs`) | fixed | @BAder82t | 2026-12-12 | 2026-12-12 | 0.3.5 | see CHANGELOG | `crates/encompute-cli/tests/aggregate_privacy.rs::concurrent_joins_on_a_forked_ledger_never_release_an_uncounted_round`, `crates/encompute-cli/src/aggregate.rs::a_forked_checkpoint_is_refused_and_an_older_one_never_recorded`, `crates/encompute-cli/src/aggregate.rs::a_round_is_recorded_only_over_the_checkpoints_it_checked`, `crates/encompute-cli/src/aggregate.rs::a_join_holding_the_state_lock_excludes_every_other`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_receipt_from_another_ledger_than_the_one_shown_is_refused_and_left_unresolved`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_join_that_fails_after_contributing_leaves_its_charge_counted`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_join_waits_a_bounded_time_for_the_state_lock`, `crates/encompute-cli/src/aggregate.rs::a_receipt_that_does_not_advance_the_checkpoint_is_refused_and_left_unresolved`, `crates/encompute-privacy/tests/privacy.rs::a_forked_ledger_is_refused_and_named`, `crates/encompute-privacy/tests/privacy.rs::pending_charges_count_until_a_ledger_records_the_same_reservation` | INV-206 (extended) | threat-model.md §4.4, KNOWN_LIMITATIONS.md, errors.md, assurance.md, guide.md, compatibility.md, CHANGELOG.md |
 
-### ENC-SF-2026-414: concurrent joins on a forked ledger overspent a budget
+### ENC-SF-2026-414: releases the owner's `--state` never counted overspent a budget
 
-- Severity: High. Asset: each owner's privacy budget. Adversary: the
-  malicious coordinator of the threat model (section 4.4), which may
+- Severity: High, CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:L/A:N (7.1),
+  covering both ways below. Asset: each owner's privacy budget. Adversary:
+  the malicious coordinator of the threat model (section 4.4), which may
   rewrite, roll back or reset its ledger; the owner's `--state` checkpoint
-  is the documented defence against it. Two coordinator replicas restored
-  from one backup do the same without malice. It breaks no assumption of
-  the model. It would be Medium where a deployment runs one join at a time
-  per `--state`.
+  is the documented defence against it. The receipt from another ledger
+  needs no concurrency and no timing, and works at every round, so the
+  owner-side budget bound disappears (C:H). Two coordinator replicas
+  restored from one backup cause the forked case without malice. It breaks
+  no assumption of the model.
 - Component and files: `encompute-cli`, `aggregate.rs` (`aggregate join`,
-  `JoinState::record_checkpoint`); `encompute-privacy`, `ledger.rs`
-  (`LedgerView::extends`, error text only).
-- Reproduction: the coordinator copies its ledger directory and serves
-  round S on the original and round S+1 on the copy at the same time; each
-  party runs `aggregate join` against both with the same `--state`. No
-  timing help is needed.
-- Impact: the join checked the state's checkpoint under the state's lock,
-  then released the lock for the round, and recorded the receipt's
-  checkpoint afterwards; at an equal sequence number the later write won.
-  The second join checked the checkpoint the first had not replaced yet, so
-  both rounds released, each ledger copy and every state counted one charge,
-  and later rounds on the recorded copy spent the uncounted charge again.
-  No party saw an error and every receipt verified. With a budget of ε 1.2
-  (two releases) three releases ran (ε 1.334 spent, 1.073 recorded); forked
-  at every round, 25 releases ran on a budget of ε 3 that affords 13 (ε 4.25
-  spent, 2.96 recorded).
-- Fix: the join holds the state's lock from reading the checkpoints,
-  through the round, until the new checkpoints are written, or the join
-  fails. A second join with the same `--state` waits (rather than being
-  refused) so that it checks the offered ledger against the first round's
-  checkpoints: a forked copy is then refused with ENC2202, which names the
-  attack, and joins that do not conflict still run, one after the other.
-  The round's sequence is still written before contributing. A checkpoint at
-  the recorded sequence number with another root is refused as a forked
-  ledger (ENC2202), before contributing and when the receipt is recorded.
-  The receipt's checkpoints are recorded by compare-and-set on the ones the
-  join checked, so an older or forked checkpoint never replaces a newer one.
-  A lock that cannot be taken fails the join.
+  `JoinState`); `encompute-privacy`, `ledger.rs` (`PendingCharge`,
+  `LedgerView::check_pending`, `LedgerView::extends` error text) and
+  `release.rs` (`ReleaseSpec::pending`, `ReleaseSpec::check_pending`);
+  `encompute-secagg`, `round.rs` and `service.rs` (the ledgers shown and the
+  pending charges in the party's budget check).
+- Reproduction:
+  - Forked ledger, concurrent joins: the coordinator copies its ledger
+    directory and serves round S on the original and round S+1 on the copy
+    at the same time; each party runs `aggregate join` against both with
+    the same `--state`. No timing help is needed.
+  - Receipt from another ledger: once a round's coordinator listens (its
+    offer has shown the ledgers), its operator moves the ledger files aside;
+    at release the coordinator creates fresh ledgers and charges them; the
+    files are then put back. Repeated at every round.
+- Impact:
+  - Forked: the join checked the state's checkpoint under the state's lock,
+    then released the lock for the round, and recorded the receipt's
+    checkpoint afterwards; at an equal sequence number the later write won.
+    The second join checked the checkpoint the first had not replaced yet,
+    so both rounds released, each ledger copy and every state counted one
+    charge, and later rounds on the recorded copy spent the uncounted charge
+    again. No party saw an error and every receipt verified. With a budget
+    of ε 1.2 (two releases) three releases ran (ε 1.334 spent, 1.073
+    recorded); forked at every round, 25 releases ran on a budget of ε 3
+    that affords 13 (ε 4.25 spent, 2.96 recorded).
+  - Another ledger: every receipt showed entry 2, below each party's
+    checkpoint; the join accepted it as a success and recorded nothing, so
+    no state counted the release, and the next round was checked against
+    the same unchanged ledger. Any number of releases.
+  - Also: a join that failed after contributing (a withheld receipt, a
+    timeout, a killed process) recorded no charge, though the round may
+    have released; the next round on a copy of the ledger was checked
+    against the full budget.
+- Fix:
+  - The join holds the state's lock from reading the checkpoints, through
+    the round, until the new checkpoints are written, or the join fails. A
+    second join with the same `--state` waits (rather than being refused),
+    at most `--lock-timeout` seconds (default 600), so that it checks the
+    offered ledger against the first round's checkpoints, and joins that do
+    not conflict still run, one after the other. In the attack the copy then
+    has fewer entries than the new checkpoint and is refused with ENC2202,
+    "the ledger has 2 entries but 4 were already seen: it was rolled back or
+    reset"; a copy with as many entries and another root is refused with
+    "the ledger is forked". A lock that cannot be taken, or not within
+    `--lock-timeout`, fails the join before anything is sent.
+  - Before contributing, the join writes the round's charge to its asset
+    into `--state` (`pending`), with the round's sequence. The budget check
+    counts every pending charge that the offered ledger does not record (a
+    reservation of that round's event with the same charge), and a recorded
+    receipt retires it. A round that fails after the join committed to it
+    stays counted: an honest failure costs budget (fail-closed).
+  - A receipt is recorded only if every charged asset's checkpoint advances
+    past the one the join checked and by at least a reservation and a
+    commit past the ledger shown before the round, by compare-and-set on
+    the checkpoints the join checked; an older or forked checkpoint never
+    replaces a newer one. Otherwise the join fails with ENC2202 ("the
+    coordinator charged another ledger than the one it showed", "does not
+    advance", or "changed during this round"), prints no success line,
+    keeps the charge counted and marks the asset unresolved in `--state`:
+    no round charging it is joined ("is unresolved in this --state") until
+    the owner resolves it (ENC2202 in errors.md).
 - Test: `aggregate_privacy.rs::concurrent_joins_on_a_forked_ledger_never_release_an_uncounted_round`
-  runs the attack through the CLI and fails before the fix ("hospital-a: 3
-  releases, 2 counted in its state"); with the fix the second joins wait
-  and are refused with ENC2202, and every release is counted.
+  runs the forked attack through the CLI and fails before the fix
+  ("hospital-a: 3 releases, 2 counted in its state"); with the fix a second
+  join waits (asserted) and every second join is refused with ENC2202.
+  `a_receipt_from_another_ledger_than_the_one_shown_is_refused_and_left_unresolved`
+  runs the moved-ledger release: without the check the join printed
+  CONTRIBUTION ACCEPTED; now every join is refused, the asset is unresolved
+  and the next round is refused before contributing.
+  `a_join_that_fails_after_contributing_leaves_its_charge_counted`: without
+  the pending charge a third release ran on a budget of two; now it is
+  refused (ENC2201). `a_join_waits_a_bounded_time_for_the_state_lock`:
+  without the bound the join was still waiting after 30 s.
+  `a_receipt_that_does_not_advance_the_checkpoint_is_refused_and_left_unresolved`,
   `a_forked_checkpoint_is_refused_and_an_older_one_never_recorded`,
   `a_round_is_recorded_only_over_the_checkpoints_it_checked`,
-  `a_join_holding_the_state_lock_excludes_every_other` and
-  `privacy.rs::a_forked_ledger_is_refused_and_named` cover the parts.
+  `a_join_holding_the_state_lock_excludes_every_other`,
+  `privacy.rs::a_forked_ledger_is_refused_and_named` and
+  `privacy.rs::pending_charges_count_until_a_ledger_records_the_same_reservation`
+  cover the parts.
 - Residual: two honest rounds that overlap on one ledger directory no
   longer both run for a party with one `--state`: the round whose ledger was
-  shown before the party's other round released is refused (ENC2202). The
-  fork is refused, not recorded as evidence: keep the coordinator's
-  receipts. A party that discards its `--state`, or that never joined a
-  round of the asset, has no checkpoint to compare (first use is trusted).
+  shown before the party's other round released is refused (ENC2202). An
+  honest failure after the join committed to a round costs that round's
+  budget. An unresolved asset is resolved by editing `--state` (no command
+  yet). The party checks that the receipt's checkpoint advances, not that
+  the new entries chain from the ledger it was shown: the protocol does not
+  send them. The lock holds on one host, under one path, on a local
+  filesystem, and only while nobody deletes or replaces `STATE.lock`
+  (KNOWN_LIMITATIONS.md). The fork is refused, not recorded as evidence:
+  keep the coordinator's receipts. A party that discards its `--state`, or
+  that never joined a round of the asset, has no checkpoint to compare
+  (first use is trusted).
 - Invariant: INV-206 (extended).
-- Docs changed: threat-model.md §4.4, KNOWN_LIMITATIONS.md, assurance.md,
-  CHANGELOG.md.
+- Docs changed: threat-model.md §4.4, KNOWN_LIMITATIONS.md, errors.md,
+  assurance.md, guide.md, compatibility.md, CHANGELOG.md.
