@@ -284,6 +284,24 @@ Related: [support matrix](docs/support-matrix.md),
   Per-unit clipping (DP-SGD) needs half that noise.
 - **Budgets cover releases through Encompute only.** Anything an owner
   releases about the same data elsewhere is not in the ledger.
+- **A budget belongs to an asset ID under one privacy policy, not to the
+  records behind it.** A program that declares the same records under
+  another asset ID, or under another privacy policy once every owner has
+  started a new `--state`, opens a new budget. The losses add up (ε and δ
+  sum), and Encompute does not track the total. Keep each party's
+  `--state`: it holds every asset ID it has contributed to one ledger, and
+  so to one policy. With a control plane (`--control-asset`), spends are
+  also drawn from the registered asset's single budget, whatever the
+  program's noise.
+- **Joins that share one `--state` run one at a time.** A join holds the
+  state's lock for its whole round, so that it records the ledger's new
+  checkpoint before another join checks against it (advisory
+  GHSA-j974-rrjp-mqwq): a second join waits. Two rounds a coordinator
+  serves at the same time on one ledger therefore do not both run for such
+  a party: the round whose ledger was shown before the party's other round
+  released is refused (ENC2202). Run such rounds one after the other. A
+  forked ledger is refused, not kept as evidence: keep the coordinator's
+  receipts.
 - **Organization-level DP protects organizations, not individuals.** A
   hospital's whole update is the unit. Use patient-level DP-SGD
   (`privacy="strong-patient"`) to protect individual patients.

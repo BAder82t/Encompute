@@ -1,5 +1,38 @@
 # Changelog
 
+## Unreleased (0.3.5)
+
+### Security
+
+- **Concurrent joins could overspend a privacy budget on a forked ledger
+  (advisory GHSA-j974-rrjp-mqwq, ENC-SF-2026-414, High).** `encompute
+  aggregate join` checked the ledger checkpoint in the party's `--state`
+  under the state's lock, released the lock for the round, and recorded the
+  new checkpoint after it. A coordinator that copied its ledger directory
+  and served one round on each copy at the same time got both rounds
+  released when the parties joined both with the same `--state`: each copy,
+  and the state, counted one of the two charges, and later rounds spent
+  that budget again. Repeated at every round, 25 releases of one party's
+  data ran on a budget that affords 13. 0.3.0 to 0.3.4 have this join flow
+  (shown by a test on 0.3.3 and on the 0.3.4 code). Now:
+  - a join holds the state's lock from reading the checkpoints, through the
+    round, until the new checkpoints are written (or the join fails). A
+    second join with the same `--state` waits, and says so on stderr; it
+    then checks the ledger against the first round's checkpoints and
+    refuses a forked copy (ENC2202). Joins that share one `--state` run one
+    after the other;
+  - a ledger with the number of entries a party recorded but another root
+    is refused as forked (ENC2202), both before contributing and when a
+    receipt is recorded. The later receipt no longer replaces the recorded
+    checkpoint;
+  - a round's checkpoints are recorded by compare-and-set on the ones the
+    join checked, so an older or forked checkpoint is never written over a
+    newer one.
+
+  Two honest rounds that overlap on one ledger directory are affected too:
+  the round whose ledger was shown before the party's other round released
+  is refused with ENC2202. Run such rounds one after the other.
+
 ## 0.3.4 (dependency, image and CI updates)
 
 A narrow patch release of the 0.3 line. It carries the dependency, base
