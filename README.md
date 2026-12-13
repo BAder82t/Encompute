@@ -40,7 +40,7 @@ print(approve.test(cases=1000))                  # 1000 matches, 0 mismatches
 print(score.explain())                           # plan, parameters, precision
 ```
 
-The results in the comments are taken from the v0.3.4 release wheel. Real
+The results in the comments are taken from the v0.3.5 release wheel. Real
 numbers run on CKKS within the declared precision. Integers and Booleans run
 exactly. Range analysis proves that no operation would cause an overflow. A
 secret in an `if`, `print` or `int()` would give a compile-time error with a
@@ -63,28 +63,30 @@ depending on the workload. The security boundary is not the application or the
 AI model: authorization and release decisions are enforced by Encompute and by
 organization-controlled key brokers.
 
-> **Use v0.3.4.** The current supported release is
-> [`v0.3.4`](https://github.com/BAder82t/Encompute/releases/tag/v0.3.4).
-> It supersedes v0.3.3 with dependency, container image and CI updates; the
-> security fixes for the advisory below were made in v0.3.3, and v0.3.4
-> contains them.
+> **Security update: use v0.3.5.** The current supported release is
+> [`v0.3.5`](https://github.com/BAder82t/Encompute/releases/tag/v0.3.5).
+> Security advisory
+> [GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq)
+> (high) covers the privacy-budget check of `encompute aggregate join`:
+> `>= 0.3.0-rc.1, < 0.3.5` is affected, and 0.3.5 fixes it.
 > Security advisory
 > [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
 > (medium) covers privacy-budget accounting and governance-state rollback
 > protection in the control plane. Per the advisory, `encompute-control`
 > `>= 0.3.0-rc.1, < 0.3.1` is affected (the supported stable version
 > affected is 0.3.0, and the four 0.3.0 release candidates share the flaws);
-> the fixed version is 0.3.3. `v0.3.1` and `v0.3.2` were incomplete,
-> unsupported release attempts: they have no completed GitHub release or
-> signed release artifacts, and their container image tags must not be used.
-> Upgrade to v0.3.4 (from v0.3.3 no migration is needed, but recompile
-> compiled `.encompute` artifacts).
+> the fixed version is 0.3.3, and 0.3.4 and 0.3.5 contain the same fixes.
+> `v0.3.1` and `v0.3.2` were incomplete, unsupported release attempts: they
+> have no completed GitHub release or signed release artifacts, and their
+> container image tags must not be used.
+> Upgrade to v0.3.5 and recompile compiled `.encompute` artifacts (see the
+> [0.3.5 release notes](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/release-notes-0.3.5.md)).
 >
 > **`main` is unreleased development** (version `0.4.0-rc.1` in the source;
 > there is no `v0.4.*` tag or release). Its control-plane security work is
 > still in progress and it is not production-ready. It does not yet contain
-> the fixes that v0.3.3 made for the advisory above: build and deploy v0.3.4,
-> not `main`. The fixes are being ported to `main`.
+> the fixes that v0.3.3 and v0.3.5 made for the advisories above: build and
+> deploy v0.3.5, not `main`. The v0.3.3 fixes are being ported to `main`.
 
 ## Who it is for
 
@@ -158,9 +160,9 @@ Encompute. The wheels require Python 3.11 or later. The Linux wheel requires
 glibc 2.38 or later (for example Ubuntu 24.04). Encompute is not on PyPI yet.
 
 ```sh
-R=https://github.com/BAder82t/Encompute/releases/download/v0.3.4
-pip install numpy $R/encompute-0.3.4-cp311-abi3-macosx_11_0_arm64.whl      # macOS arm64
-pip install numpy $R/encompute-0.3.4-cp311-abi3-manylinux_2_38_x86_64.whl  # Linux x86_64
+R=https://github.com/BAder82t/Encompute/releases/download/v0.3.5
+pip install numpy $R/encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl      # macOS arm64
+pip install numpy $R/encompute-0.3.5-cp311-abi3-manylinux_2_38_x86_64.whl  # Linux x86_64
 ```
 
 The wheels are signed, see [verifying a release](docs/verify-release.md). To
@@ -169,17 +171,17 @@ build from source, see [building from source](docs/guide/build.md).
 ## Try it in five minutes
 
 You need Python 3.11 or later. This installs the released package (macOS on
-Apple silicon shown; the [v0.3.4 release](https://github.com/BAder82t/Encompute/releases/tag/v0.3.4)
+Apple silicon shown; the [v0.3.5 release](https://github.com/BAder82t/Encompute/releases/tag/v0.3.5)
 has a wheel for Linux x86_64 too; [verify what you download](docs/verify-release.md)) and runs the starter,
 [example 00](examples/00_hello_encrypted/). The clone supplies the example
-script (it is on `main`; the v0.3.4 tag does not have it); the package you
-run is the v0.3.4 wheel:
+script (it is on `main`; the v0.3.5 tag does not have it); the package you
+run is the v0.3.5 wheel:
 
 ```sh
 git clone https://github.com/BAder82t/Encompute && cd Encompute
 python3 -m venv .hello && . .hello/bin/activate
-gh release download v0.3.4 -R BAder82t/Encompute -p 'encompute-0.3.4-cp311-abi3-macosx_11_0_arm64.whl'
-pip install ./encompute-0.3.4-cp311-abi3-macosx_11_0_arm64.whl
+gh release download v0.3.5 -R BAder82t/Encompute -p 'encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl'
+pip install ./encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl
 examples/00_hello_encrypted/run.sh
 ```
 
@@ -260,25 +262,29 @@ has a table by goal. All topics are in the [guide](docs/guide/README.md):
 
 ## Status and support
 
-**Stable:** `v0.3.4`, the current supported release. It includes the
+**Stable:** `v0.3.5`, the current supported release. It includes the
 confidential-computation compiler and runtime, OpenFHE-backed encrypted
 execution, secure aggregation, differential privacy, trust and evidence
-machinery, confidential fine-tuning, the documented 0.3 support surface, and
-the control-plane fixes (made in v0.3.3) described in the security advisory
-[GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp).
+machinery, confidential fine-tuning, the documented 0.3 support surface, the
+control-plane fixes (made in v0.3.3) described in the security advisory
+[GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp),
+and the `aggregate join` privacy-budget fix (made in v0.3.5) described in the
+security advisory
+[GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq).
 The documentation that matches it is at the
-[`v0.3.4` tag](https://github.com/BAder82t/Encompute/tree/v0.3.4) (for
+[`v0.3.5` tag](https://github.com/BAder82t/Encompute/tree/v0.3.5) (for
 example its
-[deployment guide](https://github.com/BAder82t/Encompute/blob/v0.3.4/docs/deployment.md)
-and [release notes](https://github.com/BAder82t/Encompute/blob/v0.3.4/docs/release-notes-0.3.4.md)).
-`v0.3.0` and the 0.3.0 release candidates are affected by the advisory;
+[deployment guide](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/deployment.md)
+and [release notes](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/release-notes-0.3.5.md)).
+Every earlier 0.3 version is affected by GHSA-j974-rrjp-mqwq, and `v0.3.0` and
+the 0.3.0 release candidates also by GHSA-rm8x-939m-3fgp;
 `v0.3.1` and `v0.3.2` are not supported (see the notice at the top).
 
 **Development (`main`, unreleased):** additionally contains work in progress
 for governed cross-organization computation: purpose-bound authorization,
 organization-controlled governance keys, revocation, multi-owner key custody,
 governance lineage and event logging, privacy-budget governance, and hardened
-production deployment infrastructure. None of it is part of `v0.3.4`. Its
+production deployment infrastructure. None of it is part of `v0.3.5`. Its
 security remediation is not finished, so do not treat it as a stable or
 production-ready release, and do not follow its 0.4 migration material on a
 0.3.x deployment. Pages in this repository that describe it say so.
@@ -286,21 +292,24 @@ production-ready release, and do not follow its 0.4 migration material on a
 What is supported, what is a subset, and what is experimental, research only
 or unsupported is in the [support matrix](docs/support-matrix.md), with a short
 [summary](docs/guide/status-summary.md). Also: [known limitations](KNOWN_LIMITATIONS.md),
-[release notes for v0.3.4](https://github.com/BAder82t/Encompute/blob/v0.3.4/docs/release-notes-0.3.4.md), [changelog](CHANGELOG.md),
+[release notes for v0.3.5](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/release-notes-0.3.5.md), [changelog](CHANGELOG.md),
 [threat model](docs/threat-model.md), [security findings](docs/security-findings.md),
 [repository layout](docs/guide/layout.md) and [roadmap](docs/guide/roadmap.md).
 
-Security: see the advisory
+Security: see the advisories
+[GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq)
+and
 [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
-and [SECURITY.md](SECURITY.md) (reporting and supported versions). The
-advisory credits the maintainers' internal review, which was AI-assisted and
-is not an independent audit. Internal reviews, assurance suites and test
+and [SECURITY.md](SECURITY.md) (reporting and supported versions). Both fixes
+come from the maintainers' internal review, which was AI-assisted and is not an
+independent audit. Internal reviews, assurance suites and test
 matrices in this repository are not independent external audits. Earlier
 documents describe a review of 0.3.0-rc.3 as independent or external; those
 descriptions are kept as history and have not been re-verified. Findings from
 earlier reviews are kept in [docs/security-findings.md](docs/security-findings.md).
-v0.3.4 has the documented residual limits of v0.3.3: see [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)
-and the advisory's "What 0.3.3 does not fix".
+v0.3.5 has the documented residual limits of v0.3.3, plus those its own fix
+leaves (in its release notes): see [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)
+and the GHSA-rm8x advisory's "What 0.3.3 does not fix".
 
 ## License
 
