@@ -1,0 +1,319 @@
+# capture: examples/17_huggingface_peft/run.sh
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-manylinux_2_38_x86_64.whl, encompute-0.3.5-linux-x86_64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Linux x86_64;  VirtualApple @ 2.50GHz; 14 cores
+# python: 3.12.3
+# torch: 2.15.0+cpu
+# started: 2026-12-13T12:27:45Z
+
+
+== Import a Hugging Face model and fine-tune it with PEFT and patient-level privacy ==
+== ModelCo imports a Hugging Face model ==
+
+Model package           enchf1:eb7fe3db08d36b41...
+Class                   BertForSequenceClassification
+Resolved revision       sha256:07b4c59316510dd1...
+Files                   config.json, model.safetensors, special_tokens_map.json, tokenizer.json, tokenizer_config.json, vocab.txt
+Weights                 SAFETENSORS VERIFIED
+Remote code             DISABLED
+
+== The hospitals tokenize their notes, keeping each note's patient ==
+
+hospital-a              4040 notes -> 4120 tokenized records -> 2000 patients
+hospital-b              4040 notes -> 4120 tokenized records -> 2000 patients
+
+== Confidential fine-tuning ==
+
+PRIVACY PREVIEW
+────────────────────────────────────────────────
+Asset                   gradient-notes-a (update)
+Privacy unit            patient
+Level                   example (DP-SGD, Poisson sampling 0.05)
+Accountant              rdp-poisson-zw2019
+Rounds                  20
+Projected               epsilon 2.573 of 3 (delta 1e-6)
+Budget affords          33 rounds
+RESULT                  WITHIN BUDGET
+
+Asset                   gradient-notes-b (update)
+Privacy unit            patient
+Level                   example (DP-SGD, Poisson sampling 0.05)
+Accountant              rdp-poisson-zw2019
+Rounds                  20
+Projected               epsilon 2.573 of 3 (delta 1e-6)
+Budget affords          33 rounds
+RESULT                  WITHIN BUDGET
+Plan                    encplan1:38ba011741740da5...
+DEVELOPMENT ATTESTATION: NO HARDWARE CONFIDENTIALITY
+Framework               Transformers 4.46, PEFT 0.12 (LoRA)
+Base model              repository (BertForSequenceClassification)
+Resolved revision       sha256:07b4c59316510dd1155e0af15c0e5245bd5a3f33e3a98f1697581996a6143a6a
+Model package           enchf1:eb7fe3db08d36b41...
+Weights                 SAFETENSORS VERIFIED (1 file(s))
+Remote code             DISABLED
+Training                LoRA (rank 4, 1090 adapter parameters)
+Participants            2
+Model protection        ACTIVE (key released only to attested training workloads)
+Dataset protection      ACTIVE (datasets never leave their owners' workers)
+Attestation             REQUIRED
+Gradient protection     SECURE AGGREGATION
+Privacy                 ACTIVE (strong-patient, patient-level: DP-SGD, per-patient clip 1.0, Poisson sampling 0.05, noise 1.2)
+Workers                 2 attested, model key received
+Per-patient gradients   ACTIVE (vectorized per-example gradients)
+Round 1/20              COMPLETE
+Round 2/20              COMPLETE
+Round 3/20              COMPLETE
+Round 4/20              COMPLETE
+Round 5/20              COMPLETE
+Round 6/20              COMPLETE
+Round 7/20              COMPLETE
+Round 8/20              COMPLETE
+Round 9/20              COMPLETE
+Round 10/20             COMPLETE
+Round 11/20             COMPLETE
+Round 12/20             COMPLETE
+Round 13/20             COMPLETE
+Round 14/20             COMPLETE
+Round 15/20             COMPLETE
+Round 16/20             COMPLETE
+Round 17/20             COMPLETE
+Round 18/20             COMPLETE
+Round 19/20             COMPLETE
+Round 20/20             COMPLETE
+
+CONFIDENTIAL FINE-TUNING
+────────────────────────
+Model protection        SATISFIED
+Dataset protection      SATISFIED
+Gradient protection     SATISFIED
+Privacy budget          SATISFIED
+Workload identity       VERIFIED
+Aggregation             VERIFIED
+Checkpoint lineage      COMPLETE
+Adapter lineage         COMPLETE
+
+Privacy unit: patient. Each patient's gradient is clipped to 1.0 (DP-SGD, Poisson sampling 0.05), accounted with Rényi DP.
+
+Output
+adapter-20
+
+RESULT
+TRUST REQUIREMENTS SATISFIED
+
+== Inference, without exporting anything ==
+
+Held-out accuracy       0.792 (base model) -> 0.982 (adapter)
+
+== Export as standard PEFT files, and load them without Encompute ==
+
+EXPORT PERMITTED: every parent of adapter-20 allows public release
+Files                   README.md, adapter_config.json, adapter_model.safetensors, encompute-adapter.json
+PEFT vs Encompute       max logit difference 9.5e-07
+PEFT INTEROPERABLE
+Encompute identity      adapter-20 of enchf1:eb7fe3db08d36b419...
+
+ADAPTER adapter-20
+
+Base model
+────────────────────────
+clinical-model (modelco)
+
+Training data
+────────────────────────
+notes-a (hospital-a)
+notes-b (hospital-b)
+
+Hugging Face package
+────────────────────────
+package          enchf1:eb7fe3db08d36b41
+repository       repository (BertForSequenceClassification)
+revision         sha256:07b4c59316510dd1155e0af15c0e5245bd5a3f33e3a98f1697581996a6143a6a
+file             config.json 6022a12d4a3d5057
+file             model.safetensors 4efff44d6f63c0e7
+file             special_tokens_map.json b6d346be366a7d1d
+file             tokenizer.json b324c72313cc51d0
+file             tokenizer_config.json aa27e3d841007d8a
+file             vocab.txt 508470c9e42c5469
+tokenizer        e8c6b28fef800bbb
+libraries        transformers 4.46, peft 0.12, torch 2.15
+remote code      none (Transformers-native class only)
+
+Training
+────────────────────────
+Method           PEFT LoRA
+LoRA rank        4
+Target modules   query, value
+Rounds           20 of 20
+Training spec    enctrain1:a16c3685c064e45a
+
+Aggregation
+────────────────────────
+secure aggregation
+minimum parties  2
+threshold        2
+
+Privacy
+────────────────────────
+privacy unit            patient (DP-SGD: per-patient clip 1.0, Poisson sampling 0.05, noise 1.2, rdp-poisson-zw2019)
+gradient-notes-a        patient-level DP, ε used 2.57 / 3.00
+gradient-notes-b        patient-level DP, ε used 2.57 / 3.00
+
+Adapter history
+────────────────────────
+adapter-1 ← round 1
+adapter-2 ← round 2
+adapter-3 ← round 3
+adapter-4 ← round 4
+adapter-5 ← round 5
+adapter-6 ← round 6
+adapter-7 ← round 7
+adapter-8 ← round 8
+adapter-9 ← round 9
+adapter-10 ← round 10
+adapter-11 ← round 11
+adapter-12 ← round 12
+adapter-13 ← round 13
+adapter-14 ← round 14
+adapter-15 ← round 15
+adapter-16 ← round 16
+adapter-17 ← round 17
+adapter-18 ← round 18
+adapter-19 ← round 19
+adapter-20 ← round 20
+
+Evidence
+────────────────────────
+attestation      ATTESTED
+aggregation      VERIFIED
+privacy          SATISFIED
+training         VERIFIED
+lineage          COMPLETE
+
+CONFIDENTIAL HUGGING FACE FINE-TUNING
+────────────────────────────────────
+Framework               Transformers
+PEFT                    LoRA
+Base model              repository
+Weights                 SAFETENSORS VERIFIED
+Remote code             DISABLED
+Participants            2
+Privacy unit            patient
+Per-patient clipping    ACTIVE
+Secure aggregation      VERIFIED
+Differential privacy    SATISFIED
+Adapter lineage         COMPLETE
+Trust report            SATISFIED
+
+Measured (seconds; development attestation, all parties on one machine)
+  plain PyTorch + PEFT, one local step                      0.10
+  workers attest, load Transformers, pick the gradient path 8.27
+  20 rounds: per-patient gradients + SecAgg + DP            59.16
+  sealed checkpoints and adapters                           0.11
+  adapter records into the trust graph                      2.36
+  total                                                     72.64
+
+RESULT
+CONFIDENTIAL HUGGING FACE FINE-TUNING VERIFIED
+
+== Try breaking it ==
+== The model package ==
+
+ATTACK    train on another model revision
+BOUNDARY  key broker: the training spec binds the resolved revision
+REFUSED   ENC2002: broker: the workload is bound to execution spec 176d72bc99405cc8bb889ed83e2591e38eb9fae02728519fc24e6d4f571423d2
+
+ATTACK    swap one weight shard
+BOUNDARY  key broker: the training spec binds every file's digest
+REFUSED   ENC2002: broker: the workload is bound to execution spec dec8eb455eec4537967b8c86af3c125981b877ddb197131c159ee217a15c4a4c
+
+ATTACK    tamper with the sealed weights
+BOUNDARY  sealed model: authenticated encryption
+REFUSED   ENC2502: the sealed artifact was modified, or this is the wrong key
+
+ATTACK    tokenize a dataset with a changed vocabulary
+BOUNDARY  training spec: every dataset's tokenizer must be the package's
+REFUSED   ENC2501: notes-a was not tokenized with the model package's tokenizer, or its preprocessing is malformed
+
+ATTACK    change the tokenizer configuration
+BOUNDARY  model package: the tokenizer digest covers its configuration
+REFUSED   ENC2504: tokenizer_digest does not cover the tokenizer files
+
+ATTACK    import with trust_remote_code=True
+BOUNDARY  import: remote code never runs in a confidential workload
+REFUSED   ENC2504: trust_remote_code is never allowed: a repository must not run code inside a confidential workload. Package reviewed code into the worker imag
+
+ATTACK    ship custom modeling code (auto_map)
+BOUNDARY  import: config.json may not name custom code
+REFUSED   ENC2504: config.json names custom code (auto_map): remote code is never run in a confidential workload
+
+ATTACK    supply pickled weights (pytorch_model.bin)
+BOUNDARY  import: only safetensors are accepted
+REFUSED   ENC2504: pytorch_model.bin: pickled weights can run code when loaded; only safetensors are accepted (convert them in an isolated step first)
+
+ATTACK    point the shard index outside the package (../, absolute path)
+BOUNDARY  import: a shard index may name only the package's safetensors files
+REFUSED   ENC2504: ../../../etc/passwd: packages are flat, without hidden files
+
+ATTACK    bind a mutable revision (main)
+BOUNDARY  model package: only a commit or a content digest
+REFUSED   ENC2504: revision "main" is not immutable: resolve it to a 40-digit commit first (never main, latest or a tag)
+
+== PEFT and the adapter ==
+
+ATTACK    change the PEFT target modules
+BOUNDARY  key broker: the training spec binds the PEFT configuration
+REFUSED   ENC2002: broker: the workload is bound to execution spec f1283e53462795a4002e2dc06b623f6fc9dd2fa351a4526176e5458e3e16997d
+
+ATTACK    raise the LoRA rank
+BOUNDARY  key broker: the training spec binds the rank
+REFUSED   ENC2002: broker: the workload is bound to execution spec 53aebd2a25410eed9cb99fd449429a6dac94e4f1f37d6599f0e3313aef04535f
+
+ATTACK    aggregate a different adapter layout
+BOUNDARY  worker: the layout digest is in the training spec
+REFUSED   this worker's adapter layout is not the approved one
+
+ATTACK    use the adapter with another base model
+BOUNDARY  key broker: the adapter's training spec names its base model
+REFUSED   ENC2002: broker: the workload is bound to execution spec 16265530f1a00599d0fe6f4ca29a516994714c8967d38f542326b1b348d17357
+
+ATTACK    move the adapter into another project
+BOUNDARY  sealed adapter: bound to its project and adapter ID
+REFUSED   ENC2501: this is adapter-20 of medical-text, not adapter-20 of another-project
+
+ATTACK    take the private model without an approved workload
+BOUNDARY  key broker: only the attested training image receives keys
+REFUSED   ENC2002: broker: workload image sha256:6666666666666666666666666666666666666666666666666666666666666666 is not allowed
+
+== Patient grouping and privacy ==
+
+ATTACK    change patient IDs after tokenization (one per chunk)
+BOUNDARY  worker: the dataset digest covers the patient IDs
+REFUSED   notes-a is not the dataset the training spec commits to
+
+ATTACK    drop the patient grouping during chunking
+BOUNDARY  worker: the dataset digest covers the grouping
+REFUSED   notes-a is not the dataset the training spec commits to
+
+ATTACK    reduce the DP noise
+BOUNDARY  key broker: the training spec binds the noise
+REFUSED   ENC2002: broker: the workload is bound to execution spec 8ea631e5aecea6cafaac4198eae58a0a135cc10b39f84808144c08a4a3987de5
+
+ATTACK    fine-tune without per-patient clipping but claim patient privacy
+BOUNDARY  planner: patient-level privacy needs per-example clipping
+REFUSED   ENC2401: patient-level privacy needs per-example clipping and Poisson sampling (DP-SGD); clipping each organization's whole update bounds only one org
+
+ATTACK    resume under another Transformers version
+BOUNDARY  worker: the package binds its library versions
+REFUSED   ENC2504: installed transformers 9.9 is not the approved 4.46 (the package binds its library versions)
+
+== Export ==
+
+ATTACK    export the adapter after a hospital revokes its data
+BOUNDARY  export: no parent may be revoked
+REFUSED   EXPORT DENIED: adapter-20 derives from revoked assets: notes-a
+
+ALL ATTACKS FAILED CLOSED
+
+# exit: 0
+# finished: 2026-12-13T12:29:26Z

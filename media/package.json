@@ -1,0 +1,16 @@
+{
+  "name": "encompute-media",
+  "private": true,
+  "description": "Programmatic product animations for Encompute: HTML/SVG scenes rendered frame by frame with Playwright, encoded with FFmpeg and Gifsicle.",
+  "license": "AGPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "render": "node scripts/render.mjs",
+    "qa": "node scripts/qa.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.2.5",
+    "@fontsource/jetbrains-mono": "5.2.5",
+    "playwright": "1.57.0"
+  }
+}

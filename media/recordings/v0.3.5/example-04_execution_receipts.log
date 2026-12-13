@@ -1,0 +1,70 @@
+# capture: examples/04_execution_receipts/run.sh
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl, encompute-0.3.5-macos-arm64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Darwin arm64; Apple M3 Max; 14 cores
+# python: 3.12.11
+# torch: 2.15.0
+# started: 2026-12-13T12:10:18Z
+
+
+== client: compile an exact program and generate keys ==
+adult(age) = age >= 18
+
+== evaluator: start (mock backend; it signs a receipt for every job) ==
+
+== client: run remotely, save the receipt and the envelopes ==
+{
+  "adult": true
+}
+trusting evaluator enc-eval:<id> on first use (pinned in keys/evaluator.pub)
+Evaluator receipt       verified
+Execution proof         not present
+Encrypted result        accepted (receipt only)
+request.bin
+response.bin
+
+== anyone with the files: verify the receipt and every binding ==
+Evaluator
+  Trusted         yes (--trust-evaluator)
+  Signature       VALID
+
+Bindings
+  Artifact        checked
+  Backend         checked
+  Evidence kind   checked
+  Key             checked
+  Request         checked
+  Response        checked
+  Transcript      checked
+
+Execution proof
+  Transcript      enctrace1:28e140d0db37c0a1
+  Status          NOT PRESENT
+
+Workload attestation
+  Status          NOT ATTESTED (no attested workload)
+
+Receipt
+TRANSCRIPT AVAILABLE
+RECEIPT VERIFIED
+EXECUTION PROOF NOT PRESENT
+
+== Try breaking it ==
+ATTACK   flip one bit of the response
+REFUSED  exit 1: INVALID: receipt output commitment does not match
+ATTACK   flip one bit of the request
+REFUSED  exit 2: error[ENC1601]: envelope checksum mismatch: the data was corrupted or modified
+ATTACK   edit a receipt field (scheme BinFHE -> CKKS)
+REFUSED  exit 1: INVALID: receipt signature is invalid
+ATTACK   claim a different backend than the one requested
+REFUSED  exit 1: INVALID: receipt spec ID does not match
+ATTACK   trust a different evaluator key
+REFUSED  exit 1: INVALID: receipt was signed by an untrusted evaluator key
+ATTACK   check only the signature (bindings not checked is not success)
+REFUSED  exit 3: RECEIPT SIGNATURE VALID (some bindings not checked)
+ATTACK   swap in another evaluator (a new signing key)
+REFUSED  exit 2: error[ENC1606]: receipt was signed by an untrusted evaluator key
+
+# exit: 0
+# finished: 2026-12-13T12:10:19Z
