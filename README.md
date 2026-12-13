@@ -15,7 +15,7 @@ them, runs the program on a machine that never holds the key, and checks the
 answer against plain Python.
 
 <p align="center">
-  <a href="media/README.md">
+  <a href="https://github.com/BAder82t/Encompute/releases/download/media/flagship.mp4">
     <img src="https://github.com/BAder82t/Encompute/releases/download/media/flagship.gif"
          width="900" alt="Animation: a Python scoring function over 32 features is compiled with Encompute. The client encrypts the input, an evaluator that holds no secret key computes on the ciphertext with CKKS on OpenFHE, and the client decrypts 0.711288, against a plaintext result of 0.711375: an absolute error of 8.7e-05 within the declared 1e-3.">
   </a>
