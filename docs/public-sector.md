@@ -194,6 +194,323 @@ Every governance report ends with a one-line form of this boundary.
   with its code and its trail; it does not show what a coalition of
   institutions learns together.
 
+## Known limitations (unreleased)
+
+Governed projects are unreleased development (version `0.4.0-rc.1` in the
+source; no `v0.4.*` release exists). Their security remediation is still in
+progress, they are not production-ready, and they have had no independent
+security review. They have these limits. The limits of the released product
+are in [known limitations](../KNOWN_LIMITATIONS.md).
+
+### Revocation, retention and custodians
+
+- **`source_revoked_at` is not erasure.** Revoking a source marks the
+  derived results downstream and blocks their new use, derivation and
+  export; it does not recall or delete anything already released. Copies
+  recipients hold, and results exported before the revocation, stay where
+  they are; the control plane records the later revocation and never claims
+  otherwise. Only derived results recorded through `POST
+  /v1/jobs/{id}/derived-assets` are marked; an asset registered with parents
+  by other means is not (every governed use walks its ancestors all the
+  same). Retention blocks use; it does not delete data. Once a dataset
+  version's `delete_after` passes, Encompute expires it, blocks every
+  further use of it and of what was derived from it, tells its key broker,
+  and records all of it; deleting the data itself (and its key material,
+  where the owner's KMS keeps it) is the owner's storage's job, and
+  Encompute never claims it happened. Results released or exported before
+  the deletion date stay where they are. Expiry runs in the background every
+  few seconds, so a version may be expired a little after its deletion date;
+  every check also compares the deletion date itself, so nothing uses it in
+  between. `evidence_retention_until` is recorded and only ever extended,
+  but nothing purges evidence yet: the control plane keeps all of it.
+- **Export keys are the custodian's word.** The custodian's signed release
+  record names each recipient's export key; neither the control plane nor
+  the broker can check that the key belongs to that organization. A
+  custodian that names a wrong key exports to whoever holds it. Replacing
+  the control-plane key at a broker is the owner's word.
+  `--replace-control-key` accepts whatever other key the operator types,
+  recorded in the broker's state and printed as an audit line; the broker
+  cannot check that the control plane's key really changed. The custodian is
+  trusted for derived data it holds. The custodian runs the broker that
+  holds a derived result's key. Its lineage checks defend against a
+  compromised control plane and a careless custodian, not a malicious one,
+  which holds the key material. The control plane attests lineage owners'
+  keys and co-signs release records, so a compromised control plane and a
+  malicious custodian together could fake a lineage owner's consent; neither
+  can alone.
+- **An owner's `max_releases` counts exports separately from key releases.**
+  The control plane counts exports of results released under an
+  authorization, and jobs reading them, through every derivation hop. Each
+  key broker counts the releases and exports it makes itself: a lineage
+  owner's authorization installed at a custodian's broker is counted there,
+  separately from its own broker's count.
+- **Lineage owners share their governance key with custodians.** A
+  custodian's broker releases or exports a derived result's key only with an
+  authorization of every organization whose data it derives from, verified
+  under that organization's governance key, which the custodian's owner pins
+  at its broker from the control plane's signed attestation of it
+  (`encompute keys governance-key pin-lineage`), and each lineage owner must
+  install its authorization there. A lineage owner's revocation reaches a
+  custodian's broker from the control plane once anchored (deny-only), or
+  directly as a signed revocation; the control plane stops issuing tickets
+  at once. A rotated lineage owner's key is pinned again from a newer
+  attestation; results bound under the old key ID are then neither released
+  nor exported until the custodian has the control plane's co-signature
+  re-issued (`POST /v1/assets/{id}/release-cosignature`) and re-binds the
+  key (`encompute keys rebind-lineage`). A pinned lineage key is relied on
+  only while its attestation is younger than the broker's maximum age (24
+  hours by default): a key revoked at the control plane stays usable at a
+  custodian's broker for up to that long unless the revocation is attested
+  there sooner, and a broker whose owner does not re-attest stops releasing
+  derived results after it.
+- **No decryption tickets.** Tickets of kind `decrypt` are neither issued
+  nor accepted; exports cover released results for now.
+
+### What an output reveals
+
+- **Boolean releases still leak through repeated questions.** A boolean-only
+  output reveals one bit per job; a bounded category a few. Probing limits
+  bound this channel, they do not eliminate it: an authorization whose
+  ceiling admits boolean-only releases must set `max_executions` and
+  `max_releases`, and one job releases at most `max_outputs_per_job`
+  boolean-only outputs per source (one by default). Within those limits,
+  well-chosen questions about the same records still add up. Statistics over
+  records belong in the differential-privacy classes, which account for what
+  repeated releases reveal. Output forms are what the compiler can show. A
+  bounded category rests on the integer range analysis; a boolean on the
+  output's type. Neither says what the bit means: owners approve the program
+  itself. An evaluator operator separate from the owners can still cheat by
+  one bit. Operator separation keeps the machines' operator from being a
+  source owner or a decryptor; a malicious operator could return one bit of
+  an input attribute in place of the expected Boolean. The output-width
+  check and `max_releases` bound this; they do not prevent it. Verified
+  execution would close it and is out of scope.
+
+### People and roles
+
+- **Four eyes assume one identity per person.** Quorums count distinct user
+  identities (identity provider issuer and subject). If one person holds two
+  identities, in one identity provider or two, the control plane counts two
+  people. Giving each person one identity is an onboarding control of the
+  organization's identity provider, outside Encompute. Four eyes means two
+  principals, not two humans. Scope and population approvals compare
+  principal IDs (like job approvals, and with the same assumption of one
+  identity per person): one person holding two accounts passes. A
+  superseding population gives a series a fresh cap by the owners'
+  deliberate, four-eyed act; the old population's spending stays on record.
+- **Role combinations with auditor are not yet removed everywhere.** Auditor
+  separation is enforced in organizations taking part in governed projects.
+  Elsewhere, and for combinations made before (bootstrap admins hold admin,
+  operator and auditor in the platform organization), they remain; `GET
+  /v1/security/legacy-service-admins` lists them (`auditor_combinations`)
+  and a later migration removes them. Such an auditor stays read-only in
+  governed projects.
+- **Auditor organizations read no privacy ledgers yet.** A ledger is its
+  asset owner's until privacy scopes give a project its own ledger.
+
+### Residency and placement
+
+- **Residency (placement) is only as good as its evidence.** A location an
+  evaluator reports about itself is self-declared and never satisfies a
+  production deployment; one a person who is a security admin of its
+  operator declares is attributable, not proven (an operator can declare
+  falsely or move the machine afterwards, and the declaration lapses after
+  at most 366 days); only an attested zone is checked cryptographically, and
+  today the control plane obtains none from an evaluator: the attested zone
+  is the key broker's, taken from the Confidential Space token each time a
+  workload asks for a key. Grants and job views record each location's
+  evidence level, and a plan's text labels it "attested" or "declared". A
+  key broker judges the zone only. It cannot see an operator or an evaluator
+  ID, so a constraint that names only those is enforced by the control plane
+  that issues the ticket, not by the broker; a compromised control plane
+  could therefore send a ticket to an evaluator of an operator the owner
+  excluded (never to a zone the owner excluded). Region is not jurisdiction.
+  A region says where a machine is, not whose law reaches it; the legal
+  assessment of a location stays with the owner, which is why constraints
+  also name allowed operators. Placement covers the machines Encompute
+  schedules. A governed job runs on an evaluator, never at a party. A TEE
+  offer carries no attested location in a plan, so it never satisfies a
+  constraint (the control plane plans no TEE yet). Plaintext at an
+  institution's own premises, network routing, copies made outside Encompute
+  and lawful access by the state that hosts a machine are not controlled.
+  Ciphertexts copied to a prohibited place stay FHE-protected, which a
+  stricter owner may still not accept. A TEE is never usable in a governed
+  plan , even without a location rule: a TEE offer carries no attested
+  location, and the control plane offers none today. Declared locations rest
+  on an authenticated session of a security admin of the operator, not on a
+  signature.
+- **The locations table is compiled in and reviewed in the repository.**
+  Version 1 covers Google Cloud, AWS and Azure regions and an organization's
+  own premises by country. An unknown provider, region or zone is refused,
+  never ignored; adding one is a code change, and a new table version makes
+  every governed plan made with the old one invalid (plan again). Plans made
+  before placement existed must also be made again.
+- **The project's constraints are the control plane's unless an owner pins
+  them.** An owner's signed authorization may pin the digest of the project
+  constraints it accepts (`limits.project_placement_digest`); its broker
+  then requires the binding to name it. Without a pin, a compromised control
+  plane could drop them for that owner's keys (never the owner's own
+  constraints, which the broker reads from the authorization).
+- **A changed project constraint stops an owner-pinned job.** When the
+  project's constraints change after an owner pinned their digest, a new job
+  is refused with "the project's placement constraints changed since the
+  owner pinned them; the owner must re-authorize" (ENC2710), and the owner's
+  broker refuses likewise.
+- **Running jobs are not re-checked.** Placement is judged at submission,
+  scheduling, start and every release ticket; a job already running is not
+  stopped when its evaluator moves or constraints tighten (its receipt
+  records where it ran). Export and derived-result tickets carry no
+  placement: an export is a release to a named recipient's key, not a
+  placement.
+- **Upgrading in-flight governed jobs.** Jobs planned before this release
+  have no placement context and fail at their next scheduling or start
+  (ENC2710); queued jobs fail at start. Plan and submit them again.
+- **The client's own placement check is in the CLI.** `jobs run --placement`
+  refuses before sending anything; the Python and native SDKs do not carry
+  it yet.
+- **Loosening a project's constraints needs every member to propose the same
+  thing.** One member refusing, or gone, blocks it by design; a member
+  removed from the project stops counting. Tightening is immediate and
+  cannot be undone by one member.
+- **`Objective::Minimize` orders by release rank, principals who learn
+  plaintext and latency.** The bits a release carries are not told apart
+  yet, and the planner does not itself refuse an output wider than a
+  source's class: a governed submission does (ENC2709).
+
+### Trust in the control plane and the key brokers
+
+- **Operator separation assumes an honest control plane.** An evaluator's
+  operator is the control plane's record of its service account; no
+  signature of the operator binds an evaluator, its URL and its key to it,
+  so a compromised control plane could misname one. The governance report
+  says so wherever it reports operator separation or where an evaluator ran
+  ("assuming an honest control plane"), and a test fails if it does not; it
+  reads placement only from the grant the control plane signed, and shows
+  the project's own constraints as unchecked, because the bundle carries
+  only their digest. A compromised control plane can still deny and delay.
+  It cannot release a key without an owner-signed authorization installed at
+  the owner's broker, but it can withhold tickets and delay revocation
+  messages. The owner's local revocation at its broker does not depend on
+  it.
+- **The ticket's anchor counter is carried but not yet checked** by brokers.
+- **Governed releases are serialized** at a broker with a generation mark:
+  each one waits for the compare-and-set in the organization's KMS. The
+  generation mark needs a KMS write permission scoped to one KV-v2 path, in
+  addition to Transit. Revoking an authorization offline, and binding a key
+  to a source version, are operator acts on the broker.
+
+### Privacy scopes and populations
+
+- **A population's exhaustion is visible through failure text.** A project
+  whose job fails with "population ... has spent" learns that other projects
+  (or versions) used the series' budget, though not how or which. Totals of
+  a scope are shared with the project's members by design. A scope's
+  allocation shows its cap to every member. The event in the project's log
+  names the purpose (by its ID), the privacy unit, epsilon and delta of the
+  scope, and is read by every member organization and auditor of the
+  project, by design: members see what the project may spend, never a
+  population's spending or another organization's ledger.
+- **Creating a population changes asset-ledger behaviour for its series.**
+  Once an organization creates a population, a reservation against the
+  per-asset ledger of any asset of that series is refused (ENC2719, also
+  outside governed projects): a series is accounted by its population or by
+  its assets' own ledgers, never both. Series without a population are
+  unchanged.
+- **Starting a job spends its privacy budget before its first key ticket.**
+  Start reserves the job's release in its scopes and populations last, and a
+  key ticket is asked for after it. If the evidence for the evaluator's
+  location lapses, or the placement or a quorum changes, between the two,
+  the ticket is refused and the job fails with the budget already spent.
+  That errs toward spending too much, never too little; nothing refunds it.
+- **A start can race the revocation of one of its sources.** Start locks the
+  job and then its source rows; a revocation and a key ticket lock the
+  source first and the job second, so two of them can deadlock. PostgreSQL
+  aborts one, the control plane retries the transaction (up to three times;
+  a start resets what it had done at each attempt) and the outcome is as if
+  they had run one after the other. A caller that loses all three attempts
+  sees an error and retries.
+- **An evaluator's location events cost a scan.** Finding the governed
+  projects that plan or run on an evaluator reads every plan's document, and
+  each event is appended once per such project while the evaluator's row is
+  locked. Fine for tens of projects and evaluators; a deployment with many
+  more would want an index of the plans' admissible sets.
+
+### Reports and bundles
+
+- **A governed job's report cannot read SATISFIED yet.** The cross-agency
+  report shows "Decryption control" as NOT EVIDENCED: who holds the key to a
+  result is not recorded in signed evidence in this release (the key model
+  is an open decision), and the report never claims one. The verdict is then
+  "not fully evidenced" and `verify` exits 3 (`--allow-unchecked` accepts
+  that). Rows for residency, record linkage and privacy scopes read NOT
+  APPLICABLE only when the signed binding shows they are not declared, and
+  NOT EVIDENCED when they are declared; the privacy row of a job whose
+  program releases a differential-privacy aggregate is NOT EVIDENCED whether
+  or not an authorization pins a scope, because the release is charged to a
+  project's scope and the sources' populations and nothing in this release's
+  evidence shows those ledgers. There is no separate project charter: the
+  Project row shows each data owner's signed acceptance of the purpose.
+- **A shared view's authorizations are cards.** The signed document of
+  another organization names its approvers, so the shared bundle shows a
+  card (approvers as pseudonyms). What rests on a card is UNCHECKED until
+  its owner discloses the signed document. Per-job approvals are the control
+  plane's own record, not signed, and are not counted.
+- **Bundles are not signed by the control plane,** and carry no software
+  provenance (release manifest, Sigstore bundle, evaluator image) yet; the
+  report says so. A bundle holds at most 5,000 of the log events that
+  concern its job, each proven against the checkpoint; a run that does not
+  begin at the log's first event cannot show who joined before it, so the
+  control plane's (unsigned) member list stays required to witness, never
+  dropped. Only events of the project's own log are in the run: a user or
+  service-account disable (organization or platform log) is not, which is
+  why per-job approvals are not counted. The job's owners and its submitter
+  must witness the checkpoint; recipients that are neither need not.
+  `exported_at` is the time of the log state, not of the request. The
+  plaintext guard is a heuristic.
+- **The attack suite refuses single actors, not coalitions.**
+  `scripts/governance-attacks.sh` shows each attack refused with its code
+  and its trail. It does not show what an institution colluding with the
+  evaluator's operator, or with another member, learns from what both can
+  see; the entries above and the [threat model](threat-model.md) say what that is.
+- **A request refused before any job is looked up leaves no audit event.** A
+  person asking for a release ticket is refused (ENC2602) and appears in the
+  request log; a refused ticket request by a job's own scheduled evaluator
+  is audited (`release_ticket.denied`).
+
+### Not built yet
+
+- **Record linkage is not built, and when it is it will be pseudonymous, not
+  anonymous.** The design (a proposal, with its open decisions and an
+  external review scope) lets whoever holds a linkage key, or a linkage
+  authority, recompute the pseudonym of any person it can identify, and lets
+  an institution that colludes with the evaluator's operator learn which of
+  its people appear in another institution's records. Until it is built and
+  has been through external cryptographic review, nothing in Encompute links
+  records across institutions, and the per-subject limits an authorization
+  can carry (`max_subjects_per_job`, `max_evaluations_per_subject`) are not
+  enforced.
+- **A recipient-held decryption key would rest on non-collusion.** In the
+  key model planned for record-level exact computation, the recipient
+  institution holds the key that decrypts the result; confidentiality of the
+  inputs against it then depends on the evaluator's operator not colluding
+  with it, and the report is to say so wherever it applies. That model is
+  not built. In this release who holds the key to a governed result is not
+  recorded in signed evidence, and the report row "Decryption control" reads
+  NOT EVIDENCED.
+- **No threshold or multi-key decryption.** One holder decrypts a result;
+  OpenFHE's threshold support is not used, and it is unverified for the
+  BinFHE scheme that exact programs run on. A stronger profile (an attested
+  decryptor, or threshold keys) is research.
+
+### Declarations
+
+- **Every governed use rests on the institutions' own declarations.**
+  Encompute binds a computation to the dataset version an owner registered,
+  by digest, and to the purpose it declared. It does not check that the data
+  is true, that the purpose is lawful, or that the people it concerns were
+  told (see [Technical enforcement and legal
+  authority](#technical-enforcement-and-legal-authority)).
+
 ## Non-goals
 
 Encompute will not be:

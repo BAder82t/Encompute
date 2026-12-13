@@ -629,6 +629,9 @@ spends.
 
 ## Privacy state and backups
 
+Ledgers that were never anchored refuse spends until `anchor-ledgers` is
+run (ENC2202).
+
 The privacy ledgers (every charged release) live in PostgreSQL, hash-chained,
 with an exclusive lock per ledger: two spends can never both use the last of
 a budget. A duplicate delivery of the same event is charged once.
@@ -865,6 +868,33 @@ truncation or an undone revocation changes. Only the mirror, the copy
 recovery imports from after a restore, shrinks. What a compaction does
 not do: shrink the database, or shorten the start check (4.3 seconds for
 120,100 events on a quiet machine; see KNOWN_LIMITATIONS.md).
+
+Measured costs. The database's
+log is never compacted (nothing is pruned there: the start check, the
+negative sets, proofs and evidence read all of it), so the database grows
+with it, and so does the start check, which recomputes the whole log
+(measured in release mode on a loaded machine: 4.3 seconds for 120,100
+events; 10 million spends are about 3 GB). An old backup that ends inside
+the sealed prefix needs the archive to recover (`recover --archive-dir`);
+without it, recovery refuses and says so. A compaction is an anchor version
+bump: no downgrade after the first one. It is run by an operator only:
+nothing schedules or triggers one. Deleting the sealed segments from
+OpenBao KV was exercised against a real OpenBao 2.1.0 development server
+(in-memory storage); production's raft storage uses the same KV API but its
+durability and `max_entry_size` behaviour under a prune are not exercised,
+and a Vault server was not tried. Recovery from an older backup imports the
+missing events in batches: approximately 6x on the 120k-event fixture in
+this environment, not a guaranteed benchmark (replaying 107,600 events
+took about 1,011 seconds one at a time and about 160 seconds batched, on a
+heavily loaded machine; 732 seconds one at a time on a quieter one). A
+spend adds one append and one checkpoint to its latency (concurrent spends
+share a checkpoint), and still re-loads and re-verifies the whole ledger to
+checkpoint it (besides verifying it inside the spend), so its cost grows
+with the ledger's age. Not built: pruning or summarizing the database's log
+(it needs signed snapshots of every negative set, of each partition's tree
+and of every reader's view, and the start check would then trust the
+snapshot instead of recomputing the history), and a snapshot of the log's
+frontier for startup.
 
 ```sh
 # What would be sealed (writes and deletes nothing, not even the directory):
@@ -1344,6 +1374,12 @@ Every refusal is ENC2605.
 
 ## Operations
 
+- **The Compose OpenBao runs in development mode, in memory.** It stands
+  in for a customer KMS in trials: its root keys disappear when it
+  restarts, and its root token comes from `init.sh`. Point the key broker
+  at your own OpenBao or Vault (over HTTPS) for real keys. The
+  [reference production topology](production-deployment.md) does, with an
+  external OpenBao in server mode.
 - **Health.** `GET /live` means the process is up. `GET /ready` means it can
   accept secure work (the database answers). Key brokers serve the same two.
 - **Metrics.** `GET /metrics` (Prometheus text format). In production a

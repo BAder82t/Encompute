@@ -115,6 +115,9 @@ differential runs 25 000 programs. The OpenFHE conformance runs the full
 These kinds of evidence are missing. The report lists them as tracked gaps,
 not failures:
 
+- **The plan validator is only partly independent.** It recomputes the
+  program's semantics and applies its own floor of core requirements, but
+  its exact-equality check still uses the planner's own derivation.
 - **INV-010:** there is no adversarial attempt to smuggle client crypto
   past the binary audit.
 - **INV-053:** there is no multi-process collusion scenario. The bound is
