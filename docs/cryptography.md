@@ -601,3 +601,38 @@ SecAgg Shamir adapter panics instead).
   tables OpenFHE ships.
 - No side-channel resistance claims (timing, cache, power) for the client,
   the sampler or OpenFHE.
+
+## 12. Design notes
+
+These were listed in KNOWN_LIMITATIONS.md. They describe how a part is
+built, not a limit on what you can do.
+
+- **Envelope checksums are unkeyed SHA-256.** They detect corruption, not
+  tampering: an attacker can recompute them. Integrity against an attacker
+  comes from the receipts and from the program, parameter and key
+  bindings, not from the checksum.
+- **The BinFHE key ID is a random 16-byte label,** chosen at key
+  generation. It is not a commitment to the keys: it tells keys apart, it
+  does not prove which keys were used.
+- **The BinFHE security labels are declared, not measured.** "128-bit" and
+  "2^-135 per gate" for `BINFHE_STD128_GINX_BITS_V1` are the values
+  OpenFHE states for its STD128 parameter set. Encompute did not measure
+  them independently. CKKS parameters are checked against the HE Standard
+  128-bit table; BinFHE parameters are taken from OpenFHE.
+- **The evaluator binary links all of OpenFHE.** It statically links
+  OpenFHE, including OpenFHE's own key-generation and decryption routines.
+  It contains no Encompute key-generation, encryption or decryption code,
+  and it never receives a secret key, so it cannot decrypt.
+- **Functional bootstrapping is not used.** It was measured and was slower
+  than Boolean gates on OpenFHE 1.5.1 (see [benchmarks.md](benchmarks.md)).
+- **A DP plan with no budgeted asset produces no privacy receipt**, so an
+  aggregation receipt has nothing to bind.
+- **Randomness must be production randomness.** The deterministic noise
+  feature exists for tests only and is refused in releases (ENC2204).
+- **An owner-approved unit count is public.** A DP-SGD training spec
+  publishes no count derived from the data: the sampling rate is set
+  explicitly or derived from a number of privacy units each owner approves
+  for publication (`public_units`). That figure, if given, is released by
+  the owner's consent, outside the differential-privacy guarantee. Dataset
+  and grouping digests are salted commitments whose salt stays with the
+  owner.

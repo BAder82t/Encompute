@@ -150,6 +150,10 @@ See [public-sector.md](public-sector.md).
 | macOS x86_64 | **Unsupported** | Not tested. |
 | Windows | **Unsupported** | Not built or tested. Use Linux containers or WSL at your own risk. |
 
+On macOS, two OpenMP runtimes are loaded when OpenFHE and torch run in one
+process. The mock attestation provider protects nothing: it signs whatever
+it is told, and production policies and brokers refuse its evidence.
+
 Build requirements: Rust 1.98.1 (pinned in `rust-toolchain.toml`), CMake, a
 C++17 compiler, OpenFHE 1.5.1 built statically by
 `scripts/install-openfhe.sh`.

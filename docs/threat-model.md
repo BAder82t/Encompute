@@ -782,6 +782,8 @@ What the evaluator holds:
 - Side channels on the client, the evaluator, the sampler or OpenFHE.
 - Malicious-evaluator integrity outside the research re-execution proof.
 - FHE key rotation and threshold decryption.
+- Local mode: without `--remote`, client and evaluator run in one process,
+  so anyone who compromises it sees both.
 - Output integrity of secure aggregation.
 - Noise added by a coordinator that is not attested (central DP).
 - Poisoning of training or aggregation.

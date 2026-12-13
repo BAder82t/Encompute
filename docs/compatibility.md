@@ -68,9 +68,11 @@ changes.
 | Consequence | Any change to compiler output invalidates old artifacts, even when the format number stays 5. The new artifact can have a different plan, spec ID and parameters, so keys and receipts made for the old one do not carry over. |
 | Refused sources | A program whose secure aggregation combines privacy-budgeted assets without `dp` no longer compiles (ENC2203), whatever the output's destination: the aggregate is always released to the coordinator. Because the loader recompiles `program.eir`, an rc.3 artifact with such an aggregation is refused on load with the same error. Add `dp` to the aggregation. |
 
-Planned: `encompute migrate` should rebuild an artifact from its
-`program.eir`, show whether the program ID, spec ID and parameters
-changed, and refuse silently changed semantics.
+`encompute migrate PATH --out DIR` upgrades a format 2, 3 or 4 artifact
+into a new copy at format 5 (see [`encompute migrate`](#encompute-migrate)).
+It regenerates every derived file from `program.eir`, and only when the
+stored program, plan, parameters and backend are exactly what this build
+compiles; anything else is refused.
 
 ### ExecutionSpec (`encspec1:`)
 
@@ -112,7 +114,7 @@ CKKS plans use `PLAN_VERSION = 1` and `PARAMETER_SELECTOR_VERSION = 1`
 | Version | `SPEC_VERSION = 2` (`crates/encompute-training/src/spec.rs`). Domain tags `training-spec.v1`, `training-run.v1`, `training-participant.v1`. Version 2 binds the key brokers and their grant-signing keys (`key_brokers`), the coordinator's adapter-record key (`coordinator_key`) and the initial adapter (`initial_adapter_digest`). The optional `asset_brokers` (key ID to broker ID) binds each key to the broker that holds it, with `broker_organizations` (broker ID to its owner, a participant or the model owner). A spec with them may name several brokers, provided `asset_brokers` binds exactly the keys the spec's workers acquire (`TrainingSpec::key_ids`: the base model, `checkpoints` and `adapters`, and for each contributing participant `MODEL.PARTY`, `dataset-DATASET`, `adapters.PARTY` and `contribution-PARTY`), names only brokers in `key_brokers`, uses each of them, and no two brokers share a grant-signing key. A participant's own keys (dataset, contribution) are bound to its own broker when it runs one, else to the model owner's, never to another participant's; the model owner's keys to the model owner's broker. Without them, a spec names exactly one broker. When absent they are not serialized, so the IDs of specs written before them are unchanged. A key named twice in `asset_brokers`, `broker_organizations` or `key_brokers` is refused when the spec is read. `base_model.architecture` must name a factory the worker image ships (`encompute.torch.models:tiny_classifier`, or `encompute.torch.hf:from_config` with the package's own `config.json`). A dataset's `privacy_units` is optional: when present, it is a figure the owner approved for publication, not a count of the data. |
 | Reads | Version 2 only. |
 | On mismatch | ENC2501. A spec that names another model factory is also ENC2501. |
-| Migration | **Needs `encompute migrate`** (planned). A spec binds the model package, datasets, tokenization, LoRA or PEFT configuration, layout and every DP-SGD setting. A new spec version must be derived from the old spec and the owners' existing approvals, without retraining. |
+| Migration | `encompute migrate` does not upgrade a spec yet. A spec binds the model package, datasets, tokenization, LoRA or PEFT configuration, layout and every DP-SGD setting. A new spec version must be derived from the old spec and the owners' existing approvals, without retraining. |
 
 ### Ciphertext and key envelopes
 
@@ -145,7 +147,7 @@ Clients and evaluators must run the same Encompute minor release.
 |---|---|
 | Trust bundle | `GRAPH_VERSION = 1` (`crates/encompute-trust/src/graph.rs`). Another version: ENC2303 ("unsupported version"). |
 | Authorizations and revocations | `AUTHORIZATION_VERSION = 1`. Another version: ENC2302. Signed by owners. |
-| Migration | **Needs `encompute migrate`** (planned) for the bundle: a bundle is rebuilt from its evidence, so a migration can re-derive a new-version bundle from the same signed evidence. The signed evidence inside (authorizations, receipts, attestations, adapter records) is not rewritten. |
+| Migration | `encompute migrate` identifies a bundle and reports its version but does not upgrade it yet. A bundle is rebuilt from its evidence, so a migration can re-derive a new-version bundle from the same signed evidence. The signed evidence inside (authorizations, receipts, attestations, adapter records) is not rewritten. |
 
 ### Differential privacy: PrivacyReceipt, ledgers, state anchor
 
@@ -157,7 +159,7 @@ Clients and evaluators must run the same Encompute minor release.
 | State anchor | `ANCHOR_VERSION = 2` (`crates/encompute-control/src/anchor.rs`), signed in the domain `encompute.state-anchor.v2`: the audit root and the governance event log's size and head, a constant size: security-negative transitions and the privacy ledgers' checkpoints are log events (`privacy.ledger_checkpoint`), so it grows with neither assets, revocations nor spends. Version 1 (0.3.0 and earlier: sets of every revoked, disabled, ended, withdrawn, removed and expired ID) is read only to migrate it, once, at the first start: only if the database passes every check 0.3.0 made, its sets become log events (`anchor.genesis`, then one `migrated.<set>` event per ID, `ledger.frozen`, `row.lost`, and one `privacy.ledger_checkpoint` per ledger) in one transaction, then the anchor is replaced compare-and-set. A crash in between resumes at the next start. Any other version: ENC2202, and the control plane refuses to start. The anchor store also holds the log's mirror: segments named `{n}-{from}-{to}` (write order, first and last event), each the events as JSON lines (position, chain hash, the event as hashed), in `governance-log/` next to a directory anchor or under `<path>-glog/` in OpenBao/Vault KV. |
 | Sensitivity | A unit inside a party (record, user, patient, device) without Poisson sampling is now charged sensitivity `2 × clip_norm`, as an organization is; only DP-SGD (Poisson sampling) charges `1 × clip_norm`. Receipts and ledger entries written from this release record the doubled sensitivity. An rc.3 PrivacyReceipt for such a unit no longer matches its release (ENC2204). Ledger entries rc.3 wrote keep the sensitivity they recorded, so spend recorded then was charged about half the true sensitivity. |
 | Epsilon | Each reported epsilon is raised by a relative margin of 1e-12, and the Rényi curve carries a rounding allowance, so values differ from rc.3's around the 12th significant digit. Recorded epsilons are not recomputed on read. |
-| Migration | Spent budget must never be lost or reset. **File ledgers need `encompute migrate`** (planned) if their format changes: the migration must append to the chain, not rewrite it, so owners' checkpoints still verify. A new anchor version must be written by the control plane, next to the old one, on first start. |
+| Migration | Spent budget must never be lost or reset. **File ledgers**: `encompute migrate` identifies them and reports their version; if their format changes, the migration must append to the chain, not rewrite it, so owners' checkpoints still verify. A new anchor version must be written by the control plane, next to the old one, on first start. |
 
 ### Checkpoints and adapter records
 
@@ -171,7 +173,7 @@ Clients and evaluators must run the same Encompute minor release.
 | Worker evidence | `WORKER_EVIDENCE_VERSION = 2` (`crates/encompute-training/src/worker.rs`). Version 2 adds the input adapter and its digest, the training configuration's digest and the seed. Another version: ENC2501. |
 | Confidential Space job descriptors | `kind` `encompute.confidential-training-job.v1`, `version` **2** (`JOB_VERSION`, `python/encompute/torch/cs_worker.py`). Version 2 carries the approved plan and, after round 1, the input adapter's signed record; the training configuration comes from the spec. Another version: the worker refuses the job ("not a confidential training job descriptor (version 2)"). Descriptors hold no secret: regenerate them. |
 | Hugging Face model packages (`enchf1:`) | `PACKAGE_VERSION = 1` (`crates/encompute-training/src/hf.rs`). Another version: ENC2504. The package also binds the major.minor versions of Transformers, PEFT and PyTorch: other library versions are refused with ENC2504. |
-| Migration | **Needs `encompute migrate`** (planned) for checkpoints, sealed-asset headers, the adapter layout, tensor files and model packages. The adapter weights inside must be carried over unchanged, and the migration must check the privacy ledgers so a resumed run can never roll back spent budget. Adapter records and worker evidence are signed and stay readable instead. |
+| Migration | `encompute migrate` identifies checkpoints, sealed assets and adapter records and reports their version; it upgrades none of them yet. A migration step is still needed for checkpoints, sealed-asset headers, the adapter layout, tensor files and model packages. The adapter weights inside must be carried over unchanged, and the migration must check the privacy ledgers so a resumed run can never roll back spent budget. Adapter records and worker evidence are signed and stay readable instead. |
 
 A Hugging Face package pinned to Transformers 4.46 is refused by a worker
 running Transformers 4.47. That is deliberate: library code is part of
@@ -194,7 +196,7 @@ model (a new package, a new spec). Existing adapters keep their lineage.
 | Attestation | Evidence, binding and record versions are 1: another version is ENC2001. Attestation policies (`POLICY_VERSION = 1`): ENC2002. Grants (`GRANT_VERSION = 1`) are written, and the version is not checked on read yet. |
 | Broker state | No version field. Unknown fields are refused (ENC2004), so a newer broker's file does not load in an older broker. The state now carries `generation` (incremented by every save) and `mac` (HMAC-SHA256 over the rest of the state, under a key derived from the KEK). A broker opens only a state whose MAC verifies (ENC2004). Development plaintext storage has no KEK, so its state has no MAC. |
 | Wrapped KEK | `WRAPPED_KEK_FORMAT = 1` (`crates/encompute-keybroker/src/root.rs`). Another format: ENC2004. |
-| Migration | A KEK-protected state written by rc.3 has no MAC and is refused. Run `encompute keys upgrade-state --broker FILE` with the broker's usual `--kek` or `--root-key` options: it prints the release policies, mode and organization; check them against your own records, since an unauthenticated file may have been edited, then rerun with `--confirm` to add the MAC. **Broker state needs `encompute migrate`** (planned) for any future format change, with a version field added first. `encompute keys rewrap` and `keys rotate-root` re-wrap keys without changing formats. |
+| Migration | A KEK-protected state written by rc.3 has no MAC and is refused. Run `encompute keys upgrade-state --broker FILE` with the broker's usual `--kek` or `--root-key` options: it prints the release policies, mode and organization; check them against your own records, since an unauthenticated file may have been edited, then rerun with `--confirm` to add the MAC. **Broker state** has no migration step: a future format change needs a version field added first. `encompute keys rewrap` and `keys rotate-root` re-wrap keys without changing formats. |
 
 ### Control plane: database schema and audit events
 
@@ -238,23 +240,41 @@ The HTTP contract is versioned by path. See
 | Wrapped KEK, broker state | ENC2004 |
 | Database schema newer than the binary | ENC1602 |
 
-## Planned: `encompute migrate`
+## `encompute migrate`
 
-No artifact migration tool exists yet. Only the control plane's database
-schema migrates today. `encompute migrate` is planned, and it needs to
-handle exactly these artifact types:
+`encompute migrate PATH` finds an artifact's kind and version, says whether
+this build reads it as it is, and upgrades older versions into a new copy.
+It accepts a compiled model (`.encompute`), a key directory, a privacy
+ledger directory or `.ledger` file, and a receipt, trust bundle, plan,
+checkpoint, sealed asset, adapter record, attestation record or policy,
+envelope, or aggregation state file.
+
+- `--check` only reports and writes nothing. Exit 0: current. Exit 1: an
+  upgrade is available. Exit 3: an older version is kept as it is.
+- `--out DIR` writes the upgraded copy to `DIR/<name of PATH>`. The input is
+  never modified, and an existing `DIR/<name>` is never overwritten. Without
+  `--out` nothing is written. `--json` prints one JSON object.
+- Migrations transform metadata only. They never touch key material, never
+  re-sign, and never rewrite an object whose bytes are signed, sealed,
+  hash-chained or content-addressed: those are current, refused, or kept
+  as they are.
+
+What it upgrades today:
 
 | Artifact | What the migration does |
 |---|---|
-| Compiled model (`.encompute`) | Rebuild from `program.eir`; report changed program, spec and parameter IDs. |
-| TrainingSpec | Derive the new-version spec from the old one; keep the owners' approvals linked. |
-| Checkpoints | Re-issue the checkpoint around the same adapter weights; check the privacy ledgers first. |
-| Sealed-asset headers | Re-seal the header; keep the payload and its key. |
-| Adapter layout and canonical tensor files | Re-encode; the numbers must be identical. |
-| Hugging Face model packages | Re-issue the package manifest over the same files and digests. |
-| Trust bundles | Rebuild from the same signed evidence. |
-| File privacy ledgers | Append a migration entry; never rewrite the chain. |
-| Key broker state | Add a version field; carry wrapped keys over unchanged. |
+| Compiled model (`.encompute`), format 2, 3 or 4 | Rebuilds every derived file from `program.eir` into format 5, only when the stored program, plan, parameters and backend are exactly what this build compiles. |
+| Aggregation party state file, version 0 | Rewrites it as version 1. |
+
+Execution receipts of version 1 and 2 are kept as they are: the evaluator
+signed the version with the receipt, so a rewrite would invalidate its
+signature, and `encompute verify` of this build reads version 3 only. For
+every other kind it reports the version, and a version it has no step for
+is refused with "no migration from ... version N".
+Not built yet, and so still done by hand as the sections above say: TrainingSpec
+derivation, checkpoint and sealed-asset header re-issue, adapter layout and
+tensor files, Hugging Face model packages, trust bundle rebuild, a file
+privacy ledger migration entry, and broker state.
 
 Not migrated, by design: keys and ciphertexts (regenerate), aggregation
 rounds (start a new one), and signed evidence (receipts, PrivacyReceipts,

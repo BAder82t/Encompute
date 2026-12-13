@@ -344,6 +344,20 @@ PASS means no listed misconfiguration was found.
   backend network); the CLI and SDK also trust only the public roots and
   present no client certificate, so a private-CA edge needs a publicly trusted
   certificate for the API and evaluator listeners.
+- **Native TLS settings and how far they were tested.** The control plane's
+  PostgreSQL connection honours `sslmode` (up to `verify-full`),
+  `sslrootcert`, `sslcert` and `sslkey` in its connection string. The key
+  broker's connection to OpenBao or Vault (the root key and the generation
+  mark in its KV engine alike) takes a private CA (`BAO_CACERT`) and a
+  client certificate (`BAO_CLIENT_CERT`, `BAO_CLIENT_KEY`). Production mode
+  requires `sslmode=verify-full` for the database; weaker settings need the
+  named opt-outs `ENCOMPUTE_ALLOW_UNVERIFIED_DATABASE_TLS` (verify-ca,
+  require) or `ENCOMPUTE_ALLOW_PLAINTEXT_DATABASE` (insecure). Development
+  mode and a connection string without `sslmode` still connect in
+  plaintext. The OpenBao client-certificate path is tested against a
+  stand-in server only, not a real OpenBao. The Postgres TLS client has
+  been exercised against PostgreSQL 16 only. No external review of this
+  work has been done.
 - **Mutual TLS for everything.** Mutual TLS is required on the operations and
   key-broker listeners only. The API and evaluator listeners authenticate
   with OIDC tokens and signed requests, because the CLI and SDK present no client
