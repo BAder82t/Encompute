@@ -14,6 +14,14 @@ You write ordinary Python and mark which values are secret. Encompute encrypts
 them, runs the program on a machine that never holds the key, and checks the
 answer against plain Python.
 
+<p align="center">
+  <a href="media/README.md">
+    <img src="https://github.com/BAder82t/Encompute/releases/download/media/flagship.gif"
+         width="900" alt="Animation: a Python scoring function over 32 features is compiled with Encompute. The client encrypts the input, an evaluator that holds no secret key computes on the ciphertext with CKKS on OpenFHE, and the client decrypts 0.711288, against a plaintext result of 0.711375: an absolute error of 8.7e-05 within the declared 1e-3.">
+  </a>
+</p>
+<p align="center"><sub>A real run on the v0.3.5 release. The evaluator never holds the secret key.</sub></p>
+
 ```python
 import numpy as np
 import encompute
