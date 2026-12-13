@@ -209,6 +209,10 @@ A live Confidential Space run (TDX VM start-up, real attestation, time to
 evidence): **not yet measured**. The planned setup is a `c3-standard-4`
 TDX VM.
 
+## Known costs
+
+- Trust Graph queries are quadratic in the number of records.
+
 ## Not yet measured
 
 - Any workload on Linux x86_64 servers, or on real TEE hardware.

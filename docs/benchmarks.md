@@ -1,7 +1,9 @@
 # Benchmarks
 
 Machine: Apple Silicon (arm64), 14 cores, macOS; OpenFHE v1.5.1 static,
-OpenMP. Numbers are from one run; rerun with the commands shown.
+OpenMP. Numbers are from one run; rerun with the commands shown. All of them
+come from one machine type (Apple M3 Max): Linux servers and real TEEs have
+not been benchmarked.
 
 ## Workloads (0.2 P5)
 

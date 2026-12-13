@@ -625,6 +625,11 @@ attestation policies name artifact or code digests.
 Values are never revealed, including the outcome of comparisons and
 selections. Hiding the model itself (encrypted weights) is out of scope.
 
+The evaluator binary statically links all of OpenFHE, including OpenFHE's
+own key-generation and decryption routines. It contains no Encompute
+key-generation, encryption or decryption code, and it never receives a
+secret key, so it cannot decrypt.
+
 What the evaluator holds:
 
 - CKKS programs: the relinearization key and the rotation keys for the
@@ -643,3 +648,6 @@ What the evaluator holds:
 - Noise added by a coordinator that is not attested (central DP).
 - Poisoning of training or aggregation.
 - Denial of service.
+- Full independence of the plan validator: it recomputes the program's
+  semantics and applies its own floor of core requirements, but its
+  exact-equality check still uses the planner's own derivation.
