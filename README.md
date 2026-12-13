@@ -155,33 +155,34 @@ what software it runs.
 
 ## Install
 
-The release wheels include OpenFHE and therefore no compiler is needed to try
-Encompute. The wheels require Python 3.11 or later. The Linux wheel requires
-glibc 2.38 or later (for example Ubuntu 24.04). Encompute is not on PyPI yet.
+Encompute is on PyPI. The wheels include OpenFHE, so no compiler is needed.
+They require Python 3.11 or later, on macOS (Apple silicon) or on Linux x86_64
+with glibc 2.28 or later.
 
 ```sh
-R=https://github.com/BAder82t/Encompute/releases/download/v0.3.5
-pip install numpy $R/encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl      # macOS arm64
-pip install numpy $R/encompute-0.3.5-cp311-abi3-manylinux_2_38_x86_64.whl  # Linux x86_64
+pip install "encompute==0.3.5" numpy
 ```
 
-The wheels are signed, see [verifying a release](docs/verify-release.md). To
-build from source, see [building from source](docs/guide/build.md).
+The macOS wheel on PyPI is the same file as the signed wheel of the
+[v0.3.5 release](https://github.com/BAder82t/Encompute/releases/tag/v0.3.5).
+The Linux wheel on PyPI is built from the same tag for glibc 2.28; the
+release's own Linux wheel needs glibc 2.38. Each file on PyPI has a provenance
+attestation showing that this repository's `pypi` workflow uploaded it. To
+check the signed release files, see [verifying a release](docs/verify-release.md).
+To build from source, see [building from source](docs/guide/build.md).
 
 ## Try it in five minutes
 
-You need Python 3.11 or later. This installs the released package (macOS on
-Apple silicon shown; the [v0.3.5 release](https://github.com/BAder82t/Encompute/releases/tag/v0.3.5)
-has a wheel for Linux x86_64 too; [verify what you download](docs/verify-release.md)) and runs the starter,
+You need Python 3.11 or later on macOS (Apple silicon) or Linux x86_64. This
+installs the released package from PyPI and runs the starter,
 [example 00](examples/00_hello_encrypted/). The clone supplies the example
 script (it is on `main`; the v0.3.5 tag does not have it); the package you
-run is the v0.3.5 wheel:
+run is the 0.3.5 release:
 
 ```sh
 git clone https://github.com/BAder82t/Encompute && cd Encompute
 python3 -m venv .hello && . .hello/bin/activate
-gh release download v0.3.5 -R BAder82t/Encompute -p 'encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl'
-pip install ./encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl
+pip install "encompute==0.3.5"
 examples/00_hello_encrypted/run.sh
 ```
 
