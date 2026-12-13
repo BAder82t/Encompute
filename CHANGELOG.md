@@ -1,5 +1,98 @@
 # Changelog
 
+## 0.3.5 (security fix: the privacy budget of `aggregate join`)
+
+A security release of the 0.3 line. It fixes advisory GHSA-j974-rrjp-mqwq
+(below) and changes nothing else: dependencies, base images, locks and the
+dependency exceptions are those of 0.3.4. Version 0.3.5 and the lockfiles
+only move the workspace version. Compiled artifacts (`.encompute`) record the
+version that compiled them: 0.3.5 refuses one compiled by 0.3.4 (`ENC1401`)
+until it is recompiled (see "Recompiling" in
+[docs/release-notes-0.3.5.md](docs/release-notes-0.3.5.md)). The review of
+the fix was an AI-assisted internal review, not an independent audit.
+
+### Security
+
+- **A coordinator could get releases of a party's data that the party's
+  `--state` never counted (advisory GHSA-j974-rrjp-mqwq, ENC-SF-2026-414,
+  High, CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:L/A:N 7.1).** The budget
+  check of `encompute aggregate join` relies on the ledger checkpoint in
+  the party's `--state`. Two ways around it let a coordinator spend a
+  budget again:
+  - *Concurrent joins on a forked ledger.* The join checked the checkpoint
+    under the state's lock, released the lock for the round, and recorded
+    the new checkpoint after it. A coordinator that copied its ledger
+    directory and served one round on each copy at the same time got both
+    rounds released when the parties joined both with the same `--state`:
+    each copy, and the state, counted one of the two charges. Repeated at
+    every round, 25 releases of one party's data ran on a budget that
+    affords 13. Shown with runs of the released 0.3.3 CLI, and by a test on
+    the 0.3.4 code.
+  - *A receipt from another ledger than the one shown.* The offer shows the
+    ledgers when the round opens; at release the coordinator charges
+    whatever is in its ledger directory, and creates a missing ledger. With
+    the ledger files moved aside in between, the release was charged to a
+    fresh ledger, and the join accepted a receipt whose checkpoint was below
+    the party's own and recorded nothing. This needs no concurrency and
+    works at every round. Shown by a test that fails without the new check.
+  - Also, a join that failed after contributing (a withheld receipt, a
+    timeout, a killed process) recorded no charge, though the round may
+    have released.
+
+  0.3.0-rc.1 to 0.3.4 have this join flow (rc.1 to rc.3 with no lock at
+  all; by reading the code). Now:
+  - a join holds the state's lock from reading the checkpoints, through the
+    round, until the new checkpoints are written (or the join fails). A
+    second join with the same `--state` waits, and says so on stderr, for at
+    most `--lock-timeout` seconds (default 600; then it fails and sends
+    nothing). It then checks the ledger against the first round's
+    checkpoints and refuses a copy that does not extend them (ENC2202: "the
+    ledger has N entries but M were already seen: it was rolled back or
+    reset", or "the ledger is forked" for a copy with as many entries and
+    another root). Joins that share one `--state` run one after the other;
+  - just before its masked input is sent, the join writes the round's
+    charge to its asset into `--state` as pending, and never drops it. The
+    budget check counts it unless the ledger shown holds that round's own
+    reservation with the same charge, so no receipt, not even one from a
+    substitute ledger long enough to pass the check below, erases it. A
+    round that fails after the input was sent therefore still costs budget,
+    even when it failed honestly (fail-closed). A party dropped after its
+    input stays among the round's contributors, so its ledger is charged
+    and the round counts once; it is an over-count only if the round fails
+    or is released without that input. A round that fails before the input
+    costs nothing.
+    `--state` grows by one entry per round joined past the owner's input;
+  - a receipt is recorded only if each charged asset's checkpoint advances
+    past the one the join checked, and by at least a reservation and a
+    commit past the ledger shown before the round, by compare-and-set on
+    the checkpoints the join checked; an older or forked checkpoint never
+    replaces a newer one. Otherwise the join fails (ENC2202), does not print
+    CONTRIBUTION ACCEPTED, keeps the charge counted, and marks the asset
+    unresolved in `--state`: no round in which any participant's asset is
+    unresolved is joined until the owner checks the ledger and resolves it
+    (ENC2202 in docs/errors.md). The check bounds how far the checkpoint
+    advances, not that the new entries chain from the ledger shown (the
+    receipt does not carry them): a substitute ledger at least as long as
+    the ledger shown is recorded, and the coordinator's ledger then understates the
+    spend, but each owner's budget still counts every round it sent input
+    to.
+
+  Two honest rounds that overlap on one ledger directory are affected too:
+  the round whose ledger was shown before the party's other round released
+  is refused with ENC2202. Run such rounds one after the other.
+
+  Not fixed, and not new in 0.3.5 (every version with `aggregate join` has
+  it): a `--state` restored from an older copy. While the coordinator keeps
+  its ledger this is safe: the coordinator refuses the round (ENC2201). If
+  the ledgers are restored to the same point as the states (one backup of a
+  whole single-host environment, or a coordinator rolling back to match,
+  with enough colluding parties), nothing detects it and spent budget is
+  spent again; a test of the fix (kept as a patch, not in the suite) measured
+  one party's input going into three releases on a budget of two. Keep
+  `--state` out of restorable backups, or never restore it to an older copy. The threat model assumes each party keeps its
+  `--state`. Closing this needs an anchor for `--state` outside its own
+  failure domain, which is design work for a later release.
+
 ## 0.3.4 (dependency, image and CI updates)
 
 A narrow patch release of the 0.3 line. It carries the dependency, base

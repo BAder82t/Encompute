@@ -287,7 +287,23 @@ DP noise, the coordinator's attestation when the plan requires it.
 
 - At most `colluding` parties collude with the coordinator.
 - Each party persists its round state (`--state`) so it never rejoins a
-  failed round.
+  failed round, and never restores it to an older copy. A `--state`
+  restored from an older copy is safe while the coordinator keeps its
+  ledger (the coordinator refuses the round, ENC2201). If the ledgers are
+  restored to the same point (one backup of a whole single-host
+  environment, or a coordinator rolling back to match, with enough
+  colluding parties), nothing detects it and spent budget is spent again.
+  Keep `--state` out of restorable backups. This is in every version with
+  `aggregate join`; an anchor for `--state` outside its own failure domain
+  would close it and is not built.
+- A budget belongs to an asset ID under one privacy policy, not to the
+  records behind it. Owners keep their `--state`: it holds every asset ID
+  they have contributed to one ledger, and so to one policy. A program that
+  declares the same records under another asset ID, or under another
+  policy once every owner has started a new `--state`, opens a new budget
+  whose loss adds to the old one (ε and δ sum); Encompute does not track
+  the total. The owners decide this, since each runs `aggregate join` with
+  the program.
 
 **Prevented or detected:**
 
@@ -301,7 +317,8 @@ DP noise, the coordinator's attestation when the plan requires it.
 | Release a budgeted asset's aggregate exactly, with no ledger charge, by declaring the output sealed | A secure-aggregation aggregate is always a release: the protocol unmasks it to the coordinator, which writes it out. A plan with any privacy-budgeted contributor must add DP noise and charge the ledger, whatever the destination. Such a plan without `dp` does not compile, is not a valid aggregation spec, a budgeted party does not join its round, and the coordinator does not release it (`crates/encompute-analysis/src/confidentiality.rs`; `crates/encompute-secagg/src/round.rs`) | INV-062; `a_sealed_budgeted_aggregate_without_dp_is_not_a_valid_spec`, `a_budgeted_party_does_not_join_a_round_without_dp`, `a_sealed_budgeted_aggregate_without_dp_does_not_compile` |
 | Release a budgeted asset without a control-plane reservation | With a control plane, every budgeted asset must map to its control-plane asset (`--control-asset`) and hold this round's local reservation before anything is sent or released. The control plane refuses a reservation whose declared sensitivity is below what its own noise and mechanism imply for the ledger's unit (ENC2204) (`crates/encompute-cli/src/aggregate.rs`; `crates/encompute-control/src/ops/assets.rs` `check_reservation`) | INV-186; `unmapped_budgeted_assets_release_nothing`, `a_control_plane_coordinator_needs_every_budgeted_mapping_before_the_round`, `a_reservation_cannot_under_declare_its_sensitivity` |
 | Make a party rejoin a round by racing or crashing its state updates | The party's `--state` is updated under an exclusive lock, re-read, only ever raised, and replaced atomically (temporary file, fsync, rename). The last round joined is kept per aggregation spec (`crates/encompute-cli/src/aggregate.rs`) | `concurrent_state_updates_are_never_lost`, `state_is_monotonic_and_per_spec` |
-| Rewrite, truncate or roll back a ledger | Hash-chained ledgers; owners holding a later checkpoint detect rollback (`crates/encompute-privacy/src/ledger.rs`) | INV-066, INV-067 |
+| Rewrite, truncate or roll back a ledger | Hash-chained ledgers; owners holding a later checkpoint detect rollback (`crates/encompute-privacy/src/ledger.rs`). A ledger moved aside, reset or cut short between a round's opening and its release is detected: the join records a receipt only if its checkpoint advances past the one in `--state` and by a reservation and a commit past the ledger shown; otherwise it fails, keeps the round's charge counted and leaves the asset unresolved. A ledger *replaced* by another at least as long as the one shown (its receipt is then at least two entries past it) is not detected, equal-length replacements included, which are recorded, not detected: its receipt advances, so the join records it, and later rounds must extend the substitute. What is prevented is that it erases a charge to the owner's own asset: every round's charge stays pending in `--state` and is counted at each later join unless the ledger shown holds that round's own reservation with the same charge, so the owner's budget counts every round it sent input to, whatever ledger it is shown (`crates/encompute-cli/src/aggregate.rs`) (ENC-SF-2026-414). Residual: the party checks that the receipt's checkpoint advances, not that the new entries chain from the ledger shown, so the coordinator's ledger and the receipts' cumulative epsilon can then understate the spend, and only the owner's `--state` holds the full count | INV-066, INV-067, INV-206; `a_receipt_from_a_longer_substitute_ledger_leaves_every_round_counted`, `a_receipt_from_another_ledger_than_the_one_shown_is_refused_and_left_unresolved` |
+| Fork a ledger (copy the ledger directory, serve a round on each copy at the same time) so that each copy, and each party's state, counts only one of the charges | A join holds the party's `--state` lock from reading the ledger checkpoints, through the round, until the new checkpoints are written: a second join with the same state waits and then refuses the copy that does not extend them (ENC2202). A ledger at a recorded sequence number with another root is refused as forked, and a round's checkpoints are recorded only by compare-and-set on the ones the join checked. A round's charge is written to `--state` just before the party's masked input is sent and is never dropped, so a round released on one copy and not counted on another still reduces the budget (`crates/encompute-cli/src/aggregate.rs`; `ledger.rs`) (GHSA-j974-rrjp-mqwq, ENC-SF-2026-414) | INV-206; `concurrent_joins_on_a_forked_ledger_never_release_an_uncounted_round`, `a_join_that_fails_after_contributing_leaves_its_charge_counted`, `a_receipt_from_another_ledger_than_the_one_shown_is_refused_and_left_unresolved`, `a_forked_checkpoint_is_refused_and_an_older_one_never_recorded`, `a_round_is_recorded_only_over_the_checkpoints_it_checked`, `a_forked_ledger_is_refused_and_named` |
 | Forge a privacy receipt or aggregation receipt | Ed25519 signatures over every field (`release.rs`, `round.rs`) | INV-068, INV-054 |
 | Run unattested where the plan requires an attested coordinator | Parties check the coordinator's attestation at join (`round.rs`) | INV-043 (`attested_coordinator_round`), INV-112 |
 

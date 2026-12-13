@@ -5,10 +5,11 @@ ciphertexts, receipts, trust bundles, privacy ledgers, training records,
 database rows. This page says, for each one, which versions can read it,
 what needs a migration, and what fails closed.
 
-It describes release 0.3.4. [Changes since 0.3.0-rc.3](#changes-since-030-rc3)
+It describes release 0.3.5. [Changes since 0.3.0-rc.3](#changes-since-030-rc3)
 lists what an rc.3 installation must rebuild, re-key or upgrade,
 [Changes in 0.3.3](#changes-in-033) what a 0.3.0 installation must do, and
-[Changes in 0.3.4](#changes-in-034) what a 0.3.3 installation must do. For which
+[Changes in 0.3.4](#changes-in-034) what a 0.3.3 installation must do, and
+[Changes in 0.3.5](#changes-in-035) what a 0.3.4 installation must do. For which
 capabilities are supported at all,
 see [support-matrix.md](support-matrix.md). For API and CLI stability, see
 [api-stability.md](api-stability.md).
@@ -184,7 +185,7 @@ model (a new package, a new spec). Existing adapters keep their lineage.
 |---|---|
 | Versions | Plan, spec, round, receipt and protocol versions are all 1; protocol `secagg-bonawitz17` (`crates/encompute-secagg/src/round.rs`). |
 | On mismatch | Spec or protocol (`encagg1:`): ENC2106. Round (`encround1:`): ENC2102. Aggregation receipt: ENC2104. |
-| Party state (`aggregate join --state`) | JSON: the global `sequence` and the ledger `checkpoints` as before, plus `sequences`, the last round joined per aggregation spec ID. The older global `sequence` stays a floor for every spec. A file holding only a number (the oldest format) still reads. Updates take an exclusive lock on `STATE.lock` and replace the file atomically. Sequences above 2^53 − 1 are refused (ENC2102). |
+| Party state (`aggregate join --state`) | JSON: the global `sequence` and the ledger `checkpoints` as before, plus `sequences`, the last round joined per aggregation spec ID. The older global `sequence` stays a floor for every spec. A file holding only a number (the oldest format) still reads. Updates take an exclusive lock on `STATE.lock` and replace the file atomically. From 0.3.5 it may also hold `pending` (the charge of every round whose input the party sent, one entry per round, never dropped) and `unresolved` (assets whose receipt was refused), each omitted when empty; an older version does not count or honour them, so do not go back to one with such a state. Sequences above 2^53 − 1 are refused (ENC2102). |
 | Migration | None. A round is short-lived: start a new round with the new version. Aggregation receipts are signed and stay readable. An rc.3 `--state` file is read as is and gains `sequences` on the next join. |
 
 ### Attestation and key broker state
@@ -206,7 +207,7 @@ model (a new package, a new spec). Existing adapters keep their lineage.
 | On mismatch | A database newer than the binary: ENC1602, "the database schema (version N) is newer than this control plane". An applied migration whose checksum changed: ENC1602. |
 | Audit events | No version field. The version is in the hash domain `encompute.audit-event.v1`. A broken chain: ENC2301. |
 | 0003 | `0003_consent_bound_sharing.sql` adds `asset_approval_members` (an approval covers the organizations that were project members when it was given) and a `status` (`invited` or `active`) on `project_members`. Existing approvals cover the members that had joined by then (each such grant dated from its approval, so a backup migrated twice gets the same rows), and existing memberships stay active. An organization added later sees nothing of an asset until its owner approves again. |
-| Downgrade | Unsupported. From 0.3.3 or 0.3.4 to 0.3.0 there is no supported security downgrade (see [Changes in 0.3.3](#changes-in-033)). Schema version 4 refuses an 0.3.0-rc.3 control plane, and once the 0.3.0-rc.4 control plane has written its new anchor sets (ended jobs, withdrawn approvals, removed memberships and roles) an rc.3 binary cannot read the anchor. To roll back, restore the database backup taken before the upgrade together with its matching anchor; the anchor check refuses an older database otherwise (ENC2202, then `encompute-control recover`). |
+| Downgrade | Unsupported. From 0.3.3, 0.3.4 or 0.3.5 to 0.3.0 there is no supported security downgrade (see [Changes in 0.3.3](#changes-in-033)). Schema version 4 refuses an 0.3.0-rc.3 control plane, and once the 0.3.0-rc.4 control plane has written its new anchor sets (ended jobs, withdrawn approvals, removed memberships and roles) an rc.3 binary cannot read the anchor. To roll back, restore the database backup taken before the upgrade together with its matching anchor; the anchor check refuses an older database otherwise (ENC2202, then `encompute-control recover`). |
 
 ### Control Plane API v1
 
@@ -314,6 +315,22 @@ development-token change below.
 | Development tokens (`ENCOMPUTE_DEV_TOKEN_SECRET`, development mode only) | An empty secret is refused when development tokens are signed or checked (jsonwebtoken 12); 0.3.3 used the empty key | Set a non-empty secret. Production mode refuses development tokens, as before |
 | A 0.3.0 installation | The changes of 0.3.3 above | Follow [Changes in 0.3.3](#changes-in-033) and [the upgrade steps](deployment.md#upgrading-from-030-to-033-security-upgrade), installing 0.3.4 |
 | Going back to 0.3.3 | The formats are the same | Unsupported: it brings back the dependency and base image findings 0.3.4 fixes |
+
+## Changes in 0.3.5
+
+0.3.5 fixes advisory GHSA-j974-rrjp-mqwq in `aggregate join`. It changes no
+database schema (version 4), anchor, receipt, key, ciphertext or protocol
+version. The only format that grows is a party's `--state` file.
+
+| Artifact | What changed | What to do |
+|---|---|---|
+| Party state (`aggregate join --state`) | May hold `pending` and `unresolved` entries (see the secure aggregation table above). 0.3.4 reads such a file, ignores those entries, does not count the pending charges, and writes the file again without them (run with the released 0.3.4 CLI) | Do not go back to 0.3.4 or earlier with a `--state` that 0.3.5 has written: the charges are lost. A `--state` written by 0.3.4 or earlier is read by 0.3.5 as it is |
+| Joins that share a `--state` | They run one at a time; a second waits up to `--lock-timeout` seconds (default 600) | Plan rounds that share a `--state` one after the other |
+| Compiled artifacts (`.encompute`) | They record the version that compiled them, now 0.3.5: 0.3.5 refuses one compiled by 0.3.4 (ENC1401). A receipt written by 0.3.4 verifies against the recompiled model | Recompile from the source with `encompute compile` (`program.eir` inside the artifact is the source of truth) |
+| Protocol, coordinator and party versions | The wire protocol is unchanged: a 0.3.5 party joins a 0.3.4 coordinator and the reverse | A party gets the protection only from its own 0.3.5 `aggregate join`: upgrade every party |
+| Database, state anchor, privacy ledgers, receipts | Nothing | Nothing: there is no migration. Back up the database and the anchor before the upgrade |
+| A `--state` restored from an older copy | Not changed: not detected if the ledgers are restored to the same point | Keep `--state` out of restorable backups; see [KNOWN_LIMITATIONS.md](../KNOWN_LIMITATIONS.md) |
+| Going back to 0.3.4 | The formats are the same, except `--state` above | Unsupported: it brings back the advisory |
 
 ## Known inconsistencies
 

@@ -599,3 +599,190 @@ stated.
   k, not as one unit.
 - **The Linux wheel may bundle libgomp**, which THIRD_PARTY_NOTICES does
   not list.
+
+## Found after 0.3.4 (fixed in 0.3.5)
+
+Advisory GHSA-j974-rrjp-mqwq. The fix was reviewed internally by the
+maintainers, with AI assistance, in three review rounds, and tested again
+under injected faults; this is not an independent audit. Confirmed on 2026-12-12 by executed runs of
+the released 0.3.3 CLI (24 of 24 forked pairs released both rounds) and by
+the regression test below against the 0.3.4 code. The receipt from another
+ledger was found by the review of the fix (2026-12-12) and is shown by a
+regression test that fails without the new check. 0.3.0-rc.1 to 0.3.4 have the
+same join flow (by code reading of the tags; rc.1 to rc.3 with no lock at all). The development line has it too (by code reading); its fix
+is separate.
+
+| ID | Title | Severity | Component | Status | Owner | Reported | Confirmed | Target | Fix | Test | Invariant | Docs |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ENC-SF-2026-414 | A coordinator got releases that the owners' `--state` never counted (concurrent joins on a forked ledger; a receipt from another ledger than the one shown; a join that failed after contributing): a privacy budget overspent (GHSA-j974-rrjp-mqwq). Present in 0.3.0-rc.1 to 0.3.4; fixed in 0.3.5: each owner's `--state` counts every round it sent input to, whatever ledger it is shown; a substitute ledger long enough is still recorded, not detected (residual) | High (CVSS 7.1) | encompute-cli (`aggregate.rs`), encompute-privacy (`ledger.rs`, `release.rs`), encompute-secagg (`round.rs`, `service.rs`) | fixed | @BAder82t | 2026-12-12 | 2026-12-12 | 0.3.5 | see CHANGELOG | `crates/encompute-cli/tests/aggregate_privacy.rs::concurrent_joins_on_a_forked_ledger_never_release_an_uncounted_round`, `crates/encompute-cli/src/aggregate.rs::a_forked_checkpoint_is_refused_and_an_older_one_never_recorded`, `crates/encompute-cli/src/aggregate.rs::a_round_is_recorded_only_over_the_checkpoints_it_checked`, `crates/encompute-cli/src/aggregate.rs::a_join_holding_the_state_lock_excludes_every_other`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_receipt_from_another_ledger_than_the_one_shown_is_refused_and_left_unresolved`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_join_that_fails_after_contributing_leaves_its_charge_counted`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_join_waits_a_bounded_time_for_the_state_lock`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_receipt_from_a_longer_substitute_ledger_leaves_every_round_counted`, `crates/encompute-cli/tests/aggregate_privacy.rs::a_round_that_fails_before_the_input_is_sent_costs_nothing`, `crates/encompute-cli/src/aggregate.rs::a_receipt_that_does_not_advance_the_checkpoint_is_refused_and_left_unresolved`, `crates/encompute-privacy/tests/privacy.rs::a_forked_ledger_is_refused_and_named`, `crates/encompute-privacy/tests/privacy.rs::pending_charges_count_until_a_ledger_records_the_same_reservation` | INV-206 (extended) | threat-model.md §4.4, KNOWN_LIMITATIONS.md, errors.md, assurance.md, guide.md, compatibility.md, CHANGELOG.md |
+
+### ENC-SF-2026-414: releases the owner's `--state` never counted overspent a budget
+
+- Severity: High, CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:L/A:N (7.1),
+  covering both ways below. Asset: each owner's privacy budget. Adversary:
+  the malicious coordinator of the threat model (section 4.4), which may
+  rewrite, roll back or reset its ledger; the owner's `--state` checkpoint
+  is the documented defence against it. The receipt from another ledger
+  needs no concurrency and no timing, and works at every round, so the
+  owner-side budget bound disappears (C:H). Two coordinator replicas
+  restored from one backup cause the forked case without malice. It breaks
+  no assumption of the model.
+- Component and files: `encompute-cli`, `aggregate.rs` (`aggregate join`,
+  `JoinState`); `encompute-privacy`, `ledger.rs` (`PendingCharge`,
+  `LedgerView::check_pending`, `LedgerView::extends` error text) and
+  `release.rs` (`ReleaseSpec::pending`, `ReleaseSpec::check_pending`);
+  `encompute-secagg`, `round.rs` and `service.rs` (the ledgers shown and the
+  pending charges in the party's budget check).
+- Reproduction:
+  - Forked ledger, concurrent joins: the coordinator copies its ledger
+    directory and serves round S on the original and round S+1 on the copy
+    at the same time; each party runs `aggregate join` against both with
+    the same `--state`. No timing help is needed.
+  - Receipt from another ledger: once a round's coordinator listens (its
+    offer has shown the ledgers), its operator moves the ledger files aside;
+    at release the coordinator creates fresh ledgers and charges them; the
+    files are then put back. Repeated at every round.
+- Impact:
+  - Forked: the join checked the state's checkpoint under the state's lock,
+    then released the lock for the round, and recorded the receipt's
+    checkpoint afterwards; at an equal sequence number the later write won.
+    The second join checked the checkpoint the first had not replaced yet,
+    so both rounds released, each ledger copy and every state counted one
+    charge, and later rounds on the recorded copy spent the uncounted charge
+    again. No party saw an error and every receipt verified. With a budget
+    of ε 1.2 (two releases) three releases ran (ε 1.334 spent, 1.073
+    recorded); forked at every round, 25 releases ran on a budget of ε 3
+    that affords 13 (ε 4.25 spent, 2.96 recorded).
+  - Another ledger: every receipt showed entry 2, below each party's
+    checkpoint; the join accepted it as a success and recorded nothing, so
+    no state counted the release, and the next round was checked against
+    the same unchanged ledger. Any number of releases.
+  - A substitute: the same, with another ledger of the asset at least as
+    long as the one shown (its receipt is then at least two entries past
+    it) put in place at release
+    (built beforehand, for example from cheap releases with the public
+    library; an unattested coordinator needs no file at all). The receipt
+    advanced, the join recorded it, and later rounds were checked against
+    the substitute alone, which did not hold the rounds run on the ledger
+    shown. A first version of this fix, which checked only that the receipt
+    advances and retired the round's pending charge once it was recorded,
+    still let this through (found in its review).
+  - Also: a join that failed after contributing (a withheld receipt, a
+    timeout, a killed process) recorded no charge, though the round may
+    have released; the next round on a copy of the ledger was checked
+    against the full budget.
+- Fix:
+  - The join holds the state's lock from reading the checkpoints, through
+    the round, until the new checkpoints are written, or the join fails. A
+    second join with the same `--state` waits (rather than being refused),
+    at most `--lock-timeout` seconds (default 600), so that it checks the
+    offered ledger against the first round's checkpoints, and joins that do
+    not conflict still run, one after the other. In the attack the copy then
+    has fewer entries than the new checkpoint and is refused with ENC2202,
+    "the ledger has 2 entries but 4 were already seen: it was rolled back or
+    reset"; a copy with as many entries and another root is refused with
+    "the ledger is forked". A lock that cannot be taken, or not within
+    `--lock-timeout`, fails the join before anything is sent.
+  - Just before its masked input is sent (the first message that depends
+    on the values), still under the state's lock, the join writes the
+    round's charge to its asset into `--state` (`pending`); the round's
+    sequence is written before contributing. Pending charges are never
+    dropped: the budget check counts every one that the offered ledger does
+    not record (a reservation of that round's event with the same charge),
+    so no receipt, from whatever ledger, erases one, and an honest round is
+    counted once. A round that fails after the input was sent stays
+    counted: an honest failure costs budget (fail-closed). A round that
+    fails before (keys, shares) costs nothing.
+  - A receipt is recorded only if every charged asset's checkpoint advances
+    past the one the join checked and by at least a reservation and a
+    commit past the ledger shown before the round, by compare-and-set on
+    the checkpoints the join checked; an older or forked checkpoint never
+    replaces a newer one. Otherwise the join fails with ENC2202 ("the
+    coordinator charged another ledger than the one it showed", "does not
+    advance", or "changed during this round"), prints no success line,
+    keeps the charge counted and marks the asset unresolved in `--state`:
+    no round in which any participant's asset is unresolved is joined ("is
+    unresolved in this --state") until the owner resolves it (ENC2202 in
+    errors.md). This bounds how far the checkpoint advances, not that the
+    new entries chain from the ledger shown: a longer substitute is
+    recorded (see Residual), but with the pending charges kept it no longer
+    erases a round from the owner's count.
+- Test: `aggregate_privacy.rs::concurrent_joins_on_a_forked_ledger_never_release_an_uncounted_round`
+  runs the forked attack through the CLI and fails before the fix
+  ("hospital-a: 3 releases, 2 counted in its state"); with the fix a second
+  join waits (asserted) and every second join is refused with ENC2202.
+  `a_receipt_from_another_ledger_than_the_one_shown_is_refused_and_left_unresolved`
+  runs the moved-ledger release: without the check the join printed
+  CONTRIBUTION ACCEPTED; now every join is refused, the asset is unresolved
+  and the next round is refused before contributing.
+  `a_join_that_fails_after_contributing_leaves_its_charge_counted`: without
+  the pending charge a third release ran on a budget of two; now it is
+  refused (ENC2201). `a_join_waits_a_bounded_time_for_the_state_lock`:
+  without the bound the join was still waiting after 30 s.
+  `a_receipt_from_a_longer_substitute_ledger_leaves_every_round_counted`
+  builds a substitute S (three releases), runs rounds 1 and 2 on L, and
+  releases round 3 shown on L and charged on S: with the receipt retiring
+  pending charges, round 4 on S was released ("7 releases on a budget of
+  5"); now every owner refuses it (ENC2201, "counting 2 round(s)").
+  `a_round_that_fails_before_the_input_is_sent_costs_nothing`: with the
+  charge written before the key advertisement, a round abandoned at the key
+  stage left a pending charge; now none, and a round past the input is
+  charged (with the hook's write removed, it and the failed-join test
+  fail).
+  `a_receipt_that_does_not_advance_the_checkpoint_is_refused_and_left_unresolved`,
+  `a_forked_checkpoint_is_refused_and_an_older_one_never_recorded`,
+  `a_round_is_recorded_only_over_the_checkpoints_it_checked`,
+  `a_join_holding_the_state_lock_excludes_every_other`,
+  `privacy.rs::a_forked_ledger_is_refused_and_named` and
+  `privacy.rs::pending_charges_count_until_a_ledger_records_the_same_reservation`
+  cover the parts. Later CLI tests inject faults (a join killed
+  after its charge was written, a failure between the shares and the input,
+  a withheld receipt on another ledger, a party dropped before and after its
+  input, a control plane that fails after the inputs, a failed round retried,
+  and a `--state` restored while the coordinator keeps its ledger); each
+  asserts that no party's input goes into more releases than its budget
+  affords.
+- Residual: two honest rounds that overlap on one ledger directory no
+  longer both run for a party with one `--state`: the round whose ledger was
+  shown before the party's other round released is refused (ENC2202). An
+  honest failure after the party's input was sent costs that round's
+  budget, and so a coordinator, or an unreliable network, that fails every
+  round after the inputs are sent can exhaust a budget without releasing
+  anything. Pending charges are never dropped: `--state` grows by one entry
+  per round joined past the owner's input, there is no command to drop one, and an owner reviews
+  them in the `--state` JSON (round, asset, ledger event, charge). A party
+  dropped after sending its input stays among the round's contributors,
+  so its ledger is charged and the round counts once; it is an over-count
+  only if the round fails or is released without that input. A round is refused while any participant's asset
+  is unresolved in the party's `--state`, not only its own, so one refused
+  receipt also blocks the owner's other specs naming that asset; an
+  invalid or withheld receipt marks nothing unresolved. An unresolved
+  asset is resolved by editing `--state` (no command yet). The party checks
+  that the receipt's checkpoint advances, not that the new entries chain
+  from the ledger it was shown: the protocol does not send them. A
+  substitute ledger at least as long as the one shown is therefore
+  recorded, not detected (an equal-length one too), and later rounds must extend it; each owner's budget still
+  counts every round it sent input to, but the coordinator's ledger and the
+  receipts' cumulative epsilon then understate the spend, and only the
+  owners' `--state` files hold the full count. The lock holds on one host, under one path, on a local
+  filesystem, and only while nobody deletes or replaces `STATE.lock`
+  (KNOWN_LIMITATIONS.md). The fork is refused, not recorded as evidence:
+  keep the coordinator's receipts. A party that discards its `--state`, or
+  that never joined a round of the asset, has no checkpoint to compare
+  (first use is trusted).
+- Residual, measured by the fault tests and not fixed in 0.3.5 (it is in
+  every version with `aggregate join`): a `--state`
+  restored from an older copy. While the coordinator keeps its ledger, it
+  is safe: the coordinator refuses the round (ENC2201; a test covers it).
+  If the ledgers are restored to the same point as the states (one backup
+  of a whole single-host environment, or a coordinator rolling back to
+  match an owner it knows restored, with enough colluding parties to meet
+  `minimum`), nothing detects it, and spent budget is spent again: a test
+  that is not in the suite saw one party's input in three releases on a
+  budget of two. Keep `--state` out of restorable backups, or never
+  restore it to an older copy; the threat model assumes each party keeps
+  its `--state`. Closing it needs an anchor for `--state` outside its own
+  failure domain, like the control plane's state anchor: design work.
+- Invariant: INV-206 (extended).
+- Docs changed: threat-model.md §4.4, KNOWN_LIMITATIONS.md, errors.md,
+  assurance.md, guide.md, compatibility.md, CHANGELOG.md.

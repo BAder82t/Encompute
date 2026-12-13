@@ -284,6 +284,98 @@ Related: [support matrix](docs/support-matrix.md),
   Per-unit clipping (DP-SGD) needs half that noise.
 - **Budgets cover releases through Encompute only.** Anything an owner
   releases about the same data elsewhere is not in the ledger.
+- **A budget belongs to an asset ID under one privacy policy, not to the
+  records behind it.** A program that declares the same records under
+  another asset ID, or under another privacy policy once every owner has
+  started a new `--state`, opens a new budget. The losses add up (ε and δ
+  sum), and Encompute does not track the total. Keep each party's
+  `--state`: it holds every asset ID it has contributed to one ledger, and
+  so to one policy. With a control plane (`--control-asset`), spends are
+  also drawn from the registered asset's single budget, whatever the
+  program's noise.
+- **Joins that share one `--state` run one at a time.** A join holds the
+  state's lock (`STATE.lock`, next to the state file) for its whole round,
+  so that it records the ledger's new checkpoint before another join checks
+  against it (advisory GHSA-j974-rrjp-mqwq): a second join waits, at most
+  `--lock-timeout` seconds (default 600), then fails without sending
+  anything. The lock covers every aggregation spec, so a slow coordinator
+  can make a party miss another coordinator's rounds for that long. Two
+  rounds a coordinator serves at the same time on one ledger do not both
+  run for such a party: the round whose ledger was shown before the party's
+  other round released is refused (ENC2202, "the ledger has N entries but
+  N+2 were already seen: it was rolled back or reset"). Run such rounds one
+  after the other. A forked ledger is refused, not kept as evidence: keep
+  the coordinator's receipts.
+- **The state lock holds on one host, under one path, on a local disk.**
+  Keep `--state` on a local filesystem: on a network filesystem `flock` may
+  lock only on the local host, so two hosts sharing one `--state` can both
+  run. Always pass the same path: a symlink or hard link to the state gets
+  its own `STATE.lock` next to it and does not exclude a join that uses the
+  other path. Never delete or replace `STATE.lock` while a join runs (for
+  example as a "stale lock" cleanup): the next join would take a new lock
+  and run at the same time.
+- **A round whose input a join has sent costs budget even if it fails.**
+  Just before its masked input leaves (the first message that depends on
+  the values), the join writes the round's charge to `--state` (`pending`),
+  under the state's lock. A round that fails before that (at the key
+  advertisement or the key shares) costs nothing. A round that fails after
+  it, is killed, or whose receipt is withheld, invalid or refused stays
+  counted against the asset's budget: the owner cannot tell a round that
+  never released from a release charged to a ledger it is not shown. An
+  honest failure therefore spends budget (fail-closed), and a coordinator,
+  or an unreliable network, that fails every round after the inputs are
+  sent can exhaust a budget without releasing anything. A party that is
+  dropped after it sent its input stays among the round's contributors:
+  its ledger is charged and the round counts once. The charge is an
+  over-count only if the round fails, or is released without that input.
+- **Pending charges are never dropped.** A recorded receipt does not remove
+  one: the charge stops counting separately only while the ledger shown to
+  a join holds that round's own reservation with the same charge, so a
+  substitute ledger cannot erase it. `--state` therefore grows by one
+  `pending` entry per round joined past the input (a few hundred bytes),
+  and each join scans them against the ledger shown. An owner reviews them
+  in the `--state` JSON (for example `jq .pending STATE`): each names the
+  round, the asset, the ledger event and the charge (sensitivity, noise
+  variance, sampling rate). A charge whose event the asset's ledger does
+  not hold is a round the ledger does not record: ask the coordinator's
+  operator why. There is no command to drop a charge, and deleting one by
+  hand undoes this protection.
+- **A refused receipt leaves its asset unresolved until the owner acts.** A
+  receipt whose checkpoint does not advance (the coordinator charged
+  another ledger than the one it showed) or that another process wrote over
+  is refused, and its assets are marked unresolved in `--state`. Every
+  later round in which any participant's asset is unresolved in this
+  `--state` is refused before contributing, not only a round charging the
+  owner's own asset, so one refused receipt also stops the owner's rounds
+  of other aggregation specs naming that asset, until the owner checks the
+  ledger and resolves it by editing `--state` (ENC2202 in docs/errors.md);
+  there is no command for this yet. An invalid or withheld receipt leaves
+  the charge counted but marks nothing unresolved.
+- **A substitute ledger long enough is recorded, not detected.** The party
+  checks that the receipt's checkpoint advances past the ledger shown, not
+  that the new entries chain from it: the protocol does not send them. A
+  coordinator (or its host) that swaps in another ledger of the asset at
+  least as long as the one shown at release gets its receipt recorded, and later
+  rounds must extend that ledger. The owner's budget still counts every
+  round it sent input to (pending charges above), but the coordinator's
+  ledger and the receipts' cumulative epsilon then understate the spend:
+  only the owner's `--state` holds the full count. Keep `--state` and the
+  coordinator's receipts; a party that discards its `--state` loses the
+  count.
+- **A `--state` restored from an older copy can spend budget again.** This
+  is in every version that has `aggregate join` and is not fixed in 0.3.5.
+  While the coordinator keeps its ledger, a restored `--state` is safe: the
+  coordinator refuses the round (ENC2201, a test covers it). If the
+  ledgers are restored to the same point as the states, nothing detects it
+  and spent budget is spent again. That happens when one backup restores a
+  whole single-host environment, or when a coordinator rolls back to match
+  an owner it knows restored, with enough colluding parties to meet the
+  minimum. A test of the fix, kept as a patch and not in the suite,
+  measured one party's input going into three releases on a budget of two.
+  Keep `--state` out of restorable backups, or never restore it to an older
+  copy. The threat model assumes each party keeps its `--state`. Closing
+  this needs an anchor for `--state` outside its own failure domain, like
+  the control plane's state anchor: design work, not a patch.
 - **Organization-level DP protects organizations, not individuals.** A
   hospital's whole update is the unit. Use patient-level DP-SGD
   (`privacy="strong-patient"`) to protect individual patients.

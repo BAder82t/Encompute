@@ -17,7 +17,7 @@ use encompute_ir::confidentiality::{
     PrivacyBudget, Release,
 };
 use encompute_ir::{Code, Error, Result};
-use encompute_privacy::ledger::{Checkpoint, Genesis, LedgerView};
+use encompute_privacy::ledger::{Checkpoint, Genesis, LedgerView, PendingCharge};
 use encompute_privacy::{Charged, Csprng, PrivacyReceipt, ReleaseSpec};
 use encompute_verification::canonical::canonical_json;
 use std::path::{Path, PathBuf};
@@ -534,6 +534,10 @@ impl AggregationRound {
 pub struct RoundParticipant {
     pub spec: AggregationSpec,
     pub round: AggregationRound,
+    /// Where the budgeted assets' ledgers stood when this party joined, as
+    /// the coordinator showed them: the round's release must extend each
+    /// one it charges by its reservation and commit.
+    pub shown: BTreeMap<String, Checkpoint>,
     identity: SigningKey,
     protocol: Participant,
 }
@@ -557,6 +561,11 @@ pub struct JoinOptions<'a> {
     /// must extend its checkpoint, so one owner's state protects all.
     pub all_ledgers: Option<&'a BTreeMap<String, LedgerView>>,
     pub known: Option<&'a BTreeMap<String, Checkpoint>>,
+    /// Releases this party contributed to that it counts against its
+    /// budget although no ledger it was shown records them (advisory
+    /// GHSA-j974-rrjp-mqwq): its asset's ledger must afford this round on
+    /// top of them.
+    pub pending: &'a [PendingCharge],
 }
 
 /// The coordinator is an approved attested workload bound to this plan,
@@ -717,6 +726,7 @@ impl RoundParticipant {
             coordinator,
             all_ledgers,
             known,
+            pending,
         } = opts;
         if let Some(known) = known {
             let empty = BTreeMap::new();
@@ -826,7 +836,7 @@ impl RoundParticipant {
                     if let Some(seen) = seen {
                         view.extends(seen)?;
                     }
-                    release.check(c, view)?;
+                    release.check_pending(c, view, pending)?;
                 }
             }
             // Clip the whole contribution to L2 norm clip_norm. With
@@ -849,9 +859,17 @@ impl RoundParticipant {
             encoded,
             attestation,
         )?;
+        let shown = match all_ledgers {
+            Some(all) => all
+                .iter()
+                .map(|(a, v)| Ok((a.clone(), v.checkpoint()?)))
+                .collect::<Result<_>>()?,
+            None => BTreeMap::new(),
+        };
         Ok(Self {
             spec: approved.clone(),
             round: round.clone(),
+            shown,
             identity,
             protocol,
         })

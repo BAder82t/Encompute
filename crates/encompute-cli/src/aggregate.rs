@@ -101,12 +101,28 @@ const MAX_SEQUENCE: u64 = (1 << 53) - 1;
 /// re-reads the file, only ever raises what it records, and replaces the
 /// file atomically (temporary file, fsync, rename): concurrent joins and
 /// crashes can neither lose a round nor tear the file.
+///
+/// A join also records, just before its masked input is sent, its round's
+/// charge to the party's asset as `pending`, and never drops it (a round
+/// that fails before costs nothing): the budget check counts
+/// it unless the ledger shown holds the round's own reservation with the
+/// same charge, so a round that fails, is killed or whose receipt is
+/// withheld stays counted (fail-closed), and no receipt, even one from a
+/// substitute ledger, erases it. The file grows by one entry per round.
+/// An asset whose receipt
+/// was refused is `unresolved`: no later join of a round in which any
+/// participant's asset is unresolved runs until the owner resolves it
+/// (advisory GHSA-j974-rrjp-mqwq).
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct JoinState {
     #[serde(flatten)]
     base: PartyStateFile,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     sequences: std::collections::BTreeMap<String, u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<encompute_runtime::dp::PendingCharge>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    unresolved: std::collections::BTreeMap<String, String>,
 }
 
 impl JoinState {
@@ -140,14 +156,138 @@ impl JoinState {
         *e = (*e).max(n);
     }
 
-    /// Keeps the furthest checkpoint seen of each asset's ledger.
-    fn record_checkpoint(&mut self, asset: &str, cp: encompute_runtime::dp::Checkpoint) {
+    /// Keeps the furthest checkpoint seen of each asset's ledger: an older
+    /// checkpoint never replaces a newer one. A checkpoint at the recorded
+    /// sequence number with another root is a forked ledger (two ledgers
+    /// where this party saw one): refused, and nothing is replaced
+    /// (advisory GHSA-j974-rrjp-mqwq).
+    fn record_checkpoint(
+        &mut self,
+        asset: &str,
+        cp: encompute_runtime::dp::Checkpoint,
+    ) -> Result<()> {
         match self.base.checkpoints.get(asset) {
-            Some(old) if old.seq > cp.seq => {}
+            Some(old) if old.seq == cp.seq && old.root != cp.root => Err(Error::new(
+                Code::PrivacyLedger,
+                format!(
+                    "asset {asset}'s ledger is forked: this round's receipt shows entry {} with \
+                     root {}, but this --state recorded root {} at that entry: two ledgers exist \
+                     where one was seen",
+                    cp.seq, cp.root, old.root
+                ),
+            )),
+            Some(old) if old.seq >= cp.seq => Ok(()),
             _ => {
                 self.base.checkpoints.insert(asset.to_owned(), cp);
+                Ok(())
             }
         }
+    }
+
+    /// Records round `round_id`'s ledger checkpoints (`charged`, from its
+    /// receipt), all or none. Each must advance: past the checkpoint the
+    /// join checked the round's ledgers against (`checked`), and by at
+    /// least the round's reservation and commit past the ledger the
+    /// coordinator showed before the round (`shown`). A receipt that does
+    /// not advance comes from a ledger other than the one shown (moved
+    /// aside, replaced or reset at release): recording nothing would forget
+    /// a release that happened. And by compare-and-set: every charged
+    /// asset's checkpoint in the state must still be the one in `checked`;
+    /// otherwise something wrote the state during the round, and writing
+    /// over it could replace a newer checkpoint with an older or forked one.
+    ///
+    /// Recorded or refused, the round's pending charges stay: the advance
+    /// is checked, not that the new entries chain from the ledger shown, so
+    /// a substitute ledger at least as long as the one shown is recorded, and
+    /// dropping the charges on its word would let it erase them. A charge
+    /// stops counting separately only while the ledger shown to a join
+    /// holds the round's own reservation with the same charge
+    /// ([`encompute_runtime::dp::PendingCharge`]). Refused, every asset
+    /// concerned is also marked unresolved, and the error says so; the
+    /// caller writes the state either way.
+    fn record_round(
+        &mut self,
+        round_id: &str,
+        checked: &std::collections::BTreeMap<String, encompute_runtime::dp::Checkpoint>,
+        shown: &std::collections::BTreeMap<String, encompute_runtime::dp::Checkpoint>,
+        charged: &[(String, encompute_runtime::dp::Checkpoint)],
+    ) -> Result<()> {
+        let mut refused = vec![];
+        for (asset, cp) in charged {
+            let old = checked.get(asset);
+            let why = if self.base.checkpoints.get(asset) != old {
+                Some(
+                    "its checkpoint in --state changed during this round (written by another \
+                     process)"
+                        .to_owned(),
+                )
+            } else if let Some(s) = shown.get(asset).filter(|s| cp.seq < s.seq + 2) {
+                Some(format!(
+                    "the receipt shows its ledger at entry {}, but the ledger shown before the \
+                     round had {} entries and a release appends two: the coordinator charged \
+                     another ledger than the one it showed (moved, replaced or reset)",
+                    cp.seq, s.seq
+                ))
+            } else if let Some(old) = old.filter(|o| cp.seq <= o.seq) {
+                Some(format!(
+                    "the receipt shows its ledger at entry {} (root {}), which does not advance \
+                     past entry {} (root {}) recorded in --state",
+                    cp.seq, cp.root, old.seq, old.root
+                ))
+            } else if !shown.contains_key(asset) {
+                Some("the coordinator did not show its ledger before the round".to_owned())
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                refused.push((asset.clone(), why));
+            }
+        }
+        if refused.is_empty() {
+            for (asset, cp) in charged {
+                self.record_checkpoint(asset, cp.clone())?;
+            }
+            // The round's pending charges are kept: this checks how far the
+            // ledger advanced, not that it is the one shown, and a
+            // substitute long enough passes (review round 2, N1).
+            return Ok(());
+        }
+        let mut msg = vec![];
+        for (asset, why) in refused {
+            msg.push(format!("asset {asset}: {why}"));
+            self.unresolved
+                .insert(asset, format!("round {round_id}: {why}"));
+        }
+        Err(Error::new(
+            Code::PrivacyLedger,
+            format!(
+                "this round's receipt is refused and its checkpoints are not recorded: {}. The \
+                 round may have been released: its charge stays counted against this party's \
+                 budget, and these assets are marked unresolved in --state; no round charging \
+                 them is joined until the owner checks the ledger and resolves them (see \
+                 ENC2202 in docs/errors.md)",
+                msg.join("; ")
+            ),
+        ))
+    }
+
+    /// Refuses a round of `spec` that charges an asset left unresolved by
+    /// a refused receipt.
+    fn check_resolved(&self, spec: &AggregationSpec) -> Result<()> {
+        for p in &spec.plan.participants {
+            if let Some(why) = self.unresolved.get(&p.asset) {
+                return Err(Error::new(
+                    Code::PrivacyLedger,
+                    format!(
+                        "asset {}'s ledger is unresolved in this --state ({why}): a release may \
+                         not be counted. Check the ledger with the coordinator's operator, then \
+                         resolve it (see ENC2202 in docs/errors.md) before joining",
+                        p.asset
+                    ),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Replaces `p` atomically: a temporary file (mode 0600) in the same
@@ -180,9 +320,13 @@ impl JoinState {
         Ok(())
     }
 
-    /// Runs `f` on the current state under the state's exclusive lock and
-    /// writes the result.
-    fn update<T>(p: &Path, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+    /// Takes the state's exclusive lock (`STATE.lock`, beside the state:
+    /// the state file itself is replaced by each write), waiting up to
+    /// `wait` while another process holds it. The lock is held until the
+    /// returned file is dropped or the process exits. A lock that cannot be
+    /// taken, or not within `wait`, is an error: nothing runs without it.
+    /// With `say`, a wait is announced.
+    fn lock(p: &Path, wait: Duration, say: bool) -> Result<std::fs::File> {
         let lock_path = sibling(p, "lock");
         let lock = std::fs::OpenOptions::new()
             .create(true)
@@ -190,7 +334,44 @@ impl JoinState {
             .write(true)
             .open(&lock_path)
             .map_err(|e| io(&lock_path, e))?;
-        lock.lock().map_err(|e| io(&lock_path, e))?;
+        let start = std::time::Instant::now();
+        let mut said = false;
+        loop {
+            match lock.try_lock() {
+                Ok(()) => return Ok(lock),
+                Err(std::fs::TryLockError::WouldBlock) => {}
+                Err(std::fs::TryLockError::Error(e)) => return Err(io(&lock_path, e)),
+            }
+            if say && !said {
+                eprintln!(
+                    "waiting for another join with this --state to finish ({} is locked)",
+                    lock_path.display()
+                );
+                said = true;
+            }
+            let left = wait.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return Err(Error::new(
+                    Code::AggregationBinding,
+                    format!(
+                        "another join with this --state is still running after {} s ({} is \
+                         locked): nothing was sent. Retry when it has finished, or raise \
+                         --lock-timeout",
+                        wait.as_secs(),
+                        lock_path.display()
+                    ),
+                ));
+            }
+            std::thread::sleep(left.min(Duration::from_millis(100)));
+        }
+    }
+
+    /// Runs `f` on the current state under the state's exclusive lock and
+    /// writes the result. (`aggregate join` holds the lock for its whole
+    /// round instead.)
+    #[cfg(test)]
+    fn update<T>(p: &Path, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let lock = Self::lock(p, Duration::from_secs(3600), false)?;
         let mut st = Self::read(p)?;
         let out = f(&mut st)?;
         st.write(p)?;
@@ -375,6 +556,11 @@ pub enum AggregateCmd {
         attestation: Option<PathBuf>,
         #[arg(long, default_value_t = 600)]
         timeout: u64,
+        /// Seconds to wait for another join with the same --state to finish
+        /// (joins that share a --state run one at a time); then this join
+        /// fails and sends nothing.
+        #[arg(long, default_value_t = 600)]
+        lock_timeout: u64,
         /// Providers trusted for the coordinator's attestation.
         #[command(flatten)]
         trust: TrustArgs,
@@ -620,6 +806,7 @@ pub fn aggregate(cmd: AggregateCmd) -> Result<ExitCode> {
             state,
             attestation,
             timeout,
+            lock_timeout,
             trust,
         } => {
             let approved = spec.spec()?;
@@ -647,41 +834,71 @@ pub fn aggregate(cmd: AggregateCmd) -> Result<ExitCode> {
             };
             let identity = key_file(&key)?;
             let client = ParticipantClient::new(&coordinator, Duration::from_secs(timeout));
-            // Checked and recorded under the state's lock: two concurrent
-            // joins cannot both accept the same round (review finding
-            // SA-2).
-            let p = JoinState::update(&state, |st| {
-                let seen = asset
-                    .as_ref()
-                    .and_then(|a| st.base.checkpoints.get(a).cloned());
-                let p = join_checked(
-                    &client,
-                    &approved,
-                    &party,
-                    identity,
-                    &values,
-                    PartyState {
-                        attestation,
-                        last_sequence: st.last_sequence(&spec_id),
-                        seen,
-                        verifier: verifier.as_ref(),
-                        known: st.base.checkpoints.clone(),
-                    },
-                )?;
-                if p.round.sequence > MAX_SEQUENCE {
-                    return Err(Error::new(
-                        Code::AggregationBinding,
-                        format!(
-                            "round {} is beyond the largest sequence {MAX_SEQUENCE}: refused",
-                            p.round.sequence
-                        ),
-                    ));
+            // The state's lock is held for the whole join: from reading the
+            // ledger checkpoints, through the round, until the new ones are
+            // written (or the join fails). A second join with this --state
+            // waits, then checks the ledgers against this round's
+            // checkpoints. Released before the round, it let two rounds on
+            // copies of one ledger both pass the check against the same
+            // checkpoint, and one of the two charges was never counted
+            // (advisory GHSA-j974-rrjp-mqwq). Two joins also cannot both
+            // accept the same round (review finding SA-2).
+            let lock = JoinState::lock(&state, Duration::from_secs(lock_timeout), true)?;
+            let mut st = JoinState::read(&state)?;
+            st.check_resolved(&approved)?;
+            let checked = st.base.checkpoints.clone();
+            let seen = asset.as_ref().and_then(|a| checked.get(a).cloned());
+            let p = join_checked(
+                &client,
+                &approved,
+                &party,
+                identity,
+                &values,
+                PartyState {
+                    attestation,
+                    last_sequence: st.last_sequence(&spec_id),
+                    seen,
+                    verifier: verifier.as_ref(),
+                    known: checked.clone(),
+                    pending: st.pending.clone(),
+                },
+            )?;
+            if p.round.sequence > MAX_SEQUENCE {
+                return Err(Error::new(
+                    Code::AggregationBinding,
+                    format!(
+                        "round {} is beyond the largest sequence {MAX_SEQUENCE}: refused",
+                        p.round.sequence
+                    ),
+                ));
+            }
+            // Written before contributing: a round this party may have
+            // contributed to is never joined again, even if this join fails.
+            st.record_sequence(&spec_id, p.round.sequence);
+            st.write(&state)?;
+            // The round's charge to this party's asset, written (still
+            // under the lock) just before the masked input leaves, the
+            // first message that depends on the values: from then on it is
+            // counted whatever happens, and never dropped (advisory
+            // GHSA-j974-rrjp-mqwq). A round that fails before (at the keys
+            // or the shares) costs nothing.
+            let round_id = p.round.id()?;
+            let mut charges = vec![];
+            if let Some(release) =
+                approved
+                    .plan
+                    .release_spec(&round_id, None, std::slice::from_ref(&party))?
+            {
+                for c in &release.charged {
+                    charges.push(release.pending(c)?);
                 }
-                st.record_sequence(&spec_id, p.round.sequence);
-                Ok(p)
-            })?;
+            }
+            let shown = p.shown.clone();
             let coordinator_key = p.round.coordinator_key.clone();
-            let r = client.participate(p)?;
+            let r = client.participate_with(p, || {
+                st.pending.extend(charges);
+                st.write(&state)
+            })?;
             verify_aggregation_receipt(&r, &approved, None, None)?;
             // Remember where this asset's ledger stands: a later ledger must
             // extend it (rollback and reset detection).
@@ -703,18 +920,28 @@ pub fn aggregate(cmd: AggregateCmd) -> Result<ExitCode> {
                     ));
                 }
             }
-            JoinState::update(&state, |st| {
-                for pr in &r.manifest.privacy {
-                    st.record_checkpoint(
-                        &pr.asset_id,
+            let charged: Vec<_> = r
+                .manifest
+                .privacy
+                .iter()
+                .map(|pr| {
+                    (
+                        pr.asset_id.clone(),
                         encompute_runtime::dp::Checkpoint {
                             seq: pr.ledger_seq,
                             root: pr.ledger_root.clone(),
                         },
-                    );
-                }
-                Ok(())
-            })?;
+                    )
+                })
+                .collect();
+            // Still under the lock: re-read, record the round (each
+            // checkpoint must advance; compare-and-set on the ones this join
+            // checked) or mark its assets unresolved, then write and unlock.
+            let mut st = JoinState::read(&state)?;
+            let recorded = st.record_round(&round_id, &checked, &shown, &charged);
+            st.write(&state)?;
+            drop(lock);
+            recorded?;
             println!("CONTRIBUTION ACCEPTED (only the aggregate is released)");
             print_manifest(&r);
             if let Some(line) = spent {
@@ -1248,14 +1475,14 @@ mod tests {
                     seq: 10,
                     root: "r10".into(),
                 },
-            );
+            )?;
             st.record_checkpoint(
                 "gradient-a",
                 encompute_runtime::dp::Checkpoint {
                     seq: 4,
                     root: "r4".into(),
                 },
-            );
+            )?;
             Ok(())
         })
         .unwrap();
@@ -1278,5 +1505,206 @@ mod tests {
         });
         assert!(r.is_err());
         assert_eq!(JoinState::read(&p).unwrap().last_sequence("a"), Some(12));
+    }
+
+    fn cp(seq: u64, root: &str) -> encompute_runtime::dp::Checkpoint {
+        encompute_runtime::dp::Checkpoint {
+            seq,
+            root: root.into(),
+        }
+    }
+
+    /// Advisory GHSA-j974-rrjp-mqwq: a receipt's checkpoint at the recorded
+    /// sequence number with another root is a forked ledger. It used to
+    /// replace the recorded one (the later write won); now it is refused,
+    /// naming the fork, and the recorded checkpoint stays. An older
+    /// checkpoint never replaces a newer one.
+    #[test]
+    fn a_forked_checkpoint_is_refused_and_an_older_one_never_recorded() {
+        let mut st = JoinState::default();
+        st.record_checkpoint("gradient-a", cp(4, "r4")).unwrap();
+        let e = st.record_checkpoint("gradient-a", cp(4, "f4")).unwrap_err();
+        assert_eq!(e.code, Code::PrivacyLedger);
+        assert!(e.message.contains("forked"), "{}", e.message);
+        assert!(e.message.contains("r4") && e.message.contains("f4"));
+        assert_eq!(st.base.checkpoints["gradient-a"], cp(4, "r4"));
+        // The same checkpoint again changes nothing; an older one is kept
+        // out; a newer one is recorded.
+        st.record_checkpoint("gradient-a", cp(4, "r4")).unwrap();
+        st.record_checkpoint("gradient-a", cp(2, "r2")).unwrap();
+        assert_eq!(st.base.checkpoints["gradient-a"], cp(4, "r4"));
+        st.record_checkpoint("gradient-a", cp(6, "r6")).unwrap();
+        assert_eq!(st.base.checkpoints["gradient-a"], cp(6, "r6"));
+        // A whole round is recorded only if no checkpoint is forked.
+        let checked = st.base.checkpoints.clone();
+        let shown = shown(&[("gradient-a", 4), ("gradient-b", 0)]);
+        let r = st.record_round(
+            "r",
+            &checked,
+            &shown,
+            &[
+                ("gradient-b".into(), cp(2, "b2")),
+                ("gradient-a".into(), cp(6, "f6")),
+            ],
+        );
+        assert_eq!(r.unwrap_err().code, Code::PrivacyLedger);
+        assert_eq!(st.base.checkpoints["gradient-a"], cp(6, "r6"));
+        assert!(!st.base.checkpoints.contains_key("gradient-b"));
+    }
+
+    fn shown(
+        at: &[(&str, u64)],
+    ) -> std::collections::BTreeMap<String, encompute_runtime::dp::Checkpoint> {
+        at.iter()
+            .map(|(a, seq)| (a.to_string(), cp(*seq, &format!("s{seq}"))))
+            .collect()
+    }
+
+    fn pending(round: &str, asset: &str) -> encompute_runtime::dp::PendingCharge {
+        encompute_runtime::dp::PendingCharge {
+            round_id: round.into(),
+            asset_id: asset.into(),
+            privacy_policy_id: "pp".into(),
+            event_id: format!("{round}-{asset}"),
+            sensitivity: 4096,
+            sigma2: 1 << 30,
+            sampling_rate: None,
+        }
+    }
+
+    /// Advisory GHSA-j974-rrjp-mqwq (review finding F1): a receipt whose
+    /// checkpoint does not advance, past the checkpoint the join checked and
+    /// by a reservation and a commit past the ledger the coordinator showed,
+    /// came from another ledger (moved aside, replaced or reset at release).
+    /// It used to be accepted with nothing recorded, so the release was
+    /// never counted. Now it is refused, the asset is left unresolved, and
+    /// the round's pending charge stays counted. A receipt that advances is
+    /// recorded and also keeps every pending charge (review round 2, N1):
+    /// it may come from a substitute ledger long enough to pass, and only a
+    /// ledger shown to a later join that holds the round's own reservation
+    /// stands in for the charge.
+    #[test]
+    fn a_receipt_that_does_not_advance_the_checkpoint_is_refused_and_left_unresolved() {
+        let fresh = || {
+            let mut st = JoinState::default();
+            st.record_checkpoint("gradient-a", cp(4, "r4")).unwrap();
+            st.pending.push(pending("r3", "gradient-a"));
+            st
+        };
+        let at4 = shown(&[("gradient-a", 4), ("gradient-b", 4)]);
+        let cases: [(&str, std::collections::BTreeMap<_, _>, u64, &str); 4] = [
+            // A fresh ledger charged at release: the receipt is at entry 2.
+            (
+                "moved aside",
+                at4.clone(),
+                2,
+                "another ledger than the one it showed",
+            ),
+            // One entry past the ledger shown: not a reservation and a commit.
+            (
+                "one entry",
+                at4.clone(),
+                5,
+                "another ledger than the one it showed",
+            ),
+            // Shown an older ledger, charged one that does not pass --state.
+            ("stale", shown(&[("gradient-a", 0)]), 4, "does not advance"),
+            // Not shown at all.
+            ("not shown", shown(&[]), 6, "did not show its ledger"),
+        ];
+        for (case, shown, seq, why) in cases {
+            let mut st = fresh();
+            let checked = st.base.checkpoints.clone();
+            let e = st
+                .record_round(
+                    "r3",
+                    &checked,
+                    &shown,
+                    &[("gradient-a".into(), cp(seq, "x"))],
+                )
+                .unwrap_err();
+            assert_eq!(e.code, Code::PrivacyLedger, "{case}");
+            assert!(e.message.contains(why), "{case}: {}", e.message);
+            assert!(e.message.contains("stays counted"), "{case}: {}", e.message);
+            assert_eq!(st.base.checkpoints["gradient-a"], cp(4, "r4"), "{case}");
+            assert!(st.unresolved["gradient-a"].contains("round r3"), "{case}");
+            assert_eq!(st.pending, vec![pending("r3", "gradient-a")], "{case}");
+        }
+        // Advancing, even far past the ledger shown (a substitute at least
+        // as long as the ledger shown): recorded, and no charge is dropped, neither
+        // the one of the asset it records nor one it does not show.
+        for seq in [6, 40] {
+            let mut st = fresh();
+            st.pending.push(pending("r3", "gradient-c"));
+            let checked = st.base.checkpoints.clone();
+            st.record_round("r3", &checked, &at4, &[("gradient-a".into(), cp(seq, "r"))])
+                .unwrap();
+            assert_eq!(st.base.checkpoints["gradient-a"], cp(seq, "r"));
+            assert!(st.unresolved.is_empty());
+            assert_eq!(
+                st.pending,
+                vec![pending("r3", "gradient-a"), pending("r3", "gradient-c")],
+                "a recorded receipt dropped a pending charge (receipt at {seq})"
+            );
+        }
+    }
+
+    /// Advisory GHSA-j974-rrjp-mqwq: a round's checkpoints are recorded by
+    /// compare-and-set on the checkpoints the join checked. If the state
+    /// changed during the round, nothing is written over it.
+    #[test]
+    fn a_round_is_recorded_only_over_the_checkpoints_it_checked() {
+        let p = state_path("cas");
+        JoinState::update(&p, |st| st.record_checkpoint("gradient-a", cp(4, "r4"))).unwrap();
+        let checked = JoinState::read(&p).unwrap().base.checkpoints;
+        // Another process records a later checkpoint during the round.
+        JoinState::update(&p, |st| st.record_checkpoint("gradient-a", cp(8, "r8"))).unwrap();
+        let at4 = shown(&[("gradient-a", 4)]);
+        let r = JoinState::update(&p, |st| {
+            st.record_round("r", &checked, &at4, &[("gradient-a".into(), cp(6, "x6"))])
+        });
+        assert_eq!(r.unwrap_err().code, Code::PrivacyLedger);
+        assert_eq!(
+            JoinState::read(&p).unwrap().base.checkpoints["gradient-a"],
+            cp(8, "r8")
+        );
+        // Unchanged since the check: recorded.
+        let checked = JoinState::read(&p).unwrap().base.checkpoints;
+        let at8 = shown(&[("gradient-a", 8)]);
+        JoinState::update(&p, |st| {
+            st.record_round("r", &checked, &at8, &[("gradient-a".into(), cp(10, "r10"))])
+        })
+        .unwrap();
+        assert_eq!(
+            JoinState::read(&p).unwrap().base.checkpoints["gradient-a"],
+            cp(10, "r10")
+        );
+    }
+
+    /// Advisory GHSA-j974-rrjp-mqwq: while a join holds the state's lock
+    /// (for its whole round), another join with the same state waits.
+    #[test]
+    fn a_join_holding_the_state_lock_excludes_every_other() {
+        let p = state_path("held");
+        let lock = JoinState::lock(&p, Duration::from_secs(60), false).unwrap();
+        let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waiter = {
+            let (p, released) = (p.clone(), released.clone());
+            std::thread::spawn(move || {
+                JoinState::update(&p, |st| {
+                    // Runs only once the first join has finished.
+                    assert!(released.load(std::sync::atomic::Ordering::SeqCst));
+                    st.record_sequence("spec", 2);
+                    Ok(())
+                })
+                .unwrap();
+            })
+        };
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!waiter.is_finished(), "the second join did not wait");
+        released.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(lock);
+        waiter.join().unwrap();
+        assert_eq!(JoinState::read(&p).unwrap().last_sequence("spec"), Some(2));
     }
 }
