@@ -146,7 +146,8 @@ kinds are refused: one encrypted scheme per program.
 are separate roles talking only through versioned, checksummed envelopes
 bound to scheme, backend, parameters, program and key; the evaluator never
 receives the secret key and its binary links no client crypto. Locally both
-roles run in one process; `run --remote` puts a network between them.
+roles run in one process (anyone who compromises it sees both);
+`run --remote` puts a network between them.
 
 **Testing.** `test()` / `encompute test` compares encrypted and plaintext
 results: within the precision for approximate programs, exactly (matches
@@ -286,6 +287,55 @@ it and spent budget is spent again. Secure
 aggregation hides contributions, not what the aggregate reveals: that needs
 differential privacy.
 
+Operating notes for a shared `--state` (advisory GHSA-j974-rrjp-mqwq,
+fixed in 0.3.5):
+
+- The lock is `STATE.lock`, next to the state file. It covers every
+  aggregation spec, so a slow coordinator can make a party miss another
+  coordinator's rounds for up to `--lock-timeout` seconds. Two rounds a
+  coordinator serves at the same time on one ledger do not both run for such
+  a party: the round whose ledger was shown before the party's other round
+  released is refused (ENC2202, "the ledger has N entries but N+2 were
+  already seen: it was rolled back or reset"). Run such rounds one after the
+  other. A forked ledger is refused, not kept as evidence: keep the
+  coordinator's receipts.
+- Keep `--state` on a local filesystem: on a network filesystem `flock` may
+  lock only on the local host, so two hosts sharing one `--state` can both
+  run. Always pass the same path: a symlink or hard link to the state gets
+  its own `STATE.lock` next to it and does not exclude a join that uses the
+  other path. Never delete or replace `STATE.lock` while a join runs (for
+  example as a "stale lock" cleanup): the next join would take a new lock
+  and run at the same time.
+- A round that fails before its masked input is sent (at the key
+  advertisement or the key shares) costs nothing. After that, a failed,
+  killed, withheld, invalid or refused round stays counted against the
+  asset's budget: the owner cannot tell a round that never released from a
+  release charged to a ledger it is not shown. A party dropped after it sent
+  its input stays among the round's contributors, so its ledger is charged
+  and the round counts once; the charge is an over-count only if the round
+  fails, or is released without that input.
+- A recorded receipt does not remove a pending charge: it stops counting
+  separately only while the ledger shown to a join holds that round's own
+  reservation with the same charge, so a substitute ledger cannot erase it.
+  `--state` therefore grows by one `pending` entry per round joined past the
+  input (a few hundred bytes), and each join scans them against the ledger
+  shown. Review them with `jq .pending STATE`: each names the round, the
+  asset, the ledger event and the charge (sensitivity, noise variance,
+  sampling rate). A charge whose event the asset's ledger does not hold is
+  a round the ledger does not record: ask the coordinator's operator why.
+  There is no command to drop a charge, and deleting one by hand undoes the
+  protection.
+- A receipt whose checkpoint does not advance (the coordinator charged
+  another ledger than the one it showed), or that another process wrote
+  over, is refused, and its assets are marked unresolved in `--state`. Every
+  later round in which any participant's asset is unresolved in this
+  `--state` is refused before contributing, not only a round charging the
+  owner's own asset, so one refused receipt also stops the owner's rounds of
+  other aggregation specs naming that asset. The owner checks the ledger and
+  resolves it by editing `--state` (ENC2202 in [errors.md](errors.md)); there
+  is no command for this yet. An invalid or withheld receipt leaves the
+  charge counted but marks nothing unresolved.
+
 ## Differential privacy
 
 Secure aggregation hides each party's contribution; differential privacy
@@ -307,8 +357,22 @@ grads = [asset(f"gradient-{x}", owner=h, readers=[coordinator], kind="gradient",
 how many releases it affords; `encompute privacy budget --ledger DIR` shows
 what has been spent. A level such as `"strong"` uses twice its listed noise
 for a record, patient, user or device budget, because only each party's
-whole contribution is clipped; `privacy explain` shows it as
+whole contribution is clipped (without Poisson sampling nothing clips one
+patient inside a party's contribution, so each is charged `2 × clip_norm`;
+`strong` uses noise 12, not 6, which keeps the budget's release count and
+doubles the noise on the aggregate; per-unit clipping with DP-SGD needs half
+that noise); `privacy explain` shows it as
 `preset=strong, sensitivity_factor=2, effective_noise_multiplier=12 (2x preset 6.0)`.
+A DP plan with no budgeted asset produces no privacy receipt, so an
+aggregation receipt has nothing to bind. The deterministic noise feature
+exists for tests only and is refused in releases (ENC2204). A DP-SGD
+training spec publishes no count derived from the data: the sampling rate
+is set explicitly or derived from a number of privacy units each owner
+approves for publication (`public_units`). That figure, if given, is
+released by the owner's consent, outside the differential-privacy
+guarantee. Dataset and grouping digests are salted commitments whose salt
+stays with the owner.
+
 Each layer answers one question: FHE/MPC keeps the
 computation confidential, secure aggregation hides contributions,
 differential privacy bounds what outputs reveal, attestation says which
@@ -466,7 +530,8 @@ and a development-only mock.
 Requires Rust (pinned in `rust-toolchain.toml`), CMake, a C++17 compiler
 and, on macOS, `brew install libomp`. On Linux, building the Python wheel
 with OpenFHE also needs `patchelf` (`apt install patchelf`), which maturin
-uses to bundle `libgomp`.
+uses to bundle `libgomp`. On macOS, OpenFHE and torch each load an OpenMP
+runtime when they run in one process.
 
 ```sh
 cargo test                               # everything except OpenFHE and TFHE-rs
@@ -606,7 +671,7 @@ contains no Encompute key-generation, encryption or decryption code.
   parallel gate evaluation, BGV or BinFHE per program by calibrated cost.
   Functional bootstrapping was measured and not adopted.
 - ✓ Release 0.3.0.
-- → `encompute migrate` for artifact formats
+- → `encompute migrate` for the remaining artifact formats
   ([docs/compatibility.md](compatibility.md)).
 - → Multi-machine orchestration.
 - → A message-broker adapter, if needed; then Kubernetes.

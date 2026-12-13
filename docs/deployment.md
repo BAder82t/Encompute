@@ -74,6 +74,11 @@ front of every service. The control plane connects to PostgreSQL without
 TLS: keep the database on a private network that only the control plane can
 reach.
 
+The Compose OpenBao runs in development mode, in memory. It stands in for a
+customer KMS in trials: its root keys disappear when it restarts, and its
+root token comes from `init.sh`. Point the key broker at your own OpenBao or
+Vault (over HTTPS) for real keys.
+
 **Roles** (per organization):
 
 | Role | Can |
@@ -781,7 +786,7 @@ Every refusal is ENC2605.
 - **Metrics.** `GET /metrics` (Prometheus text format). In production a
   scraper presents `Authorization: Bearer <metrics token>`
   (`ENCOMPUTE_METRICS_TOKEN_FILE`), unless `ENCOMPUTE_METRICS_PUBLIC=true`;
-  otherwise it answers 401. The Compose deployment's `init.sh` creates the
+  otherwise it answers 401 (scrapers set up for rc.3 need the token). The Compose deployment's `init.sh` creates the
   token in `secrets/metrics-token`. It exports:
   - jobs by state;
   - job and evaluation durations;
