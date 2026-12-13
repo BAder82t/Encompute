@@ -231,6 +231,11 @@ never saw them in the clear, and decrypted. The scoring side held no secret
 key.
 The example's README explains each step and what it does not show.
 
+Tried it? Tell us what broke in the
+[call for testing](https://github.com/BAder82t/Encompute/issues/57): install
+problems, results that differ from this page, or unclear docs. Report
+security problems privately, as [SECURITY.md](SECURITY.md) explains.
+
 ## What it costs
 
 Encrypted computation is slow and the numbers below are taken from one M3 Max
