@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 291 444.125">
+<!-- Encompute mark, measured from docs/assets/encompute-logo.png. Colours as in the approved logo. -->
+  <polygon class="bar1" fill="#00C4E8" points="0,109.125 291,0 291,79 0,188.125"/>
+  <polygon class="bar2" fill="#00C4E8" points="0,237.125 198,162.875 198,241.875 0,316.125"/>
+  <polygon class="bar3" fill="#7247EB" points="0,365.125 291,256 291,335 0,444.125"/>
+</svg>

@@ -1,0 +1,157 @@
+# capture: source/capture_healthcare.py
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-manylinux_2_38_x86_64.whl, encompute-0.3.5-linux-x86_64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Linux x86_64;  VirtualApple @ 2.50GHz; 14 cores
+# python: 3.12.3
+# torch: 2.15.0+cpu
+# started: 2026-12-13T12:31:30Z
+
+PRIVACY PREVIEW
+────────────────────────────────────────────────
+Asset                   gradient-patients-a (update)
+Privacy unit            patient
+Level                   example (DP-SGD, Poisson sampling 0.032)
+Accountant              rdp-poisson-zw2019
+Rounds                  20
+Projected               epsilon 1.749 of 3 (delta 1e-6)
+Budget affords          131 rounds
+RESULT                  WITHIN BUDGET
+
+Asset                   gradient-patients-b (update)
+Privacy unit            patient
+Level                   example (DP-SGD, Poisson sampling 0.032)
+Accountant              rdp-poisson-zw2019
+Rounds                  20
+Projected               epsilon 1.749 of 3 (delta 1e-6)
+Budget affords          131 rounds
+RESULT                  WITHIN BUDGET
+
+Asset                   gradient-patients-c (update)
+Privacy unit            patient
+Level                   example (DP-SGD, Poisson sampling 0.032)
+Accountant              rdp-poisson-zw2019
+Rounds                  20
+Projected               epsilon 1.749 of 3 (delta 1e-6)
+Budget affords          131 rounds
+RESULT                  WITHIN BUDGET
+Plan                    encplan1:c999090732828bf5...
+DEVELOPMENT ATTESTATION: NO HARDWARE CONFIDENTIALITY
+Training                LoRA (rank 4, 256 adapter parameters)
+Participants            3
+Model protection        ACTIVE (key released only to attested training workloads)
+Dataset protection      ACTIVE (datasets never leave their owners' workers)
+Attestation             REQUIRED
+Gradient protection     SECURE AGGREGATION
+Privacy                 ACTIVE (strong-patient, patient-level: DP-SGD, per-patient clip 1.0, Poisson sampling 0.032, noise 1.2)
+Workers                 3 attested, model key received
+Per-patient gradients   ACTIVE (vectorized per-example gradients)
+Round 1/20              COMPLETE
+Round 2/20              COMPLETE
+Round 3/20              COMPLETE
+Round 4/20              COMPLETE
+Round 5/20              COMPLETE
+Round 6/20              COMPLETE
+Round 7/20              COMPLETE
+Round 8/20              COMPLETE
+Round 9/20              COMPLETE
+Round 10/20             COMPLETE
+Round 11/20             COMPLETE
+Round 12/20             COMPLETE
+Round 13/20             COMPLETE
+Round 14/20             COMPLETE
+Round 15/20             COMPLETE
+Round 16/20             COMPLETE
+Round 17/20             COMPLETE
+Round 18/20             COMPLETE
+Round 19/20             COMPLETE
+Round 20/20             COMPLETE
+
+CONFIDENTIAL FINE-TUNING
+────────────────────────
+Model protection        SATISFIED
+Dataset protection      SATISFIED
+Gradient protection     SATISFIED
+Privacy budget          SATISFIED
+Workload identity       VERIFIED
+Aggregation             VERIFIED
+Checkpoint lineage      COMPLETE
+Adapter lineage         COMPLETE
+
+Privacy unit: patient. Each patient's gradient is clipped to 1.0 (DP-SGD, Poisson sampling 0.032), accounted with Rényi DP.
+
+Output
+adapter-20
+
+RESULT
+TRUST REQUIREMENTS SATISFIED
+ADAPTER adapter-20
+
+Base model
+────────────────────────
+base-model (modelco)
+
+Training data
+────────────────────────
+patients-a (hospital-a)
+patients-b (hospital-b)
+patients-c (hospital-c)
+
+Training
+────────────────────────
+Method           LoRA
+LoRA rank        4
+Target modules   q, v
+Rounds           20 of 20
+Training spec    enctrain1:c78f4bc01f5ef561
+
+Aggregation
+────────────────────────
+secure aggregation
+minimum parties  3
+threshold        3
+
+Privacy
+────────────────────────
+privacy unit            patient (DP-SGD: per-patient clip 1.0, Poisson sampling 0.032, noise 1.2, rdp-poisson-zw2019)
+gradient-patients-a     patient-level DP, ε used 1.75 / 3.00
+gradient-patients-b     patient-level DP, ε used 1.75 / 3.00
+gradient-patients-c     patient-level DP, ε used 1.75 / 3.00
+
+Adapter history
+────────────────────────
+adapter-1 ← round 1
+adapter-2 ← round 2
+adapter-3 ← round 3
+adapter-4 ← round 4
+adapter-5 ← round 5
+adapter-6 ← round 6
+adapter-7 ← round 7
+adapter-8 ← round 8
+adapter-9 ← round 9
+adapter-10 ← round 10
+adapter-11 ← round 11
+adapter-12 ← round 12
+adapter-13 ← round 13
+adapter-14 ← round 14
+adapter-15 ← round 15
+adapter-16 ← round 16
+adapter-17 ← round 17
+adapter-18 ← round 18
+adapter-19 ← round 19
+adapter-20 ← round 20
+
+Evidence
+────────────────────────
+attestation      ATTESTED
+aggregation      VERIFIED
+privacy          SATISFIED
+training         VERIFIED
+lineage          COMPLETE
+
+held-out accuracy 0.380 (base model) -> 0.740 after 20 rounds
+per-round accuracy 0.380 0.410 0.520 0.608 0.658 0.670 0.686 0.704 0.710 0.710 0.698 0.712 0.720 0.720 0.728 0.728 0.738 0.736 0.734 0.734 0.740
+wrote /media/recordings/v0.3.5/healthcare.json
+
+# exit: 0
+# finished: 2026-12-13T12:33:36Z

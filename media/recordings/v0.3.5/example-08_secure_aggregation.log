@@ -1,0 +1,99 @@
+# capture: examples/08_secure_aggregation/run.sh
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl, encompute-0.3.5-macos-arm64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Darwin arm64; Apple M3 Max; 14 cores
+# python: 3.12.11
+# torch: 2.15.0
+# started: 2026-12-13T12:10:20Z
+
+
+== The policy, and the mechanism that satisfies it ==
+Aggregation boundary  global_gradient
+────────────────────────────────────────────────
+  POLICY        gradient contributions are aggregate_only
+  MECHANISM     secure aggregation (secagg-bonawitz17 v1)
+  participants  hospital-a, hospital-b, hospital-c (3)
+  minimum       3
+  collusion     private against the coordinator plus 2 colluding parties (threshold 3, tolerates 0 dropouts)
+  function      sum
+  vector        16 values
+  encoding      fixed point: clip [-1, 1], scale 65536, modulus 2^32
+  overflow      max aggregate 393216 < 2^32 (checked)
+  rounding      ±7.62939453125e-6 per value; values outside the clip range are clipped
+  aggregate to  coordinator
+  ✓ individual gradients never released
+  ✓ output satisfies the aggregate_only requirement
+  individual release   PROHIBITED
+  aggregate release    PERMITTED (≥ 3 contributions)
+  runtime enforcement  ACTIVE (secure aggregation only; evaluators refuse this program)
+  STATUS        SATISFIED
+
+== The test vectors (plaintext here only because this is a demo) ==
+Hospital A  [0.12, -0.40, 0.33, 0.05, -0.91, 0.27, 0.64, -0.18, 0.02, 0.75, -0.36, 0.44, -0.07, 0.58, -0.62, 0.19]
+Hospital B  [-0.25, 0.10, 0.48, -0.33, 0.61, -0.05, 0.22, 0.37, -0.44, 0.09, 0.15, -0.71, 0.30, -0.12, 0.26, 0.53]
+Hospital C  [0.31, 0.27, -0.16, 0.40, 0.08, -0.52, -0.29, 0.11, 0.66, -0.23, 0.47, 0.06, -0.38, 0.21, 0.14, -0.45]
+
+== Each hospital creates its identity; the consortium shares parties.json ==
+Parties hospital-a, hospital-b, hospital-c
+
+== The coordinator opens round 1; Hospitals A, B and C contribute from separate processes ==
+Hospital A  CONTRIBUTION ACCEPTED (only the aggregate is released)
+Hospital B  CONTRIBUTION ACCEPTED (only the aggregate is released)
+Hospital C  CONTRIBUTION ACCEPTED (only the aggregate is released)
+
+AGGREGATION COMPLETE
+Round           encround1:1c83943bf8964217
+Spec            encagg1:0fbeb7a21e3c18e2
+Policy          encpolicy1:eb8076fb15800ea7
+Protocol        secagg-bonawitz17 v1
+Contributors    hospital-a, hospital-b, hospital-c
+Dropped         none
+Minimum         3 (threshold 3, private against 2 colluding)
+Encoding        sum x 16 values, fixed point clip [-1, 1] scale 65536 mod 2^32
+Aggregate       aggregate.json (16 values)
+Receipt         aggregation-receipt.json
+
+== Secure aggregate == clear A+B+C ==
+Clear A+B+C       +0.18 -0.03 +0.65 +0.12 -0.22 -0.30 +0.57 +0.30 +0.24 +0.61 +0.26 -0.21 -0.15 +0.67 -0.22 +0.27
+Secure aggregate  +0.18 -0.03 +0.65 +0.12 -0.22 -0.30 +0.57 +0.30 +0.24 +0.61 +0.26 -0.21 -0.15 +0.67 -0.22 +0.27
+Max difference    1.65e-05 (codec resolution: 3 x 0.5/65536 = 2.29e-05)
+PASS
+
+== The coordinator's output holds no individual vector ==
+Receipt holds     advertised, aggregate_commitment, attestations, codec, codec_id, confirmations, contributions, contributors, dropped, eligible, function, max_colluding, metadata, minimum, output, parents, policy_id, protocol, protocol_version, round, round_id, spec_id, threshold, training_execution_spec_id, vector_len, version
+Hospital A values found in the output, receipt or log: 0
+Hospital B values found in the output, receipt or log: 0
+Hospital C values found in the output, receipt or log: 0
+NO INDIVIDUAL VECTOR RELEASED
+
+== Anyone with the spec checks the receipt ==
+Aggregate       matches the receipt
+AGGREGATION RECEIPT VERIFIED
+
+== Try breaking it ==
+ATTACK   Hospital D (not in parties.json) joins the round
+REFUSED  error[ENC2101]: party hospital-d is not authorized for aggregation spec 2639d6d11d10f81532f47c2e409391e4b5d6605d1ccbba8334751e1ac87cd17b 
+BOUNDARY parties.json, checked by the joining client; the coordinator checks it again
+ATTACK   Hospital D joins as hospital-a, signing with its own key
+REFUSED  error[ENC2101]: this identity key is not party hospital-a's key for the round 
+BOUNDARY the key listed for hospital-a in parties.json (client, then coordinator)
+ATTACK   The coordinator runs a round with 2 of the required 3 parties
+REFUSED  error[ENC2103]: only 2 parties advertised keys; the round needs 3 (aborted: no aggregate is released) 
+BOUNDARY the coordinator's minimum of 3 (masks are secret-shared with threshold 3)
+RELEASED nothing (no aggregate, no receipt)
+ATTACK   Hospital A's vector submitted twice in round 1 (a key copy, fresh state)
+REFUSED  error[ENC2102]: coordinator: hospital-a already submitted this round's message 
+BOUNDARY the coordinator: one message per party per stage
+ATTACK   The coordinator replays round 1 to collect Hospital A's vector again
+REFUSED  error[ENC2102]: round 1 is not newer than round 1 already joined (replay) 
+BOUNDARY Hospital A's client: its state file refuses any round not newer than the last
+ATTACK   The coordinator opens round 1 after round 2 finished
+REFUSED  error[ENC2102]: round 1 is not newer than round 2 already joined (replay) 
+BOUNDARY Hospital A's client: round numbers must increase
+ATTACK   Round 3 runs a spec with minimum 2 instead of the approved 3
+REFUSED  error[ENC2102]: the coordinator's aggregation spec is not the approved one: they differ in: program, PolicyID, minimum or collusion bound 
+BOUNDARY Hospital A's client: the offered spec must equal the one it approved
+
+# exit: 0
+# finished: 2026-12-13T12:10:31Z

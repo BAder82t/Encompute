@@ -1,0 +1,17 @@
+# capture: examples/15_confidential_lora/run.sh
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl, encompute-0.3.5-macos-arm64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Darwin arm64; Apple M3 Max; 14 cores
+# python: 3.12.11
+# torch: 2.15.0
+# started: 2026-12-13T12:10:59Z
+
+
+== Fine-tune ModelCo's private model on two hospitals' private data ==
+OMP: Error #15: Initializing libomp.dylib, but found libomp.dylib already initialized.
+OMP: Hint This means that multiple copies of the OpenMP runtime have been linked into the program. That is dangerous, since it can degrade performance or cause incorrect results. The best thing to do is to ensure that only a single OpenMP runtime is linked into the process, e.g. by avoiding static linking of the OpenMP runtime in any library. As an unsafe, unsupported, undocumented workaround you can set the environment variable KMP_DUPLICATE_LIB_OK=TRUE to allow the program to continue to execute, but that may cause crashes or silently produce incorrect results. For more information, please see http://openmp.llvm.org/
+<media>/.cache/v0.3.5/encompute-0.3.5/examples/15_confidential_lora/run.sh: line 11: 68498 Abort trap: 6           "$PYTHON" "$HERE/finetune.py" "$W/run"
+
+# exit: 134
+# finished: 2026-12-13T12:11:01Z

@@ -1,0 +1,260 @@
+# capture: examples/16_patient_private_lora/run.sh
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-manylinux_2_38_x86_64.whl, encompute-0.3.5-linux-x86_64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Linux x86_64;  VirtualApple @ 2.50GHz; 14 cores
+# python: 3.12.3
+# torch: 2.15.0+cpu
+# started: 2026-12-13T12:26:00Z
+
+
+== Fine-tune twice: organization-level, then patient-level privacy ==
+== 1. Organization-level privacy ==
+
+Plan                    encplan1:a0dc2173322e559c...
+DEVELOPMENT ATTESTATION: NO HARDWARE CONFIDENTIALITY
+Training                LoRA (rank 4, 256 adapter parameters)
+Participants            2
+Model protection        ACTIVE (key released only to attested training workloads)
+Dataset protection      ACTIVE (datasets never leave their owners' workers)
+Attestation             REQUIRED
+Gradient protection     SECURE AGGREGATION
+Privacy                 ACTIVE (standard, organization-level)
+Workers                 2 attested, model key received
+Round 1/2               COMPLETE (mean local loss 0.782)
+Round 2/2               COMPLETE (mean local loss 0.823)
+
+CONFIDENTIAL FINE-TUNING
+────────────────────────
+Model protection        SATISFIED
+Dataset protection      SATISFIED
+Gradient protection     SATISFIED
+Privacy budget          SATISFIED
+Workload identity       VERIFIED
+Aggregation             VERIFIED
+Checkpoint lineage      COMPLETE
+Adapter lineage         COMPLETE
+
+Privacy unit: organization. Patient-level DP requires per-example clipping (DP-SGD) and is not claimed.
+
+Output
+adapter-2
+
+RESULT
+TRUST REQUIREMENTS SATISFIED
+
+== 2. Patient-level privacy (DP-SGD) ==
+
+PRIVACY PREVIEW
+────────────────────────────────────────────────
+Asset                   gradient-patients-a (update)
+Privacy unit            patient
+Level                   example (DP-SGD, Poisson sampling 0.032)
+Accountant              rdp-poisson-zw2019
+Rounds                  20
+Projected               epsilon 1.749 of 3 (delta 1e-6)
+Budget affords          131 rounds
+RESULT                  WITHIN BUDGET
+
+Asset                   gradient-patients-b (update)
+Privacy unit            patient
+Level                   example (DP-SGD, Poisson sampling 0.032)
+Accountant              rdp-poisson-zw2019
+Rounds                  20
+Projected               epsilon 1.749 of 3 (delta 1e-6)
+Budget affords          131 rounds
+RESULT                  WITHIN BUDGET
+Plan                    encplan1:680da708d012a2dd...
+DEVELOPMENT ATTESTATION: NO HARDWARE CONFIDENTIALITY
+Training                LoRA (rank 4, 256 adapter parameters)
+Participants            2
+Model protection        ACTIVE (key released only to attested training workloads)
+Dataset protection      ACTIVE (datasets never leave their owners' workers)
+Attestation             REQUIRED
+Gradient protection     SECURE AGGREGATION
+Privacy                 ACTIVE (strong-patient, patient-level: DP-SGD, per-patient clip 1.0, Poisson sampling 0.032, noise 1.2)
+Workers                 2 attested, model key received
+Per-patient gradients   ACTIVE (vectorized per-example gradients)
+Round 1/20              COMPLETE
+Round 2/20              COMPLETE
+Round 3/20              COMPLETE
+Round 4/20              COMPLETE
+Round 5/20              COMPLETE
+Round 6/20              COMPLETE
+Round 7/20              COMPLETE
+Round 8/20              COMPLETE
+Round 9/20              COMPLETE
+Round 10/20             COMPLETE
+Round 11/20             COMPLETE
+Round 12/20             COMPLETE
+Round 13/20             COMPLETE
+Round 14/20             COMPLETE
+Round 15/20             COMPLETE
+Round 16/20             COMPLETE
+Round 17/20             COMPLETE
+Round 18/20             COMPLETE
+Round 19/20             COMPLETE
+Round 20/20             COMPLETE
+
+CONFIDENTIAL FINE-TUNING
+────────────────────────
+Model protection        SATISFIED
+Dataset protection      SATISFIED
+Gradient protection     SATISFIED
+Privacy budget          SATISFIED
+Workload identity       VERIFIED
+Aggregation             VERIFIED
+Checkpoint lineage      COMPLETE
+Adapter lineage         COMPLETE
+
+Privacy unit: patient. Each patient's gradient is clipped to 1.0 (DP-SGD, Poisson sampling 0.032), accounted with Rényi DP.
+
+Output
+adapter-20
+
+RESULT
+TRUST REQUIREMENTS SATISFIED
+
+ADAPTER adapter-20
+
+Base model
+────────────────────────
+base-model (modelco)
+
+Training data
+────────────────────────
+patients-a (hospital-a)
+patients-b (hospital-b)
+
+Training
+────────────────────────
+Method           LoRA
+LoRA rank        4
+Target modules   q, v
+Rounds           20 of 20
+Training spec    enctrain1:86a1e01ed33e1613
+
+Aggregation
+────────────────────────
+secure aggregation
+minimum parties  2
+threshold        2
+
+Privacy
+────────────────────────
+privacy unit            patient (DP-SGD: per-patient clip 1.0, Poisson sampling 0.032, noise 1.2, rdp-poisson-zw2019)
+gradient-patients-a     patient-level DP, ε used 1.75 / 3.00
+gradient-patients-b     patient-level DP, ε used 1.75 / 3.00
+
+Adapter history
+────────────────────────
+adapter-1 ← round 1
+adapter-2 ← round 2
+adapter-3 ← round 3
+adapter-4 ← round 4
+adapter-5 ← round 5
+adapter-6 ← round 6
+adapter-7 ← round 7
+adapter-8 ← round 8
+adapter-9 ← round 9
+adapter-10 ← round 10
+adapter-11 ← round 11
+adapter-12 ← round 12
+adapter-13 ← round 13
+adapter-14 ← round 14
+adapter-15 ← round 15
+adapter-16 ← round 16
+adapter-17 ← round 17
+adapter-18 ← round 18
+adapter-19 ← round 19
+adapter-20 ← round 20
+
+Evidence
+────────────────────────
+attestation      ATTESTED
+aggregation      VERIFIED
+privacy          SATISFIED
+training         VERIFIED
+lineage          COMPLETE
+
+Export
+EXPORT DENIED: adapter-20 inherits release restrictions from:
+  base-model (never)
+  patients-a (never)
+  gradient-patients-a (aggregate_only)
+  patients-b (never)
+  gradient-patients-b (aggregate_only)
+
+== 3. More rounds than the patient budget affords ==
+
+ENC2201: PRIVACY BUDGET EXCEEDED: DENIED BEFORE TRAINING. 400 rounds would cost gradient-patients-a epsilon 4.667 of 3.0; its budget affords 131 rounds
+No worker started, no data was read, no budget was spent.
+
+== Comparison ==
+
+Privacy             Protects each  ε used        Accuracy before  after   s/round  Trust
+organization        hospital       6.34 / 8.00   0.380            0.452   3.76     SATISFIED
+patient (DP-SGD)    patient        1.75 / 3.00   0.380            0.754   2.77     SATISFIED
+
+Only the patient-level run bounds what the adapter reveals about one patient.
+PATIENT-LEVEL ADAPTER LEARNED
+
+== Try breaking patient-level privacy ==
+== Weaken DP-SGD inside the workload ==
+
+ATTACK    run DP-SGD with less noise
+BOUNDARY  key broker: every DP-SGD setting is in the TrainingSpecId
+REFUSED   ENC2002: broker: the workload is bound to execution spec 201a164069b4828d133d5a18fb64d0f808b794794cf1d3851fc6f714899f6251
+
+ATTACK    run DP-SGD with a higher sampling rate (less amplification)
+BOUNDARY  key broker: every DP-SGD setting is in the TrainingSpecId
+REFUSED   ENC2002: broker: the workload is bound to execution spec 50c5d1149a8afc43c930502ed31b1f42d7525d3a2b20ff6e0d4aa4e017832ece
+
+ATTACK    run DP-SGD with a larger per-patient clip
+BOUNDARY  key broker: every DP-SGD setting is in the TrainingSpecId
+REFUSED   ENC2002: broker: the workload is bound to execution spec 60ea6f2e710a6bd81653e28e828b838677017d0c9d27c52928453594cd6c81f2
+
+ATTACK    run DP-SGD with records as the unit instead of patients
+BOUNDARY  key broker: every DP-SGD setting is in the TrainingSpecId
+REFUSED   ENC2002: broker: the workload is bound to execution spec eca8306bebceab6c4383374d52510cb148e0633d03d05171f8c6ffafe7878313
+
+ATTACK    run DP-SGD with a patient's records left ungrouped
+BOUNDARY  key broker: every DP-SGD setting is in the TrainingSpecId
+REFUSED   ENC2501: patients-a's grouping does not match the DP-SGD grouping none
+
+ATTACK    take ten unaccounted local steps per round
+BOUNDARY  training spec: DP-SGD takes one accounted step per round
+REFUSED   ENC2501: DP-SGD takes one gradient step per round (local_steps 1): each step is one accounted release
+
+ATTACK    split each patient into one ID per record (escape per-patient clipping)
+BOUNDARY  worker: the dataset digest covers the patient IDs
+REFUSED   patients-a is not the dataset the training spec commits to
+
+ATTACK    contribute an unclipped vector without the attested worker
+BOUNDARY  secure aggregation: DP-SGD rounds accept only attested contributors
+REFUSED   error[ENC2106]: a Poisson-sampled (DP-SGD) aggregation needs attested contributors (--attestation-policy): the attested workload clips each privacy un
+
+== Claim patient-level privacy without DP-SGD ==
+
+ATTACK    label organization-level training as patient-level
+BOUNDARY  planner: patient-level privacy needs per-example clipping
+REFUSED   ENC2401: patient-level privacy needs per-example clipping and Poisson sampling (DP-SGD); clipping each organization's whole update bounds only one org
+
+ATTACK    Poisson-sample whole hospitals
+BOUNDARY  compiler: which parties contribute is public
+REFUSED   ENC2203: output "update" Poisson-samples asset gradient-patients-a's privacy units, but its unit is organization: which parties contribute is public, 
+
+ATTACK    record organization-level training under a patient-level program
+BOUNDARY  trust report: the Training row checks the privacy unit
+REFUSED   - training:e1242cc99be7901f53e8ad9ae39a6d5507b931c8e10b6ba4730f2c01733fed13: gradient-patients-a claims patient-level privacy, but the training clips 
+
+== What stays true ==
+
+  Poisson samples come from the worker's operating-system randomness: the model
+  owner's round seed does not choose them (test_poisson_sampling_uses_os_randomness).
+  Workers report no loss, sample size or clipping statistics.
+
+ALL ATTACKS FAILED CLOSED
+
+# exit: 0
+# finished: 2026-12-13T12:27:42Z

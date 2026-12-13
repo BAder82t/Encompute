@@ -1,0 +1,317 @@
+{
+  "source": "encompute-0.3.5-source.tar.gz",
+  "sha256": "f4fe187cef72564e022084da067e05310eca90ba83e801fdbc42f492b0ff5f03",
+  "checked_against": "https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS",
+  "crates": {
+    "analysis": {
+      "deps": [
+        "ir"
+      ],
+      "optional": []
+    },
+    "assurance": {
+      "deps": [
+        "analysis",
+        "attestation",
+        "evaluator",
+        "ir",
+        "keybroker",
+        "planner",
+        "privacy",
+        "protocol",
+        "runtime",
+        "secagg",
+        "verification"
+      ],
+      "optional": []
+    },
+    "attestation": {
+      "deps": [
+        "ir",
+        "verification"
+      ],
+      "optional": []
+    },
+    "backend": {
+      "deps": [
+        "ckks",
+        "ir"
+      ],
+      "optional": []
+    },
+    "ckks": {
+      "deps": [
+        "analysis",
+        "ir"
+      ],
+      "optional": []
+    },
+    "cli": {
+      "deps": [
+        "ir",
+        "protocol",
+        "runtime",
+        "verification"
+      ],
+      "optional": []
+    },
+    "control": {
+      "deps": [
+        "analysis",
+        "ckks",
+        "evaluator",
+        "exact",
+        "ir",
+        "planner",
+        "privacy",
+        "verification"
+      ],
+      "optional": []
+    },
+    "evaluator": {
+      "deps": [
+        "analysis",
+        "attestation",
+        "backend",
+        "ckks",
+        "exact",
+        "ir",
+        "openfhe",
+        "openfhe-exact",
+        "protocol",
+        "tfhe",
+        "verification"
+      ],
+      "optional": [
+        "openfhe",
+        "openfhe-exact",
+        "tfhe"
+      ]
+    },
+    "exact": {
+      "deps": [
+        "analysis",
+        "backend",
+        "ir",
+        "verification"
+      ],
+      "optional": []
+    },
+    "ir": {
+      "deps": [],
+      "optional": []
+    },
+    "keybroker": {
+      "deps": [
+        "attestation",
+        "ir",
+        "verification"
+      ],
+      "optional": []
+    },
+    "openfhe": {
+      "deps": [
+        "backend",
+        "ckks",
+        "ir"
+      ],
+      "optional": []
+    },
+    "openfhe-client": {
+      "deps": [
+        "backend",
+        "ckks",
+        "exact",
+        "ir",
+        "openfhe",
+        "openfhe-exact",
+        "tfhe",
+        "tfhe-client"
+      ],
+      "optional": [
+        "tfhe",
+        "tfhe-client"
+      ]
+    },
+    "openfhe-exact": {
+      "deps": [
+        "backend",
+        "exact",
+        "ir",
+        "openfhe"
+      ],
+      "optional": []
+    },
+    "planner": {
+      "deps": [
+        "analysis",
+        "ir",
+        "verification"
+      ],
+      "optional": []
+    },
+    "privacy": {
+      "deps": [
+        "ir",
+        "verification"
+      ],
+      "optional": []
+    },
+    "protocol": {
+      "deps": [
+        "ir"
+      ],
+      "optional": []
+    },
+    "py": {
+      "deps": [
+        "backend",
+        "ckks",
+        "ir",
+        "runtime",
+        "verification"
+      ],
+      "optional": []
+    },
+    "runtime": {
+      "deps": [
+        "analysis",
+        "attestation",
+        "backend",
+        "ckks",
+        "evaluator",
+        "exact",
+        "ir",
+        "keybroker",
+        "openfhe-client",
+        "planner",
+        "privacy",
+        "protocol",
+        "secagg",
+        "tfhe-client",
+        "training",
+        "trust",
+        "verification",
+        "vfhe"
+      ],
+      "optional": [
+        "openfhe-client",
+        "tfhe-client",
+        "vfhe"
+      ]
+    },
+    "secagg": {
+      "deps": [
+        "analysis",
+        "attestation",
+        "ir",
+        "privacy",
+        "verification"
+      ],
+      "optional": []
+    },
+    "tfhe": {
+      "deps": [
+        "backend",
+        "exact",
+        "ir"
+      ],
+      "optional": []
+    },
+    "tfhe-client": {
+      "deps": [
+        "backend",
+        "ir",
+        "tfhe"
+      ],
+      "optional": []
+    },
+    "training": {
+      "deps": [
+        "attestation",
+        "ir",
+        "privacy",
+        "secagg",
+        "verification"
+      ],
+      "optional": []
+    },
+    "trust": {
+      "deps": [
+        "attestation",
+        "ir",
+        "planner",
+        "privacy",
+        "secagg",
+        "training",
+        "verification"
+      ],
+      "optional": []
+    },
+    "verification": {
+      "deps": [
+        "ir"
+      ],
+      "optional": []
+    },
+    "vfhe": {
+      "deps": [
+        "backend",
+        "exact",
+        "ir",
+        "openfhe",
+        "protocol",
+        "verification"
+      ],
+      "optional": []
+    }
+  },
+  "status": {
+    "Approximate programs on OpenFHE CKKS": "Supported (production)",
+    "Exact programs on OpenFHE exact (BinFHE)": "Supported (production): optimized circuits, parallel gates",
+    "Exact programs on OpenFHE BGV": "Supported subset: arithmetic-only `u8`/`u16`/`bool` programs, chosen by calibrated cost",
+    "TFHE-rs": "Research only (`research-tfhe-rs`); production builds refuse it",
+    "Remote evaluator, worker processes": "Supported, single node",
+    "Signed execution receipts": "Supported (signed claims, not proofs)",
+    "Verified execution (execution proofs)": "Research only (`vfhe-research`): re-execution on BGV, small exact subset",
+    "Confidentiality policies, planner, trust graph": "Supported",
+    "Secure aggregation": "Supported",
+    "Differential privacy: organization level, patient-level DP-SGD": "Supported",
+    "PyTorch LoRA; Hugging Face Transformers + PEFT": "Supported subset: sequence classification with BERT or DistilBERT",
+    "Attested key release on Google Confidential Space": "Experimental: rehearsed locally and in CI, live GCP run pending. The mock is for development only",
+    "Control plane: PostgreSQL, OIDC, OpenBao/Vault BYOK, API v1 (frozen)": "Supported",
+    "Docker Compose deployment": "Supported; its bundled OpenBao runs in development mode",
+    "Python SDK": "Supported",
+    "Platforms": "Linux x86_64 and macOS arm64 supported; Linux arm64 experimental",
+    "Assurance": "150 invariants with positive, negative, adversarial and end-to-end evidence; a release gate in CI ([docs/assurance.md](assurance.md))",
+    "Commercial dependency boundary": "Audited: no TFHE-rs in the dependency graph, SBOM, binaries, wheel or container of a production build (`scripts/audit-commercial-build.sh`)"
+  },
+  "layout": {
+    "ir": "Scheme-independent SSA IR, `.eir` text form, reference semantics",
+    "analysis": "Range, overflow and privacy analyses",
+    "ckks": "Lowering to CKKS plans; Chebyshev approximation; parameter selection",
+    "exact": "Exact plans: lowering, validation, execution, semantic transcripts",
+    "backend": "Client and evaluator traits; mock backends",
+    "protocol": "Versioned, checksummed envelopes",
+    "verification": "Execution specs, signed receipts, transcripts, proofs and proof interfaces (no FHE dependency)",
+    "attestation": "Provider-neutral workload attestation, bindings, attestation policies, sealed key grants",
+    "keybroker": "Policy-gated key release to attested workloads (library, HTTP server, client)",
+    "secagg": "Secure aggregation (Bonawitz et al.) bound to policies, rounds and receipts",
+    "privacy": "Differential privacy: budgets, discrete Gaussian noise, zCDP accounting, ledger, receipts",
+    "training": "Confidential fine-tuning: training specs, sealed assets and checkpoints, adapter records, export control",
+    "planner": "Planner: trust requirements, mechanism selection, plan validator, PlanIds",
+    "trust": "Trust graph: authorizations, revocations, lineage, evidence, trust report",
+    "assurance": "Assurance suite: invariant catalog, adversarial checks, release-gate report (not published)",
+    "vfhe": "Re-execution proof verifier on OpenFHE BGV (research)",
+    "openfhe": "OpenFHE evaluator side; client side (keys, encryption, decryption), CKKS and BinFHE",
+    "openfhe-client": "OpenFHE evaluator side; client side (keys, encryption, decryption), CKKS and BinFHE",
+    "openfhe-exact": "OpenFHE exact backend: envelopes, parameter profile, gate binding",
+    "tfhe": "TFHE-rs evaluator side; client side (research feature, never in commercial builds)",
+    "tfhe-client": "TFHE-rs evaluator side; client side (research feature, never in commercial builds)",
+    "control": "Control plane: API v1, identities, tenancy, jobs, scheduler, privacy ledgers, state anchor, audit",
+    "evaluator": "Evaluator sessions and HTTP service; never links client crypto",
+    "runtime": "Execution, differential testing, explain, bench, audit, artifacts",
+    "cli": "`encompute` command",
+    "py": "Python SDK: extension module and tracing frontend"
+  }
+}

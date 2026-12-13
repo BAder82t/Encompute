@@ -1,0 +1,125 @@
+# capture: examples/10_trust_graph/run.sh
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl, encompute-0.3.5-macos-arm64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Darwin arm64; Apple M3 Max; 14 cores
+# python: 3.12.11
+# torch: 2.15.0
+# started: 2026-12-13T12:10:49Z
+
+
+== Program, consortium and plan ==
+wrote fedavg.encompute
+Selected mechanisms
+────────────────────────────
+aggregate:global_gradient
+  across the parties, secure aggregation (threshold 3, colluding ≤ 2) + differential privacy (discrete Gaussian, noise 6.0, clip 1.0)
+  estimated 955 ms
+
+RESULT
+ALL TRUST REQUIREMENTS SATISFIED
+(estimated 955 ms in total; estimates, not guarantees)
+
+== Trust bundle: program, plan, parties, owners' authorizations ==
+trust bundle trust.json for program:04b73e45ec522090..
+hospital-a approves program 04b73e45ec522090 for gradient-a
+hospital-b approves program 04b73e45ec522090 for gradient-b
+hospital-c approves program 04b73e45ec522090 for gradient-c
+
+== One secure-aggregation round with differential privacy ==
+AGGREGATION COMPLETE
+Contributors    hospital-a, hospital-b, hospital-c
+Minimum         3 (threshold 3, private against 2 colluding)
+Privacy         epsilon 1.558066602278788 spent of 3.0 (this round 1.558066602278788)
+
+== Trust report (keys from the verifier, never from the bundle) ==
+TRUST REPORT
+bundle 7b08fdd7c5ee47de
+
+Evidence                VERIFIED
+Program                 VERIFIED
+Policy                  VERIFIED
+Plan                    SATISFIED
+Owner authorization     AUTHORIZED
+Workload                NOT PRESENT
+Private aggregation     VERIFIED
+Privacy budget          SATISFIED
+Execution               NOT PRESENT
+Training                NOT PRESENT
+Lineage                 COMPLETE
+
+RESULT
+TRUST REQUIREMENTS SATISFIED
+PLAN SATISFIED BY OBSERVED EXECUTION
+
+== Lineage of gradient-a ==
+asset:gradient-a
+  derived from: {}
+  derived into: {"aggregate:134571345e3ce96b.."}
+
+== Graph (Graphviz DOT, first lines) ==
+digraph trust {
+  rankdir=LR;
+  node [shape=box];
+  "aggregate:134571345e3ce96b.." [label="global_gradient (round 1)"];
+  "asset:gradient-a" [label="gradient-a"];
+  "asset:gradient-b" [label="gradient-b"];
+... 37 edges (render with: dot -Tsvg)
+
+== Try breaking it ==
+
+ATTACK   remove gradient-a's privacy receipt
+Evidence                FAILED
+  - edge aggregate:134571345e3ce96b.. -ReleasedBy-> privacy:308c4662b622b679.. implied by the evidence is missing
+RESULT
+TRUST REQUIREMENTS NOT SATISFIED
+  - Evidence failed
+
+ATTACK   edit a privacy receipt (claim 10x the noise)
+Evidence                FAILED
+  - privacy:308c4662b622b679..: invalid evidence: the privacy receipt's signature is invalid
+RESULT
+TRUST REQUIREMENTS NOT SATISFIED
+  - Evidence failed
+
+ATTACK   use gradient-a after hospital-a revoked it
+Owner authorization     FAILED
+  - gradient-a: no valid authorization from hospital-a for program:04b73e45ec522090..
+Revoked
+  gradient-a: derived aggregate:134571345e3ce96b.. (retrain or unlearn)
+RESULT
+TRUST REQUIREMENTS NOT SATISFIED
+  - Owner authorization failed
+
+ATTACK   report with no trusted keys (the bundle vouches for itself)
+Owner authorization     PRESENT (not checked)
+  - no trusted key for hospital-a
+Private aggregation     PRESENT (not checked)
+  - round:2257930a459cf4e2..: coordinator 8f30820fc542cccb.. is not trusted
+Privacy budget          PRESENT (not checked)
+  - privacy:308c4662b622b679..: signer 8f30820fc542cccb.. is not a trusted coordinator
+RESULT
+TRUST REQUIREMENTS NOT SATISFIED
+  - Owner authorization is not checked against trusted keys or policies
+  - Private aggregation is not checked against trusted keys or policies
+  - Privacy budget is not checked against trusted keys or policies
+
+ATTACK   receipts signed by a coordinator the verifier does not trust
+Private aggregation     FAILED
+  - round:2257930a459cf4e2..: coordinator 8f30820fc542cccb.. is not trusted
+Privacy budget          FAILED
+  - privacy:308c4662b622b679..: signer 8f30820fc542cccb.. is not a trusted coordinator
+RESULT
+TRUST REQUIREMENTS NOT SATISFIED
+  - Private aggregation failed
+  - Privacy budget failed
+
+ATTACK   approve a different plan than the round ran under
+Plan                    FAILED
+  - round:2257930a459cf4e2.. did not run under the approved plan
+RESULT
+TRUST REQUIREMENTS NOT SATISFIED
+  - Plan failed
+
+# exit: 0
+# finished: 2026-12-13T12:10:52Z

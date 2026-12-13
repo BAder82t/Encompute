@@ -1,0 +1,194 @@
+{
+  "encompute_version": "0.3.5",
+  "openfhe": true,
+  "snippet_seconds_incl_keygen": 1.063,
+  "inputs_first8": [
+    0.0236,
+    0.9009,
+    -0.7117,
+    0.8973,
+    -0.3763,
+    -0.1533,
+    0.6554,
+    -0.1816
+  ],
+  "n_inputs": 32,
+  "reference": 0.7113754259031562,
+  "encrypted": 0.7112881817074743,
+  "abs_error": 8.724419568184594e-05,
+  "declared_precision": 0.001,
+  "test_cases": 100,
+  "test_max_error": 0.00037062053571379483,
+  "test_passed": true,
+  "explain": "Encompute execution plan\n\nProgram\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n  name                    score\n  program id              bf733e2872c9a60a\n\nPrivacy\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n  x                       encrypted vector<32> in [-1, 1]\n  out                     encrypted scalar (depends on x)\n  public                  2 public constants (weights, data)\n  evaluator can decrypt   no: it never receives the secret key\n  never return decrypted results to the evaluator (CKKS IND-CPA-D)\n\nCryptography\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n  scheme                  CKKS, OpenFHE 1.5.1\n  security                128-bit classical (log2 QP 416 of 438 allowed)\n  ring dimension          16384\n  slots                   32\n  scale                   2^36 (first modulus 43 bits)\n  multiplicative depth    7 (budget 7)\n\nOperations\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n  ciphertext multiplies   14\n  plaintext multiplies    17\n  rotations               5 (5 keys)\n  bootstraps              0\n  total instructions      87\n  approximation           sigmoid over [-6.408, 6.008], degree 15, error 3.7e-4\n\nVerification\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n  receipt                 supported (signed by the evaluator)\n  transcript              not available (CKKS plans are not transcribed yet)\n  proof backend           none\n  execution proof         NOT PRESENT (a receipt is a signed claim, not a proof)\n\nAccuracy (estimated)\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n  target error            1.0e-3\n  estimate                5.6e-4 (approximation 3.7e-4 + CKKS noise 1.9e-4, heuristic)\n\n  run with --measure N for measured bytes, time, memory and error\n",
+  "semantics": "approximate",
+  "parameters": {
+    "ring_dim": 16384,
+    "slots": 32,
+    "mult_depth": 7,
+    "scale_bits": 36,
+    "first_mod_bits": 43,
+    "num_large_digits": 3,
+    "log_qp": 416,
+    "max_log_qp": 438,
+    "security": "128-bit classical",
+    "table_source": "HE Standard 128-bit classical, ternary secret (OpenFHE v1.5.1 stdlatticeparms.cpp)"
+  },
+  "security": {
+    "semantics": "approximate",
+    "security_level": "128-bit classical",
+    "scheme": "CKKS",
+    "security_table": "HE Standard 128-bit classical, ternary secret (OpenFHE v1.5.1 stdlatticeparms.cpp)",
+    "result_semantics": "approximate, within the declared precision",
+    "evaluator_receives_secret_key": false,
+    "plaintext_logging": false,
+    "key_ownership": "the client generates all keys; the evaluator receives public and evaluation keys only",
+    "threat_model": {
+      "client": "trusted: holds the secret key, encrypts inputs, decrypts outputs",
+      "evaluator": "honest-but-curious: holds public and evaluation keys only",
+      "network": "untrusted",
+      "storage": "untrusted"
+    },
+    "conditions": [
+      "decrypted results are never returned to the evaluator (CKKS IND-CPA-D, Li\u2013Micciancio 2021)",
+      "inputs lie within their declared ranges; the client checks this before encrypting"
+    ],
+    "inputs": [
+      {
+        "name": "x",
+        "shape": "vector<32>",
+        "range": [
+          -1.0,
+          1.0
+        ],
+        "encrypted": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "shape": "scalar",
+        "encrypted": true,
+        "depends_on": [
+          "x"
+        ]
+      }
+    ],
+    "evaluation_keys": {
+      "relinearization": true,
+      "rotations": [
+        1,
+        2,
+        4,
+        8,
+        16
+      ]
+    },
+    "evaluator_observes": [
+      "program structure (operations and their order)",
+      "public constants (weights, coefficients)",
+      "input and output shapes",
+      "declared input ranges"
+    ],
+    "verification": "receipt"
+  },
+  "bench": {
+    "backend": "openfhe",
+    "reps": 5,
+    "keygen_ms": 904.915125,
+    "encrypt_ms": 23.364334,
+    "evaluate_ms": 103.964042,
+    "decrypt_ms": 7.664708,
+    "evaluation_key_bytes": 47202639,
+    "request_bytes": 2099129,
+    "response_bytes": 526191,
+    "peak_rss_bytes": 539082752,
+    "sizes_estimated": false,
+    "semantics": "approximate",
+    "ring_dim": 16384,
+    "slots": 32,
+    "depth": 7,
+    "rotation_keys": 5
+  },
+  "client_keys": {
+    "eval.keys": 47202639,
+    "secret.key": 3148847
+  },
+  "evaluator_info": {
+    "role": "evaluator",
+    "holds_secret_keys": false
+  },
+  "remote_run_seconds": 0.829,
+  "remote_result": {
+    "out": [
+      0.7112881852286088
+    ]
+  },
+  "remote_stderr": [
+    "trusting evaluator enc-eval:7e95aa4e7c506b51f5715844e5f7f950a4e356a0c3c0f3246571657f72347895 on first use (pinned in /var/folders/_k/c1078dgx0ps49pn1lfhx2dwr0000gn/T/flagship-_is_5j9o/client/keys/evaluator.pub)",
+    "remote: request 2050 KiB, response 513 KiB, keys uploaded 46096 KiB, evaluator 92.0 ms, round trip 524.4 ms",
+    "Evaluator receipt       verified",
+    "Execution proof         not present",
+    "Encrypted result        accepted (receipt only)"
+  ],
+  "request_bytes": 2099641,
+  "response_bytes": 526191,
+  "request_hex_sample": "0006f4530607000000defaa526060000004534ea980b0000001fab1a470a0000003fc30f030900000099d35bef0000000089ff9b100100000028c3fe1e0900000019054ce505000000086450f0040000001422dbd60200000093eb147a040000",
+  "evaluator_requests": [
+    "req=3 POST /v1/programs status=200 in=958B out=81B 1.3ms",
+    "req=5 POST /v1/programs/bf733e2872c9a60abd99fc16349040d9dd88854b1d2db2fa1b701218bce4da45/keys status=200 in=47202639B out=77B 344.0ms",
+    "req=6 POST /v1/programs/bf733e2872c9a60abd99fc16349040d9dd88854b1d2db2fa1b701218bce4da45/jobs status=200 in=2099641B out=1307B 115.4ms"
+  ],
+  "secret_key_files_on_evaluator": 0,
+  "receipt_fields": [
+    "evaluator_public_key",
+    "receipt",
+    "signature"
+  ],
+  "receipt_verify_exit": 0,
+  "receipt_verify_output": [
+    "Execution Receipt",
+    "",
+    "Execution",
+    "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+    "  ID              d486a40c-19da-48f3-980e-13638e76737d",
+    "  Spec            encspec1:b5a098d8ef93a388",
+    "  Program         bf733e2872c9a60a",
+    "  Plan            beb4a2e9e7c56690",
+    "  Parameters      4b0545e0a827d2f5",
+    "  Key             fbb14c6adea77e23",
+    "  Scheme          CKKS openfhe 1.5.1",
+    "  Request         a887952937989a62",
+    "  Output          b148db135c7bdf0c",
+    "  Evidence        receipt only (no execution proof)",
+    "",
+    "Evaluator",
+    "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+    "  ID              enc-eval:7e95aa4e7c506b51",
+    "  Trusted         yes (--trust-evaluator)",
+    "  Signature       VALID",
+    "",
+    "Bindings",
+    "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+    "  Artifact        checked",
+    "  Backend         checked",
+    "  Evidence kind   checked",
+    "  Key             checked",
+    "  Request         checked",
+    "  Response        checked",
+    "  Transcript      checked",
+    "",
+    "Execution proof",
+    "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+    "  Status          NOT PRESENT",
+    "",
+    "Workload attestation",
+    "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+    "  Status          NOT ATTESTED (no attested workload)",
+    "",
+    "Receipt",
+    "\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+    "RECEIPT VERIFIED",
+    "EXECUTION PROOF NOT PRESENT"
+  ]
+}

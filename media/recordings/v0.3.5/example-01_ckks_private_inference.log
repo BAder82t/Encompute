@@ -1,0 +1,22 @@
+# capture: examples/01_ckks_private_inference/run.sh
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl, encompute-0.3.5-macos-arm64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Darwin arm64; Apple M3 Max; 14 cores
+# python: 3.12.11
+# torch: 2.15.0
+# started: 2026-12-13T12:07:32Z
+
+
+== Compile and run a private logistic-regression score ==
+Scheme            approximate (CKKS)
+Clear result      0.71138
+Mock result       0.71130
+Encrypted result  0.71129
+Absolute error    0.00009
+Allowed error     0.00100
+Sampled inputs    100 cases, max error 3.71e-04
+PASS
+
+# exit: 0
+# finished: 2026-12-13T12:07:48Z

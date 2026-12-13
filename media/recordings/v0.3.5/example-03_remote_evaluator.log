@@ -1,0 +1,41 @@
+# capture: examples/03_remote_evaluator/run.sh
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl, encompute-0.3.5-macos-arm64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Darwin arm64; Apple M3 Max; 14 cores
+# python: 3.12.11
+# torch: 2.15.0
+# started: 2026-12-13T12:10:17Z
+
+
+== client: compile the model and generate keys ==
+  secret.key secret_key          395116 bytes  mode 600
+  eval.keys  evaluation_keys   14168015 bytes  mode 644
+
+== evaluator: a separate process, in its own empty directory (openfhe backend) ==
+role evaluator | holds_secret_keys false
+
+== client -> evaluator: upload program and eval.keys, send an encrypted query, decrypt here ==
+Evaluator receipt       verified
+Execution proof         not present
+Encrypted result        accepted (receipt only)
+top-5 documents   [17, 33, 38, 22, 62] (plaintext: [17, 33, 38, 22, 62])
+Result            MATCH (within 1e-3)
+
+== evaluator: what it received, and what it holds ==
+requests it served (from its log):
+POST /v1/programs  status 200  received 539389 bytes
+POST /v1/programs/<id>/keys  status 200  received 14168015 bytes
+POST /v1/programs/<id>/jobs  status 200  received 263612 bytes
+key upload = eval.keys (14168015 bytes); secret.key was never sent
+secret.key files in the evaluator's directory: 0
+PASS  artifact.no_key_material     no key material in artifact files
+PASS  keys.secret_permissions      client/keys/secret.key is mode 600
+PASS  evaluator.no_client_crypto   no Encompute key-generation, encryption or decryption code; OpenFHE's internal routines are linked but no secret key ever reaches the evaluator
+
+== Try breaking it ==
+ATTACK   decrypt with only what the evaluator holds (eval.keys)
+REFUSED  error[ENC1605]: stolen/secret.key: No such file or directory (os error 2) 
+
+# exit: 0
+# finished: 2026-12-13T12:10:18Z

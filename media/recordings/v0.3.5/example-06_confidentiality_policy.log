@@ -1,0 +1,85 @@
+# capture: examples/06_confidentiality_policy/run.sh
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl, encompute-0.3.5-macos-arm64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Darwin arm64; Apple M3 Max; 14 cores
+# python: 3.12.11
+# torch: 2.15.0
+# started: 2026-12-13T12:10:19Z
+
+
+== Compile the training step and explain its confidentiality graph ==
+CONFIDENTIALITY GRAPH  training_step
+policy encpolicy1:ffe8f430287e95992f04e3acd1c83acdf506c972a8aabcd49eda49f726011b37
+purpose disease-training
+
+Parties
+────────────────────────────────────────────────
+  hospital-a            Hospital A
+  modelco               ModelCo
+  coordinator           Coordinator
+
+Assets
+────────────────────────────────────────────────
+  patients
+    kind          dataset
+    owners        hospital-a
+    may learn it  nobody
+    purposes      disease-training
+    release       never
+  weights
+    kind          model
+    owners        modelco
+    may learn it  nobody
+    purposes      disease-training
+    release       never
+  gradient %2
+    kind          gradient
+    derived from  patients + weights
+    owners        hospital-a, modelco
+    may learn it  coordinator
+    purposes      disease-training
+    release       aggregate_only
+  output gradient
+    kind          gradient
+    derived from  patients + weights
+    owners        hospital-a, modelco
+    may learn it  coordinator
+    purposes      disease-training
+    release       aggregate_only
+    goes to       sealed (stays encrypted)
+
+Flows
+────────────────────────────────────────────────
+  patients + weights
+     ↓ mul
+  gradient %2
+
+  gradient %2
+     ↓ (as is)
+  output gradient
+
+
+Warnings
+────────────────────────────────────────────────
+  output "gradient" (gradient) may only be released as part of an aggregate: it needs an aggregation boundary (e.g. secure aggregation) before any party learns it
+
+
+== The same graph for Graphviz ==
+  "patients" -> "derived:%2" [label="mul"];
+  "weights" -> "derived:%2" [label="mul"];
+  "derived:%2" -> "output:gradient" [label=""];
+
+== Try breaking it: each program below must fail to compile ==
+ATTACK   return patient data publicly
+REFUSED  error[ENC1901]: confidential value flows to a public output: output "records" (derived from patients) has release never; it must stay sealed or pass through a permitted derivation 
+ATTACK   send the gradient straight to the coordinator (no aggregation)
+REFUSED  error[ENC1905]: output "gradient" (derived from patients, weights) may only be released as part of an aggregate; revealing it to coordinator directly is forbidden: it needs an aggregation boundary 
+ATTACK   use the datasets for another purpose (marketing)
+REFUSED  error[ENC1903]: asset patients cannot be used for purpose "marketing": it allows only disease-training 
+
+== The same rules from Python ==
+leak rejected: ENC1905: output "out" (derived from patients, weights) may only be released as part of an aggregate; revealing it to coordinator directly is forbidden: it needs an aggregation boundary
+
+# exit: 0
+# finished: 2026-12-13T12:10:19Z

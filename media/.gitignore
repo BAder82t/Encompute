@@ -1,0 +1,8 @@
+# Heavy or machine-local files stay out of git.
+.cache/
+node_modules/
+output/
+frames/
+
+# Local notes (quality assessment, integration and marketing proposals)
+notes/
