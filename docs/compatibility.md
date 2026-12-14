@@ -342,13 +342,13 @@ version. The only format that grows is a party's `--state` file.
 | Protocol, coordinator and party versions | The wire protocol is unchanged: a 0.3.5 party joins a 0.3.4 coordinator and the reverse | A party gets the protection only from its own 0.3.5 `aggregate join`: upgrade every party |
 | Database, state anchor, privacy ledgers, receipts | Nothing | Nothing: there is no migration. Back up the database and the anchor before the upgrade |
 | A `--state` restored from an older copy | Not changed: not detected if the ledgers are restored to the same point | Keep `--state` out of restorable backups; see [KNOWN_LIMITATIONS.md](../KNOWN_LIMITATIONS.md) |
-| State anchor (0.3.6), `aggregate join --state-anchor` | Opt-in. An anchored `--state` is format 2; 0.3.5 and 0.3.4 refuse it (ENC2102) and leave it unchanged. Unanchored, 0.3.6 reads and writes `--state` as 0.3.5 does. `encompute migrate` recognises 0.3.5 states (`sequences`, `pending`, `unresolved`) and format 2, and never writes an anchored state | Upgrading from 0.3.5 is a drop-in. Going back from an anchored state is unsupported: only the anchor's custodian can reset the anchor, and a hand-stripped file gives up the protection |
 | Going back to 0.3.4 | The formats are the same, except `--state` above | Unsupported: it brings back the advisory |
 
 ## Changes in 0.3.6
 
 | Artifact | What changed | What to do |
 |---|---|---|
+| State anchor (0.3.6), `aggregate join --state-anchor` | Opt-in. An anchored `--state` is format 2; 0.3.5 and 0.3.4 refuse it (ENC2102) and leave it unchanged. Unanchored, 0.3.6 reads and writes `--state` as 0.3.5 does. `encompute migrate` recognises 0.3.5 states (`sequences`, `pending`, `unresolved`) and format 2, and never writes an anchored state | Upgrading from 0.3.5 is a drop-in. Going back from an anchored state is unsupported: only the anchor's custodian can reset the anchor, and a hand-stripped file gives up the protection |
 | Encrypted `secret.key` (0.3.6), `encompute keys generate --encrypt` or `encompute keys encrypt` | Opt-in. The file starts with `ENCSKPW1` instead of `ENCM`. 0.3.5 and older cannot read it: `run --remote`, `migrate` and the SDK stop with ENC1601 "not an Encompute envelope" and leave the file unchanged. 0.3.6 reads an unencrypted `secret.key` exactly as before | Run `encompute keys decrypt DIR` with 0.3.6 before going back to 0.3.5 or older. Keys generated without `--encrypt` are the same format as 0.3.5 |
 | `encompute migrate` | Recognises an encrypted `secret.key` as a current key file from its header, and never opens or rewrites it | Nothing |
 
