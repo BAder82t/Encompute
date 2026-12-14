@@ -94,7 +94,7 @@ organization-controlled key brokers.
 > there is no `v0.4.*` tag or release). Its control-plane security work is
 > still in progress and it is not production-ready. It does not yet contain
 > the fixes that v0.3.3 and v0.3.5 made for the advisories above: build and
-> deploy v0.3.5, not `main`. The v0.3.3 fixes are being ported to `main`.
+> deploy v0.3.5, not `main`. Porting the v0.3.3 fixes to `main` is on hold.
 
 ## Who it is for
 
