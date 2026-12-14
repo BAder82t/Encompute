@@ -57,6 +57,7 @@ pub(crate) struct Mark {
 
 /// An anchor's answer: the mark (if any) and the store's compare-and-set
 /// version (0: none).
+#[derive(Debug)]
 pub(crate) struct MarkRead {
     pub(crate) mark: Option<Mark>,
     pub(crate) version: u64,

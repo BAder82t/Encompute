@@ -735,3 +735,43 @@ fn a_0_3_5_party_state_is_recognised_and_never_rewritten() {
     let err = refused(&bad, "ENC2102");
     assert!(err.contains("aggregation party state"), "{err}");
 }
+
+/// An anchored `--state` (format 2) is current: migrate checks its shape
+/// offline, says that `aggregate join` checks its freshness against the
+/// anchor, and never rewrites it (INV-428). Negative controls: a format
+/// newer than this build reads, and a format 2 without its fence, are refused.
+#[test]
+fn an_anchored_party_state_is_current_and_never_rewritten() {
+    let dir = scratch("state-anchored");
+    let f = dir.join("hospital-a.state");
+    let body = |format: u32, fence: &str| {
+        format!(
+            r#"{{"sequence": "{fence}", "sequence_floor": 3, "checkpoints": {{}},
+              "pending": [], "format": {format},
+              "anchor": {{"party": "hospital-a", "identity": "aa", "generation": 4,
+                          "previous": "sha256:bb", "where": "file:/mnt/anchor"}}}}"#
+        )
+    };
+    let fence = "anchored --state: use Encompute 0.3.6 or later with its --state-anchor";
+    std::fs::write(&f, body(2, fence)).unwrap();
+    let out = check_readonly(&f, 0, &dir.join("unused"));
+    assert!(
+        out.contains("aggregation party state, version 2: current"),
+        "{out}"
+    );
+    assert!(
+        out.contains("checks its freshness against the anchor"),
+        "{out}"
+    );
+    // --out writes nothing for it either.
+    let (code, out, err) = encompute(&["migrate", s(&f), "--out", s(&dir.join("new"))]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(!dir.join("new").join("hospital-a.state").exists());
+    // Negative controls.
+    let newer = dir.join("newer.state");
+    std::fs::write(&newer, body(3, fence)).unwrap();
+    refused(&newer, "ENC1602");
+    let nofence = dir.join("nofence.state");
+    std::fs::write(&nofence, body(2, "7")).unwrap();
+    refused(&nofence, "ENC2102");
+}
