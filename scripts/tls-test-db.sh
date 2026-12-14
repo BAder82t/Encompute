@@ -37,7 +37,10 @@ pki() { # a throwaway PKI in DIR: three CAs and the leaf certificates the tests 
     leaf internal-ca pg-server postgres serverAuth "DNS:postgres"
     leaf internal-ca pg-client encompute clientAuth   # the CN must equal the role (clientcert=verify-full)
     leaf client-ca ops-client ops-client clientAuth   # a certificate from a CA the database does not trust
-    rm -f ./*.srl; chmod 644 ./*.crt ./*.key; chmod 600 ./*.ca.key )
+    # The server key stays readable: the container copies it at start. The
+    # client keys do not: libpq clients (psql, pg_dump) refuse a client key
+    # that others can read.
+    rm -f ./*.srl; chmod 644 ./*.crt ./*.key; chmod 600 ./*.ca.key ./pg-client.key ./ops-client.key )
 }
 dk() { perl -e 'alarm 120; exec @ARGV' docker "$@"; }
 
