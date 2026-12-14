@@ -1194,6 +1194,21 @@ pub const INVARIANTS: &[Invariant] = &[
         (Negative, "test:crates/encompute-cli/tests/aggregate_privacy.rs::pending_and_resolve_on_an_anchored_state"),
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::pending_and_resolve_on_an_anchored_state"),
     ]),
+    inv!("INV-440", "evaluator", "With a control plane, the evaluator admits one program upload and one key upload per upload grant (the job's grant): a refused or failed upload leaves the grant unspent, a spent grant is refused with a conflict until it expires, concurrent uploads with one grant admit exactly one, and listing and key lookups do not spend it. Spent grants are remembered in memory on one node: an evaluator restart forgets them, so a grant can be spent again after a restart until it expires.", [
+        (Positive, "test:crates/encompute-evaluator/tests/uploads.rs::a_refused_upload_leaves_the_grant_unspent"),
+        (Positive, "test:crates/encompute-evaluator/tests/uploads.rs::uploads_need_a_grant_with_a_control_plane"),
+        (Negative, "test:crates/encompute-evaluator/tests/uploads.rs::a_spent_upload_grant_is_refused"),
+        (Adversarial, "test:crates/encompute-evaluator/tests/uploads.rs::one_grant_admits_one_of_many_concurrent_uploads"),
+        (EndToEnd, "test:crates/encompute-evaluator/tests/uploads.rs::with_a_control_plane_programs_and_keys_are_not_advertised"),
+    ]),
+    inv!("INV-441", "evaluator", "The evaluator's program table is bounded (ENCOMPUTE_MAX_PROGRAMS, default 256; ENCOMPUTE_PROGRAM_IDLE_SECS, default 24 hours): the least recently used or idle program is evicted, and an evicted program's ID fails closed with the existing not-loaded error (it never runs as another program) until its client uploads it again. Worker processes drop what the gateway evicts, by count or idle time, and a program uploaded again after it idled out is never dropped from them.", [
+        (Positive, "test:crates/encompute-evaluator/tests/program_table.rs::the_count_bound_evicts_the_least_recently_used_program"),
+        (Positive, "test:crates/encompute-evaluator/tests/program_table.rs::an_idle_program_is_dropped_after_the_age_bound"),
+        (Negative, "test:crates/encompute-evaluator/tests/program_table.rs::the_default_bounds_are_finite"),
+        (Adversarial, "test:crates/encompute-evaluator/tests/program_table.rs::an_evicted_program_fails_closed_and_runs_nothing_else"),
+        (EndToEnd, "test:crates/encompute-evaluator/tests/program_table.rs::the_pool_evicts_from_its_workers"),
+        (EndToEnd, "test:crates/encompute-evaluator/tests/program_table.rs::the_pool_drops_idle_programs_from_its_workers"),
+        (Adversarial, "test:crates/encompute-evaluator/tests/program_table.rs::an_idle_program_uploaded_again_runs_on_the_pool"),
     inv!("INV-450", "config", "Production mode accepts a secret from a plain environment variable but prints one start-up warning naming the variable (never its value) that says to use NAME_FILE and that 0.4 will refuse it; when NAME_FILE and NAME are both set, the file wins and the warning says the plain variable is ignored. Development mode prints no such warning. A key broker using an OpenBao root key warns the same way about a plain BAO_TOKEN or VAULT_TOKEN.", [
         (Positive, "test:crates/encompute-control/src/config.rs::a_file_wins_over_a_plain_variable"),
         (Negative, "test:crates/encompute-control/src/config.rs::development_mode_adds_no_warnings"),
@@ -1270,5 +1285,6 @@ pub const INVARIANTS: &[Invariant] = &[
         (Negative, "test:crates/encompute-cli/src/aggregate.rs::a_failure_after_the_release_queues_the_rest_in_order"),
         (Adversarial, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_control_plane_failure_after_the_inputs_leaves_every_charge_counted"),
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_refused_reservation_still_refuses_the_release_and_queues_nothing"),
+    // Evaluator limits (0.3.6).
     ]),
 ];

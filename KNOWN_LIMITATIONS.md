@@ -276,8 +276,17 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   knows another client's key tag (it is in every ciphertext) can upload keys
   under it first; the victim's upload is then refused until that entry is
   evicted. The victim never gets a wrong result.
-- **Evaluator upload grants are reusable** until they expire, and are not
-  bound to a client.
+- **The evaluator remembers spent upload grants in memory, on one node, and
+  its upload grants are not bound to a client.** An upload grant is the
+  job's grant. It admits one program upload and one key upload: a refused
+  upload leaves it unspent, and a spent one is refused (409) until it
+  expires. The evaluator forgets the spent ones when it restarts, so a
+  grant can be spent again after a restart, until it expires (at most an
+  hour). Several evaluator replicas behind one address would each keep
+  their own memory: one grant could be spent once on each. Whoever holds
+  the grant can use it; it does not name a client. Refusing grants issued
+  before a restart, as 0.4 does, needs a new grant request to the control
+  plane, which is a protocol change that 0.3 does not make.
 - **Production mode still accepts plain secret environment variables.**
   `*_FILE` (a mounted secret) is preferred, but the plain variable (for
   example `ENCOMPUTE_DATABASE_URL`, `BAO_TOKEN`) is also accepted. Since
@@ -288,8 +297,15 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   file and the plain variable are set, the file is used and the warning
   says the plain one is ignored. Version 0.4 will refuse plain secrets in
   production mode.
-- **The evaluator program table has no eviction.** Uploaded programs stay in
-  memory until the evaluator restarts.
+- **The evaluator's program table is bounded by count and idle time, and
+  not by memory.** It holds at most `ENCOMPUTE_MAX_PROGRAMS` programs
+  (default 256) and drops one unused for `ENCOMPUTE_PROGRAM_IDLE_SECS`
+  (default 24 hours; 0 turns the age bound off). The least recently used
+  program is evicted first; a program that is evicted is reported as not
+  loaded, and the next job uploads it again with its own grant. A job
+  whose program was evicted after the job uploaded it (its grant is
+  spent) fails closed and is submitted again. The bound counts programs,
+  not their size.
 - **The CLI's SecAgg coordinator keeps an outbox only for what follows a
   release.** From 0.3.6, if the control plane does not accept a commit or
   the round's completion after the aggregate is released, the coordinator

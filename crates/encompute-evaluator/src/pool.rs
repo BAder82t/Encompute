@@ -12,10 +12,12 @@ use std::io::{BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Condvar, Mutex};
+use std::time::Instant;
 
 use encompute_ir::{Code, Error, Result};
 
 use crate::engine::{unknown_program, Engine, JobTimes, Local, ProgramInfo};
+use crate::progtable::{ProgramLimits, ProgramStats, ProgramTable};
 use crate::session::Backends;
 
 const ADD_PROGRAM: u8 = 1;
@@ -23,6 +25,7 @@ const REGISTER_KEYS: u8 = 3;
 const EXECUTE: u8 = 4;
 const HAS_KEY: u8 = 5;
 const KEY_CACHE_STATS: u8 = 6;
+const REMOVE_PROGRAM: u8 = 7;
 
 fn io(e: std::io::Error) -> Error {
     Error::new(Code::Backend, format!("worker I/O: {e}"))
@@ -105,7 +108,8 @@ fn split_pid(payload: &[u8]) -> Result<(&str, &[u8])> {
 
 /// Worker main loop: serve frames from stdin until the gateway closes it.
 pub fn run_worker(backends: Backends) -> std::io::Result<()> {
-    let engine = Local::new(backends);
+    // The gateway bounds the programs and tells this worker what to drop.
+    let engine = Local::with_limits(backends, ProgramLimits::unbounded());
     let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
     let (mut input, mut output) = (stdin.lock(), stdout.lock());
     while let Some((op, payload)) = read_frame(&mut input)? {
@@ -124,6 +128,11 @@ pub fn run_worker(backends: Backends) -> std::io::Result<()> {
                 let kid =
                     std::str::from_utf8(kid).map_err(|_| Error::new(Code::Parse, "not UTF-8"))?;
                 Ok(vec![engine.has_key(pid, kid)? as u8])
+            }
+            REMOVE_PROGRAM => {
+                let pid = std::str::from_utf8(&payload)
+                    .map_err(|_| Error::new(Code::Parse, "not UTF-8"))?;
+                Ok(vec![engine.remove_program(pid) as u8])
             }
             KEY_CACHE_STATS => Ok(serde_json::to_vec(&engine.key_cache_stats()).unwrap()),
             EXECUTE => {
@@ -188,8 +197,17 @@ pub struct Pool {
     workers: Vec<Mutex<Option<Worker>>>,
     free: Mutex<VecDeque<usize>>,
     freed: Condvar,
-    /// Replayed into restarted workers.
-    programs: Mutex<Vec<(ProgramInfo, String)>>,
+    /// Replayed into restarted workers. Bounded (INV-441): an evicted
+    /// program is dropped from every worker and not replayed.
+    programs: Mutex<ProgramTable<(ProgramInfo, String)>>,
+    /// Programs the gateway evicted that workers may still hold, until
+    /// [`Pool::drop_from_workers`] tells them.
+    dropped: Mutex<Vec<String>>,
+    /// Held while the workers' programs change (an upload, or dropping what
+    /// the gateway evicted), so a drop never lands after the same program
+    /// was uploaded again. Taken before any worker; `programs` and `dropped`
+    /// are taken last and alone.
+    membership: Mutex<()>,
     /// Registered key envelopes, replayed into restarted workers. Bounded
     /// like the workers' caches: a key evicted here is uploaded again.
     keys: crate::keycache::KeyCache<(String, Vec<u8>)>,
@@ -199,6 +217,16 @@ impl Pool {
     /// Start `n` workers running `exe worker --backend …`. Each gets
     /// `OMP_NUM_THREADS = cores / n` unless the variable is already set.
     pub fn start(backends: Backends, exe: PathBuf, n: usize) -> Result<Self> {
+        Self::start_with_limits(backends, exe, n, ProgramLimits::from_env())
+    }
+
+    /// [`Pool::start`] with the program table's bounds given.
+    pub fn start_with_limits(
+        backends: Backends,
+        exe: PathBuf,
+        n: usize,
+        limits: ProgramLimits,
+    ) -> Result<Self> {
         let cores = std::thread::available_parallelism().map_or(1, |c| c.get());
         let pool = Self {
             backends,
@@ -207,7 +235,9 @@ impl Pool {
             workers: (0..n.max(1)).map(|_| Mutex::new(None)).collect(),
             free: Mutex::new((0..n.max(1)).collect()),
             freed: Condvar::new(),
-            programs: Mutex::new(vec![]),
+            programs: Mutex::new(ProgramTable::new(limits)),
+            dropped: Mutex::new(Vec::new()),
+            membership: Mutex::new(()),
             keys: crate::keycache::KeyCache::new(crate::keycache::max_bytes_from_env()),
         };
         for w in &pool.workers {
@@ -226,6 +256,15 @@ impl Pool {
             .iter()
             .map(|w| w.lock().unwrap().as_ref().map(|w| w.child.id()))
             .collect()
+    }
+
+    /// How many workers hold the program (for tests): a worker without it
+    /// answers a key lookup with the not-loaded error.
+    #[doc(hidden)]
+    pub fn workers_holding(&self, pid: &str) -> usize {
+        (0..self.workers.len())
+            .filter(|&i| self.call_on(i, HAS_KEY, &with_pid(pid, b"-")).is_ok())
+            .count()
     }
 
     fn spawn(&self) -> Result<Worker> {
@@ -248,7 +287,15 @@ impl Pool {
             stdin,
             stdout,
         };
-        for (_, eir) in self.programs.lock().unwrap().iter() {
+        // Called with this worker's slot held: what the sweep drops is only
+        // queued here, and sent to the other workers later.
+        let eirs: Vec<String> = self.table(|t, now| {
+            t.values(now)
+                .into_iter()
+                .map(|(_, eir)| eir.clone())
+                .collect()
+        });
+        for eir in eirs {
             w.call(ADD_PROGRAM, eir.as_bytes())?;
         }
         // Oldest registration first. A key the new worker refuses (OpenFHE
@@ -296,6 +343,60 @@ impl Pool {
         Ok(first.unwrap_or_default())
     }
 
+    /// Runs `f` on the gateway's program table after dropping the programs
+    /// idle too long; those are queued for the workers
+    /// ([`Pool::drop_from_workers`]).
+    fn table<R>(
+        &self,
+        f: impl FnOnce(&mut ProgramTable<(ProgramInfo, String)>, Instant) -> R,
+    ) -> R {
+        let now = Instant::now();
+        let mut t = self.programs.lock().unwrap();
+        let gone = t.sweep(now);
+        if !gone.is_empty() {
+            self.dropped.lock().unwrap().extend(gone);
+        }
+        f(&mut t, now)
+    }
+
+    /// Tells every worker to drop the programs the gateway evicted, so
+    /// worker memory stays within the gateway's bound (INV-441).
+    fn drop_from_workers(&self) {
+        if self.dropped.lock().unwrap().is_empty() {
+            return;
+        }
+        let _changing = self.membership.lock().unwrap();
+        self.drop_evicted();
+    }
+
+    /// [`Pool::drop_from_workers`] with `membership` held. A program
+    /// uploaded again since it was evicted is kept. Best effort per worker:
+    /// the gateway refuses an evicted program whatever a worker still holds,
+    /// and a restarted worker gets only what the gateway holds.
+    fn drop_evicted(&self) {
+        let gone = std::mem::take(&mut *self.dropped.lock().unwrap());
+        for pid in gone {
+            if self.programs.lock().unwrap().contains(&pid) {
+                continue;
+            }
+            for i in 0..self.workers.len() {
+                let _ = self.call_on(i, REMOVE_PROGRAM, pid.as_bytes());
+            }
+        }
+    }
+
+    /// Counts a use of the program; fails closed when it is not (or no
+    /// longer) loaded.
+    fn touch(&self, pid: &str) -> Result<()> {
+        let held = self.table(|t, now| t.get(pid, now).is_some());
+        self.drop_from_workers();
+        if held {
+            Ok(())
+        } else {
+            Err(unknown_program())
+        }
+    }
+
     fn acquire(&self) -> usize {
         let mut free = self.free.lock().unwrap();
         loop {
@@ -318,38 +419,29 @@ impl Engine for Pool {
     }
 
     fn add_program(&self, eir: &str) -> Result<ProgramInfo> {
+        // One change to the workers' programs at a time: dropping an evicted
+        // program never lands after it was uploaded again.
+        let _changing = self.membership.lock().unwrap();
         let v = self.broadcast(ADD_PROGRAM, eir.as_bytes())?;
         let info: ProgramInfo =
             serde_json::from_slice(&v).map_err(|e| Error::new(Code::Backend, e.to_string()))?;
-        let mut ps = self.programs.lock().unwrap();
-        if !ps.iter().any(|(p, _)| p.program_id == info.program_id) {
-            ps.push((info.clone(), eir.to_owned()));
-        }
+        let evicted =
+            self.table(|t, now| t.insert(&info.program_id, now, || (info.clone(), eir.to_owned())));
+        self.dropped.lock().unwrap().extend(evicted);
+        self.drop_evicted();
         Ok(info)
     }
 
     fn programs(&self) -> Vec<ProgramInfo> {
-        let mut v: Vec<_> = self
-            .programs
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(p, _)| p.clone())
-            .collect();
+        let mut v: Vec<_> =
+            self.table(|t, now| t.values(now).into_iter().map(|(p, _)| p.clone()).collect());
+        self.drop_from_workers();
         v.sort_by(|a, b| a.program_id.cmp(&b.program_id));
         v
     }
 
     fn has_key(&self, pid: &str, kid: &str) -> Result<bool> {
-        if !self
-            .programs
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(p, _)| p.program_id == pid)
-        {
-            return Err(unknown_program());
-        }
+        self.touch(pid)?;
         // Workers evict independently: the key is present only if every
         // worker still holds it (the client then uploads it again).
         for i in 0..self.workers.len() {
@@ -361,6 +453,7 @@ impl Engine for Pool {
     }
 
     fn register_keys(&self, pid: &str, envelope: &[u8]) -> Result<String> {
+        self.touch(pid)?;
         let kid = String::from_utf8(self.broadcast(REGISTER_KEYS, &with_pid(pid, envelope))?)
             .map_err(|_| Error::new(Code::Backend, "bad key ID from worker"))?;
         let key = crate::keycache::CacheKey {
@@ -375,12 +468,17 @@ impl Engine for Pool {
     }
 
     fn execute(&self, pid: &str, envelope: &[u8]) -> Result<(Vec<u8>, JobTimes)> {
+        self.touch(pid)?;
         let i = self.acquire();
         let r = self.call_on(i, EXECUTE, &with_pid(pid, envelope));
         self.release(i);
         let v = r?;
         let (times, out) = split_execute_reply(&v)?;
         Ok((out.to_vec(), times))
+    }
+
+    fn program_stats(&self) -> ProgramStats {
+        self.programs.lock().unwrap().stats()
     }
 
     fn key_cache_stats(&self) -> crate::keycache::CacheStats {
