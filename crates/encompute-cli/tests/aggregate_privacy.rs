@@ -209,11 +209,31 @@ fn a_control_plane_coordinator_needs_every_budgeted_mapping_before_the_round() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A free local port (bound, then released).
+/// A free local port (bound, then released), never one given to another
+/// test of this binary. The coordinator binds it later, and an outgoing
+/// connection of a test running in parallel can take it meanwhile: the
+/// coordinator then exits with "Address already in use", and the callers
+/// start it again on another port (see [`port_taken`]).
 fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
+    static GIVEN: std::sync::Mutex<std::collections::BTreeSet<u16>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    loop {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        if GIVEN.lock().unwrap_or_else(|e| e.into_inner()).insert(port) {
+            return port;
+        }
+    }
 }
+
+/// Whether a coordinator's output says its port was taken before it bound
+/// it: a race of the test harness, not of the coordinator.
+fn port_taken(log: &str) -> bool {
+    log.contains("Address already in use")
+}
+
+/// How many ports a test tries before it gives up starting a coordinator.
+const PORT_ATTEMPTS: usize = 5;
 
 /// The output of a child process that is bounded by its own timeouts; it
 /// is killed if it runs past `limit`.
@@ -289,40 +309,57 @@ fn concurrent_joins_on_a_forked_ledger_never_release_an_uncounted_round() {
     };
     // A coordinator serving round `seq` on ledger directory `ledger`.
     let serve = |seq: u64, ledger: &str| -> (Child, u16, String) {
-        let port = free_port();
         let out = p(&format!("agg-{seq}.json"));
-        let args = [
-            "aggregate",
-            "serve",
-            &p("f.encompute"),
-            "--parties",
-            &p("parties.json"),
-            "--key",
-            &p("coord.key"),
-            "--listen",
-            &format!("127.0.0.1:{port}"),
-            "--sequence",
-            &seq.to_string(),
-            "--stage-timeout",
-            "20",
-            "--ledger",
-            &p(ledger),
-            "--out",
-            &out,
-            "--receipt",
-            &p(&format!("receipt-{seq}.json")),
-        ];
-        let c = spawn(args.iter().map(|a| a.to_string()).collect());
-        // Listening before any party joins.
-        let start = Instant::now();
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        for _ in 0..PORT_ATTEMPTS {
+            let port = free_port();
+            let args = [
+                "aggregate",
+                "serve",
+                &p("f.encompute"),
+                "--parties",
+                &p("parties.json"),
+                "--key",
+                &p("coord.key"),
+                "--listen",
+                &format!("127.0.0.1:{port}"),
+                "--sequence",
+                &seq.to_string(),
+                "--stage-timeout",
+                "20",
+                "--ledger",
+                &p(ledger),
+                "--out",
+                &out,
+                "--receipt",
+                &p(&format!("receipt-{seq}.json")),
+            ];
+            let mut c = spawn(args.iter().map(|a| a.to_string()).collect());
+            // Listening before any party joins.
+            let start = Instant::now();
+            let mut exited = false;
+            while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+                if c.try_wait().unwrap().is_some() {
+                    exited = true;
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(30),
+                    "round {seq} never listened"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if !exited {
+                return (c, port, out);
+            }
+            // Only a port taken meanwhile is retried; any other exit fails.
+            let (_, so, se) = finish(c, Duration::from_secs(5));
+            let log = format!("{so}{se}");
             assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "round {seq} never listened"
+                port_taken(&log),
+                "round {seq} exited before listening: {log}"
             );
-            std::thread::sleep(Duration::from_millis(50));
         }
-        (c, port, out)
+        panic!("round {seq}: every port tried was taken before the coordinator bound it");
     };
     let join = |x: &str, port: u16| {
         let args = [
@@ -516,7 +553,9 @@ impl Consortium {
     }
 
     /// [`Self::serve_opts`], or the coordinator's output if it exits
-    /// before listening (it refuses to open the round).
+    /// before listening (it refuses to open the round). A coordinator whose
+    /// port was taken before it bound it is started again on another port:
+    /// it writes nothing before it binds (no control plane, no outbox here).
     fn try_serve(
         &self,
         seq: u64,
@@ -525,7 +564,53 @@ impl Consortium {
         extra: &[String],
         env: &[(String, String)],
     ) -> Result<(Child, u16, String), String> {
-        let port = free_port();
+        let mut log = String::new();
+        for _ in 0..PORT_ATTEMPTS {
+            match self.try_serve_on(free_port(), seq, ledger, stage_timeout, extra, env) {
+                Err(l) if port_taken(&l) => log = l,
+                r => return r,
+            }
+        }
+        Err(log)
+    }
+
+    /// [`Self::try_serve`] on `port`, once.
+    fn try_serve_on(
+        &self,
+        port: u16,
+        seq: u64,
+        ledger: &str,
+        stage_timeout: u64,
+        extra: &[String],
+        env: &[(String, String)],
+    ) -> Result<(Child, u16, String), String> {
+        let (args, out) = self.serve_args(port, seq, ledger, stage_timeout, extra);
+        let mut c = self.spawn_env(&args, env);
+        let start = Instant::now();
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            if c.try_wait().unwrap().is_some() {
+                let (_, so, se) = finish(c, Duration::from_secs(5));
+                return Err(format!("{so}{se}"));
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "round {seq} never listened"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok((c, port, out))
+    }
+
+    /// The arguments of a coordinator serving round `seq` on `port`, and its
+    /// output path.
+    fn serve_args(
+        &self,
+        port: u16,
+        seq: u64,
+        ledger: &str,
+        stage_timeout: u64,
+        extra: &[String],
+    ) -> (Vec<String>, String) {
         let out = self.p(&format!("agg-{seq}.json"));
         let mut args = vec![
             "aggregate".into(),
@@ -549,20 +634,7 @@ impl Consortium {
             self.p(&format!("receipt-{seq}.json")),
         ];
         args.extend(extra.iter().cloned());
-        let mut c = self.spawn_env(&args, env);
-        let start = Instant::now();
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-            if c.try_wait().unwrap().is_some() {
-                let (_, so, se) = finish(c, Duration::from_secs(5));
-                return Err(format!("{so}{se}"));
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "round {seq} never listened"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        Ok((c, port, out))
+        (args, out)
     }
 
     fn join(&self, x: &str, port: u16, extra: &[&str]) -> Child {
@@ -628,6 +700,34 @@ impl Drop for Consortium {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The harness's own race: a port taken between [`free_port`] and the
+/// coordinator's bind. The coordinator's error is what [`port_taken`]
+/// recognises (on every OS the message says "Address already in use"), so
+/// `serve` starts the round again on another port. Any other exit still
+/// fails the test. The coordinator is started directly here: the harness
+/// waits for a connection to its port, which a listener held by this test
+/// would answer.
+#[test]
+fn a_coordinator_whose_port_was_taken_is_started_on_another() {
+    let c = Consortium::new("porttaken", "3.0");
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let (args, out) = c.serve_args(port, 1, "L", 20, &[]);
+    let (ok, so, se) = finish(c.spawn_env(&args, &[]), Duration::from_secs(30));
+    let log = format!("{so}{se}");
+    assert!(
+        !ok,
+        "a coordinator bound port {port}, which a listener holds: {log}"
+    );
+    assert!(port_taken(&log), "not recognised as a taken port: {log}");
+    assert!(!std::path::Path::new(&out).exists());
+    let (mut coord, got, _) = c.serve(1, "L");
+    assert_ne!(got, port);
+    let _ = coord.kill();
+    let _ = coord.wait();
+    drop(taken);
 }
 
 /// Round `seq` on L, its ledgers moved aside once the coordinator has shown
