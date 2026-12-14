@@ -481,9 +481,12 @@ rollback.
 - Editing audit events after the last anchored checkpoint (one every 100
   events by default, `ENCOMPUTE_AUDIT_CHECKPOINT_EVERY`). The chain hash is
   unkeyed.
-- Reading the database traffic: the control plane's PostgreSQL driver is
-  configured without TLS (`crates/encompute-control/src/db.rs`). Run the
-  database on a trusted network.
+- Reading the database traffic: the control plane's PostgreSQL connection
+  is plaintext unless `sslmode` is set in the connection string
+  (`crates/encompute-control/src/pgtls.rs`). `sslmode=verify-full` with
+  `sslrootcert` defeats an attacker on the network; any weaker setting
+  does not, and production mode warns about it. Run an unverified
+  database connection on a trusted network.
 
 ### 4.7 Message transport attacker
 

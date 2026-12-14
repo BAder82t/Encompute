@@ -1194,6 +1194,14 @@ pub const INVARIANTS: &[Invariant] = &[
         (Negative, "test:crates/encompute-cli/tests/aggregate_privacy.rs::pending_and_resolve_on_an_anchored_state"),
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::pending_and_resolve_on_an_anchored_state"),
     ]),
+    inv!("INV-450", "config", "Production mode accepts a secret from a plain environment variable but prints one start-up warning naming the variable (never its value) that says to use NAME_FILE and that 0.4 will refuse it; when NAME_FILE and NAME are both set, the file wins and the warning says the plain variable is ignored. Development mode prints no such warning. A key broker using an OpenBao root key warns the same way about a plain BAO_TOKEN or VAULT_TOKEN.", [
+        (Positive, "test:crates/encompute-control/src/config.rs::a_file_wins_over_a_plain_variable"),
+        (Negative, "test:crates/encompute-control/src/config.rs::development_mode_adds_no_warnings"),
+        (Adversarial, "test:crates/encompute-control/src/config.rs::warnings_name_the_variable_and_never_its_value"),
+        (Adversarial, "test:crates/encompute-keybroker/tests/plain_token_warning.rs::a_plain_token_is_reported_by_name_without_its_value"),
+        (EndToEnd, "test:crates/encompute-control/src/config.rs::unset_or_misspelt_environment_refuses_to_start"),
+        (EndToEnd, "test:crates/encompute-cli/tests/keys_lifecycle.rs::a_plain_root_key_token_is_warned_about_by_name"),
+    ]),
     inv!("INV-451", "keys", "A client's `secret.key` can be encrypted at rest under a passphrase (Argon2id, then ChaCha20-Poly1305, the whole header as associated data). The file opens only with the right passphrase: a wrong one and an altered file (any flipped byte, truncation, appended byte, changed parameter, salt or nonce) give the same error and reveal nothing about the key. A header that asks for more memory, passes or lanes than the bounds is refused before any memory is allocated, and an empty passphrase is refused. The encrypted form can never be read as the sealed secret-key envelope.", [
         (Positive, "test:crates/encompute-runtime/tests/keyfile.rs::round_trip_and_format"),
         (Positive, "test:crates/encompute-runtime/tests/keyfile.rs::default_parameters"),
@@ -1224,6 +1232,27 @@ pub const INVARIANTS: &[Invariant] = &[
         (Adversarial, "test:crates/encompute-runtime/tests/keyfile.rs::a_stale_temporary_does_not_block_or_leak"),
         (EndToEnd, "test:crates/encompute-cli/tests/keyfile.rs::migrate_recognises_an_encrypted_key_as_current_and_never_rewrites_it"),
     ]),
+    inv!("INV-460", "control", "The control plane's PostgreSQL client honours sslmode, sslrootcert, sslcert and sslkey in the connection string: with verify-full it checks the server's certificate chain, host name and expiry and refuses another CA, a wrong name, an expired certificate and a server without TLS; it presents a client certificate when one is configured; a trust bundle that cannot be read or is empty is an error and never falls back to other roots; without sslmode the connection stays plaintext, as in 0.3.5.", [
+        (Positive, "test:crates/encompute-control/tests/database_tls_handshake.rs::verify_full_checks_chain_and_host_name_and_expiry"),
+        (Positive, "test:crates/encompute-control/tests/database_tls_handshake.rs::without_sslmode_the_connection_is_plaintext_as_before"),
+        (Negative, "test:crates/encompute-control/tests/database_tls_handshake.rs::a_certificate_from_another_ca_is_refused"),
+        (Negative, "test:crates/encompute-control/tests/database_tls_handshake.rs::a_server_without_tls_fails_when_tls_is_required"),
+        (Adversarial, "test:crates/encompute-control/tests/database_tls_handshake.rs::an_expired_certificate_is_refused"),
+        (Adversarial, "test:crates/encompute-control/tests/database_tls_handshake.rs::an_unusable_trust_bundle_fails_loudly_and_never_falls_back"),
+        (EndToEnd, "test:crates/encompute-control/tests/database_tls.rs::verify_full_with_the_right_ca_and_client_certificate_connects"),
+        (EndToEnd, "test:crates/encompute-control/tests/database_tls.rs::the_server_requires_a_client_certificate_from_the_right_ca"),
+    ]),
+    inv!("INV-461", "keybroker", "The key broker's OpenBao/Vault client trusts only the CA bundle named by BAO_CACERT (or VAULT_CACERT) when one is set, and presents the client certificate named by BAO_CLIENT_CERT and BAO_CLIENT_KEY; another CA, a wrong host name, an unreadable or empty bundle, a certificate without its key and a client certificate from a CA the server does not trust are refused; with none of them set the client is unchanged.", [
+        (Positive, "test:crates/encompute-keybroker/tests/provider_tls.rs::private_ca_and_client_certificate"),
+        (Negative, "test:crates/encompute-keybroker/tests/provider_tls.rs::private_ca_and_client_certificate"),
+        (Adversarial, "test:crates/encompute-keybroker/tests/provider_tls.rs::private_ca_and_client_certificate"),
+        (EndToEnd, "test:crates/encompute-keybroker/tests/provider_tls.rs::private_ca_and_client_certificate"),
+    ]),
+    inv!("INV-462", "config", "Production mode starts with any database sslmode but prints one start-up warning when the connection does not verify the server (anything weaker than verify-full, plain included): it names the setting, never the connection string or password, says that 0.4 requires sslmode=verify-full and names the opt-outs ENCOMPUTE_ALLOW_UNVERIFIED_DATABASE_TLS and ENCOMPUTE_ALLOW_PLAINTEXT_DATABASE. A verified connection, a unix socket and development mode print none.", [
+        (Positive, "test:crates/encompute-control/src/config.rs::production_warns_when_the_database_server_is_not_verified"),
+        (Negative, "test:crates/encompute-control/tests/database_tls.rs::production_mode_runs_over_verify_full_with_a_client_certificate"),
+        (Adversarial, "test:crates/encompute-control/tests/database_tls.rs::production_mode_warns_about_a_database_that_is_not_verified"),
+        (EndToEnd, "test:crates/encompute-control/tests/database_tls.rs::production_mode_warns_about_a_database_that_is_not_verified"),
     inv!("INV-465", "secagg", "The SecAgg coordinator never loses a control-plane message that follows a release. When the control plane does not accept a commit or the round's completion after the aggregate is released, the coordinator writes it and every later one to `control-outbox.json` in `--ledger` (one JSON file replaced atomically under a lock, mode 0600, fsynced) before it reports success. A coordinator start and `encompute aggregate flush` deliver them in order and remove each only after the control plane accepted it; a delivery that stops leaves it and the rest queued. Every send of a message carries an ID derived from its round, kind and payload, and the control plane applies a message once by that ID and a privacy event once by its event ID, so a replay is counted once. An outbox that is empty, truncated, edited, of another version or unreadable is reported by name (ENC1401) and is never delivered from, replaced or emptied.", [
         (Positive, "test:crates/encompute-cli/src/aggregate.rs::a_failure_after_the_release_queues_the_rest_in_order"),
         (Positive, "test:crates/encompute-cli/src/aggregate/outbox.rs::an_entry_leaves_only_after_it_was_accepted_and_none_overtakes_another"),

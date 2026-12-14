@@ -227,10 +227,25 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   control planes are not documented or tested. Replicas sharing one state
   anchor are not supported (a lost compare-and-set reloads and retries),
   and the whole anchor is rewritten on each update.
-- **No built-in TLS.** No Encompute service terminates TLS, and the Compose
-  deployment provides none. The control plane connects to PostgreSQL
-  without TLS, and the evaluator speaks plain HTTP. Terminate TLS in front
-  of every service and keep the database on a private network.
+- **No TLS server; TLS clients for two connections only.** No Encompute
+  service terminates TLS, the Compose deployment provides none, and the
+  evaluator speaks plain HTTP. Terminate TLS in front of every service.
+  Since 0.3.6 the control plane's PostgreSQL client and the key broker's
+  OpenBao or Vault client speak TLS themselves (rustls with the ring
+  provider, no OpenSSL). The control plane reads `sslmode`, `sslrootcert`,
+  `sslcert` and `sslkey` from `ENCOMPUTE_DATABASE_URL`; without `sslmode`
+  the connection stays plaintext, as before. The key broker reads
+  `BAO_CACERT` (or `VAULT_CACERT`), `BAO_CLIENT_CERT` and `BAO_CLIENT_KEY`.
+  Production mode still starts with a database connection that does not
+  verify the server, but prints a start-up warning for anything weaker than
+  `sslmode=verify-full`. Version 0.4 will refuse it unless
+  `ENCOMPUTE_ALLOW_UNVERIFIED_DATABASE_TLS` or
+  `ENCOMPUTE_ALLOW_PLAINTEXT_DATABASE` is set. What is tested: the database
+  client against an in-process stand-in server (expired, wrong CA, wrong
+  name, no TLS, client certificate) and, in CI, against a real PostgreSQL 16
+  that requires TLS and a client certificate; the key broker's client
+  against a stand-in HTTPS server. It is not tested against an OpenBao
+  server that terminates TLS, and not against a managed PostgreSQL service.
 - **The anchor's sets of ended jobs, withdrawn approvals, removed project
   memberships and removed roles grow without bound.** Every spend,
   cancellation, withdrawal and removal rewrites and re-signs the whole
@@ -263,9 +278,16 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   evicted. The victim never gets a wrong result.
 - **Evaluator upload grants are reusable** until they expire, and are not
   bound to a client.
-- **Production mode accepts plain secret environment variables.** `*_FILE`
-  is preferred, but the plain variable is also accepted (for example
-  `ENCOMPUTE_DATABASE_URL`, `BAO_TOKEN`).
+- **Production mode still accepts plain secret environment variables.**
+  `*_FILE` (a mounted secret) is preferred, but the plain variable (for
+  example `ENCOMPUTE_DATABASE_URL`, `BAO_TOKEN`) is also accepted. Since
+  0.3.6 the control plane prints one start-up warning for each plain secret
+  variable in use, naming the variable and never its value, and a key
+  broker using an OpenBao root key does the same for `BAO_TOKEN` or
+  `VAULT_TOKEN`. If both the
+  file and the plain variable are set, the file is used and the warning
+  says the plain one is ignored. Version 0.4 will refuse plain secrets in
+  production mode.
 - **The evaluator program table has no eviction.** Uploaded programs stay in
   memory until the evaluator restarts.
 - **The CLI's SecAgg coordinator keeps an outbox only for what follows a

@@ -47,6 +47,47 @@ fn unavailable(provider: &str, e: impl std::fmt::Display) -> Error {
     ))
 }
 
+/// Where the root key provider token comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenSource {
+    Unset,
+    /// `BAO_TOKEN_FILE` or `VAULT_TOKEN_FILE`.
+    File,
+    /// `BAO_TOKEN` or `VAULT_TOKEN`.
+    Plain,
+    /// Both are set: the file is used and the plain variable is ignored.
+    FileOverPlain,
+}
+
+/// The token source `OpenBaoTransit::from_env` would use, read through
+/// `env`, and a warning for the caller to print in production mode when
+/// the token is a plain variable. The warning names the variable, never
+/// its value. The keybroker does not know the deployment mode.
+pub fn plain_token_warning(env: &dyn Fn(&str) -> Option<String>) -> (TokenSource, Option<String>) {
+    let file = ["BAO_TOKEN_FILE", "VAULT_TOKEN_FILE"]
+        .into_iter()
+        .find(|n| env(n).is_some());
+    let plain = ["BAO_TOKEN", "VAULT_TOKEN"]
+        .into_iter()
+        .find(|n| env(n).is_some());
+    match (file, plain) {
+        (None, None) => (TokenSource::Unset, None),
+        (Some(_), None) => (TokenSource::File, None),
+        (None, Some(p)) => (
+            TokenSource::Plain,
+            Some(format!(
+                "{p} is set as a plain environment variable. Use {p}_FILE (a mounted secret) instead; version 0.4 will refuse the plain variable."
+            )),
+        ),
+        (Some(f), Some(p)) => (
+            TokenSource::FileOverPlain,
+            Some(format!(
+                "both {f} and {p} are set. {f} is used and {p} is ignored; remove {p}. Version 0.4 will refuse the plain variable."
+            )),
+        ),
+    }
+}
+
 /// Encrypts small secrets (a KEK) under an organization's root key, held by
 /// a KMS or vault that never exports it.
 pub trait RootKeyProvider: Send + Sync {
@@ -311,11 +352,30 @@ impl OpenBaoTransit {
             // Redirects are never followed: ureq would carry X-Vault-Token
             // to whatever origin a redirect names (it strips only
             // Authorization and Cookie). A 3xx is an error (see `answer`).
-            agent: ureq::AgentBuilder::new()
-                .timeout(std::time::Duration::from_secs(10))
-                .redirects(0)
-                .build(),
+            agent: Self::agent(None),
         })
+    }
+
+    fn agent(tls: Option<std::sync::Arc<rustls::ClientConfig>>) -> ureq::Agent {
+        let b = ureq::AgentBuilder::new()
+            .timeout(std::time::Duration::from_secs(10))
+            .redirects(0);
+        match tls {
+            Some(c) => b.tls_config(c).build(),
+            None => b.build(),
+        }
+    }
+
+    /// Trusts the CA bundle and presents the client certificate that
+    /// `BAO_CACERT`, `BAO_CLIENT_CERT` and `BAO_CLIENT_KEY` (or the `VAULT_`
+    /// names) name; with none of them set the client is unchanged (public
+    /// web roots, no client certificate). A bundle that cannot be read or
+    /// holds no certificate is an error, never a fall back to other roots.
+    pub fn with_tls_from_env(mut self) -> Result<Self> {
+        if let Some(c) = encompute_verification::tls::provider_config_from_env()? {
+            self.agent = Self::agent(Some(c));
+        }
+        Ok(self)
     }
 
     /// From `BAO_ADDR`/`VAULT_ADDR`, and the token from `BAO_TOKEN_FILE`
@@ -338,7 +398,7 @@ impl OpenBaoTransit {
                 err("set BAO_TOKEN_FILE (or BAO_TOKEN) for the root key provider")
             })?),
         };
-        Self::new(&addr, mount, key, token)
+        Self::new(&addr, mount, key, token)?.with_tls_from_env()
     }
 
     /// A reply's JSON body: only a 2xx answer counts. With redirects off,

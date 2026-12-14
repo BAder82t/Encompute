@@ -70,9 +70,22 @@ identity. The signatures stay valid through proxies and brokers.
 
 **TLS is the operator's job.** No Encompute service terminates TLS, and the
 Docker Compose deployment provides none. Put a TLS proxy or load balancer in
-front of every service. The control plane connects to PostgreSQL without
-TLS: keep the database on a private network that only the control plane can
-reach.
+front of every service.
+
+The control plane's database connection can use TLS itself. Put the
+settings in the connection string (`ENCOMPUTE_DATABASE_URL_FILE`):
+`sslmode` (`disable`, `prefer`, `require`, `verify-ca` or `verify-full`),
+`sslrootcert` (a CA bundle file, or `system` for the public roots),
+`sslcert` and `sslkey` (a client certificate and its key, for a server that
+asks for one). Use `sslmode=verify-full` with `sslrootcert`: it checks the
+server's certificate chain, host name and expiry. `require` encrypts but
+does not check who answers, unless `sslrootcert` is also set. Without
+`sslmode` the connection is plaintext, as in earlier versions, so keep that
+database on a private network that only the control plane can reach.
+Production mode starts with any setting, but prints a start-up warning
+when the connection does not verify the server. Version 0.4 will refuse it
+unless `ENCOMPUTE_ALLOW_UNVERIFIED_DATABASE_TLS` or
+`ENCOMPUTE_ALLOW_PLAINTEXT_DATABASE` is set. A unix socket is exempt.
 
 The Compose OpenBao runs in development mode, in memory. It stands in for a
 customer KMS in trials: its root keys disappear when it restarts, and its
@@ -204,6 +217,14 @@ encrypted assets
   file not writable by group or others (0600, or 0644 for a mounted
   secret). A KEK file (`--kek`) must not be accessible to group or others
   (0600).
+
+  For an OpenBao or Vault that uses a private CA, set `BAO_CACERT` (or
+  `VAULT_CACERT`) to the CA bundle. It replaces the public roots, so the
+  broker trusts only that bundle. If the server asks for a client
+  certificate, set `BAO_CLIENT_CERT` and `BAO_CLIENT_KEY` (both, or
+  neither). A bundle that cannot be read or holds no certificate is an
+  error, never a fall back to other roots. With none of these set the
+  client is unchanged.
 - **Broker state.** `broker.json` holds the wrapped asset keys and the
   release policies. It is authenticated: a generation number and an HMAC
   under a key derived from the KEK. A state file edited outside Encompute (a
@@ -705,6 +726,10 @@ variable is not set, and production mode accepts that too:
 `ENCOMPUTE_DATABASE_URL` and `ENCOMPUTE_ANCHOR_BAO_TOKEN` for the control
 plane, and `BAO_TOKEN` or `VAULT_TOKEN` for key brokers. Prefer the file:
 environment variables are visible to anyone who can inspect the process.
+In production mode, the control plane prints a start-up warning for each plain
+secret variable it uses, naming the variable and never its value; a key broker
+using an OpenBao root key does the same for `BAO_TOKEN` or `VAULT_TOKEN`.
+Version 0.4 will refuse them.
 Signing keys (`ENCOMPUTE_SIGNING_KEY_FILE`, `ENCOMPUTE_SERVICE_KEY_FILE`)
 are read from files only.
 
@@ -714,7 +739,7 @@ are read from files only.
 | `ENCOMPUTE_LISTEN` | default `127.0.0.1:8770` |
 | `ENCOMPUTE_SERVICE_ID` | the control plane's service ID (default `control-plane`) |
 | `ENCOMPUTE_WORKERS` | HTTP worker threads (default 8) |
-| `ENCOMPUTE_DATABASE_URL_FILE` | PostgreSQL URL (a secret) |
+| `ENCOMPUTE_DATABASE_URL_FILE` | PostgreSQL URL (a secret); add `sslmode=verify-full&sslrootcert=...` (and `sslcert`, `sslkey`) for TLS |
 | `ENCOMPUTE_SIGNING_KEY_FILE` | the control plane's Ed25519 seed (a secret) |
 | `ENCOMPUTE_OIDC_ISSUER`, `ENCOMPUTE_OIDC_AUDIENCE` | the identity provider |
 | `ENCOMPUTE_OIDC_JWKS_URL` / `_FILE` | its key set (default: `{issuer}/.well-known/jwks.json`) |

@@ -35,8 +35,8 @@ use encompute_verification::{hex, unhex};
 
 pub use client::BrokerClient;
 pub use root::{
-    DevelopmentRootKey, OpenBaoTransit, RootKeyProvider, RootRotation, RootWrappedKekStore,
-    WrappedKek,
+    plain_token_warning, DevelopmentRootKey, OpenBaoTransit, RootKeyProvider, RootRotation,
+    RootWrappedKekStore, TokenSource, WrappedKek,
 };
 pub use server::{
     serve, serve_with_control, serve_with_limit, ControlChannel, REQUESTS_PER_MINUTE,
