@@ -342,3 +342,44 @@ fn an_unusable_trust_bundle_fails_loudly_and_never_falls_back() {
     // Nothing reached the server: the client never dialled.
     assert!(srv.seen().is_empty(), "{:?}", srv.seen());
 }
+
+#[test]
+fn an_sslmode_the_scanner_missed_is_refused_not_downgraded_to_plaintext() {
+    // The password holds an unencoded `?`: the driver still reads
+    // sslmode=require. The client must refuse before it dials anything.
+    let srv = FakePg::start(None);
+    let e = connect_err(&format!(
+        "postgres://encompute:Ab?9xyz@127.0.0.1:{}/encompute?sslmode=require",
+        srv.port
+    ));
+    assert!(e.contains("sslmode"), "{e}");
+    assert!(!e.contains("Ab?9xyz") && !e.contains("9xyz"), "{e}");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(srv.seen().is_empty(), "{:?}", srv.seen());
+}
+
+#[test]
+fn a_server_that_never_answers_cannot_hang_the_start_up() {
+    // Accepts the connection and then says nothing: the start-up probe
+    // must give up (the pool's 10 s, plus the probe's 10 s).
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let held = Arc::new(Mutex::new(vec![]));
+    let keep = held.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            keep.lock().unwrap().push(s);
+        }
+    });
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let r = Db::connect(&format!(
+            "host=127.0.0.1 port={port} user=u password=p dbname=d sslmode=require"
+        ));
+        let _ = tx.send(r.is_err());
+    });
+    match rx.recv_timeout(std::time::Duration::from_secs(40)) {
+        Ok(is_err) => assert!(is_err, "connected to a silent server"),
+        Err(_) => panic!("Db::connect did not return within 40 s"),
+    }
+}

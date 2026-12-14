@@ -103,6 +103,9 @@ reviewed internally with AI assistance. No external review has been done.
 - A connection string with `sslmode=prefer` now uses TLS when the server
   offers it. 0.3.5 always connected without TLS.
 - An invalid `sslmode` value is refused when the connection string is read.
+  So is a connection string whose `sslmode` cannot be read reliably (an
+  unencoded `?` in the password), `sslrootcert=system` without
+  `sslmode=verify-full`, and a TLS setting given twice.
 
 ### Not in 0.3.6
 

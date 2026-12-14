@@ -75,11 +75,19 @@ front of every service.
 The control plane's database connection can use TLS itself. Put the
 settings in the connection string (`ENCOMPUTE_DATABASE_URL_FILE`):
 `sslmode` (`disable`, `prefer`, `require`, `verify-ca` or `verify-full`),
-`sslrootcert` (a CA bundle file, or `system` for the public roots),
+`sslrootcert` (a CA bundle file, or `system` for the public roots, which is
+accepted only with `sslmode=verify-full`),
 `sslcert` and `sslkey` (a client certificate and its key, for a server that
 asks for one). Use `sslmode=verify-full` with `sslrootcert`: it checks the
 server's certificate chain, host name and expiry. `require` encrypts but
-does not check who answers, unless `sslrootcert` is also set. Without
+does not check who answers, unless `sslrootcert` is also set to a CA bundle
+file (`sslrootcert=system` with `require` or `verify-ca` is refused, because
+any publicly certified host would pass). Give each TLS setting once, and
+percent-encode reserved characters such as `?`, `#`, `@` and `/` in the
+password: a string whose `sslmode` cannot be read reliably is refused. The
+`sslkey` file (and `BAO_CLIENT_KEY`) must be readable by its owner only, mode
+0600: libpq refuses a group- or world-readable key, and 0.3.6 does not check
+it, so set the mode yourself. Without
 `sslmode` the connection is plaintext, as in earlier versions, so keep that
 database on a private network that only the control plane can reach.
 Production mode starts with any setting, but prints a start-up warning
@@ -218,7 +226,7 @@ encrypted assets
   secret). A KEK file (`--kek`) must not be accessible to group or others
   (0600).
 
-  For an OpenBao or Vault that uses a private CA, set `BAO_CACERT` (or
+  For an OpenBao or Vault that uses a private CA (the key broker and `aggregate join --state-anchor` read `BAO_CACERT`; the control plane's own anchor client does not), set `BAO_CACERT` (or
   `VAULT_CACERT`) to the CA bundle. It replaces the public roots, so the
   broker trusts only that bundle. If the server asks for a client
   certificate, set `BAO_CLIENT_CERT` and `BAO_CLIENT_KEY` (both, or
@@ -288,8 +296,11 @@ after. Every new protection below is opt-in, except the start-up warnings.
    `sslmode` is refused when the connection string is read. Set
    `sslmode=verify-full` and `sslrootcert` (and `sslcert`, `sslkey`): in
    production mode 0.3.6 prints a start-up warning for any weaker setting,
-   and 0.4 will refuse it. For an OpenBao or Vault with a private CA, set
-   `BAO_CACERT` and, if the server asks for one, `BAO_CLIENT_CERT` and
+   and 0.4 will refuse it. A string whose `sslmode` cannot be read reliably
+   (an unencoded `?` in the password), a repeated TLS setting and
+   `sslrootcert=system` without `verify-full` are refused. For the key broker
+   or `aggregate join --state-anchor` with an OpenBao or Vault on a private
+   CA, set `BAO_CACERT` and, if the server asks for one, `BAO_CLIENT_CERT` and
    `BAO_CLIENT_KEY`.
 6. Production mode now prints a start-up warning for each secret read from a
    plain environment variable, naming the variable and never its value:

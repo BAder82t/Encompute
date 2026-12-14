@@ -365,14 +365,20 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        std::fs::rename(&tmp, &target)?;
-        #[cfg(unix)]
-        std::fs::File::open(&dir)?.sync_all()?;
-        Ok(())
+        std::fs::rename(&tmp, &target)
     })();
     if let Err(e) = result {
         let _ = std::fs::remove_file(&tmp);
         return Err(io(e));
+    }
+    // From here the file is already replaced: say so if the sync fails.
+    #[cfg(unix)]
+    if let Err(e) = std::fs::File::open(&dir).and_then(|d| d.sync_all()) {
+        return Err(err(format!(
+            "{}: the file was replaced, but its directory could not be synced ({e}); \
+             the new content is in place",
+            path.display()
+        )));
     }
     Ok(())
 }

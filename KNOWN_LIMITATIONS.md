@@ -178,7 +178,10 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   for a key you leave alone. The passphrase is read from a file
   (`ENCOMPUTE_SECRET_KEY_PASSPHRASE_FILE`) or from
   `ENCOMPUTE_SECRET_KEY_PASSPHRASE`, never from an argument. This protects the
-  file at rest: a stolen disk, a backup or a copied key directory. It does not
+  file at rest: a stolen disk, a backup or a copied key directory. Encrypting
+  an existing key in place does not remove earlier plaintext copies: backups,
+  snapshots and the disk's free blocks can still hold the plaintext key. Use
+  `encompute keys generate --encrypt` to avoid ever writing a plaintext copy. It does not
   protect a running client. Anyone who can read the process's environment, the
   passphrase file or the process's memory gets the key. A passphrase in the
   environment is visible to the process owner and to root. A weak passphrase

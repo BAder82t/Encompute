@@ -9,12 +9,16 @@
 //! |---|---|
 //! | absent, `disable` | plaintext (what the control plane always did) |
 //! | `prefer` | TLS if the server offers it, else plaintext; the server is not verified |
-//! | `require` | TLS or fail; the server is not verified, unless `sslrootcert` is set, which makes it `verify-ca` (as in libpq) |
+//! | `require` | TLS or fail; the server is not verified, unless `sslrootcert` is set to a PEM file, which makes it `verify-ca` (as in libpq) |
 //! | `verify-ca` | TLS or fail; the certificate chain must lead to `sslrootcert` |
 //! | `verify-full` | as `verify-ca`, and the certificate must be valid for the host name |
 //!
 //! `sslrootcert` is a PEM bundle that replaces the public roots, or the word
-//! `system` for the built-in public web roots. `sslcert` and `sslkey` (both
+//! `system` for the built-in public web roots; `system` is accepted only with
+//! `sslmode=verify-full` (as libpq 16 does), because any other mode would
+//! trust any publicly certified host. A TLS parameter given twice is refused
+//! (libpq takes the last, a first-wins reader would disagree), and so is a
+//! string where the driver reads an `sslmode` this module did not. `sslcert` and `sslkey` (both
 //! or neither) are the client certificate chain and key for a server that
 //! asks for one. rustls (the `ring` provider) does the TLS; no OpenSSL.
 
@@ -111,8 +115,16 @@ pub fn split(url: &str) -> Result<(String, PgTls)> {
         scan_kv(url)
     };
     let Some((rest, found)) = pairs else {
+        driver_saw_no_sslmode(url)?;
         return Ok((url.to_owned(), plain()));
     };
+    for k in KEYS {
+        if found.iter().filter(|(n, _)| n == k).count() > 1 {
+            return Err(bad(format!(
+                "{k} is given more than once; give each TLS setting once"
+            )));
+        }
+    }
     let get = |k: &str| found.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone());
     let mode = match get("sslmode").as_deref() {
         None | Some("disable") => SslMode::Disable,
@@ -140,7 +152,29 @@ pub fn split(url: &str) -> Result<(String, PgTls)> {
             "sslmode=verify-ca/verify-full needs sslrootcert (a PEM file, or `system` for the public roots)",
         ));
     }
+    if t.root.as_deref() == Some("system") && mode != SslMode::VerifyFull {
+        return Err(bad(
+            "sslrootcert=system (the public roots) is accepted only with sslmode=verify-full: \
+             without a host name check any publicly trusted certificate would pass",
+        ));
+    }
+    driver_saw_no_sslmode(&rest)?;
     Ok((rest, t))
+}
+
+/// The two parsers can read one string differently (a `?` inside the
+/// password, a percent-encoded key, a trailing backslash). The driver's own
+/// default is `prefer`; any other mode in what is left over is a setting
+/// this module did not see, and `Db::connect` would overwrite it. Refuse,
+/// naming no part of the string.
+fn driver_saw_no_sslmode(rest: &str) -> Result<()> {
+    match rest.parse::<postgres::Config>() {
+        Ok(c) if c.get_ssl_mode() != postgres::config::SslMode::Prefer => Err(bad(
+            "the connection string sets an sslmode that could not be read reliably; \
+             percent-encode reserved characters such as ? # @ / in the password",
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn plain() -> PgTls {
@@ -332,6 +366,53 @@ mod tests {
             "host=db sslmode=verify-full",
         ] {
             assert!(split(u).is_err(), "{u}");
+        }
+    }
+
+    #[test]
+    fn an_sslmode_only_the_driver_can_read_is_refused() {
+        for u in [
+            "postgres://u:Ab?9x@db/enc?sslmode=require",
+            "postgres://u:Ab?9x@db/enc?sslmode=require&sslrootcert=/ca.pem",
+            "postgres://u:p@db/enc?ssl%6Dode=require",
+            "host=db sslmode=require password=abc\\",
+        ] {
+            let e = split(u).expect_err(u);
+            assert_eq!(e.code, Code::InsecureConfiguration, "{u}");
+            let m = e.message;
+            for secret in ["Ab?9x", "9x", "abc", "u:p"] {
+                assert!(!m.contains(secret), "{u}: {m}");
+            }
+        }
+    }
+
+    #[test]
+    fn system_roots_need_verify_full() {
+        for m in ["require", "verify-ca", "prefer", "disable"] {
+            assert!(
+                split(&format!(
+                    "postgres://u:p@db/enc?sslmode={m}&sslrootcert=system"
+                ))
+                .is_err(),
+                "{m}"
+            );
+        }
+        assert!(split("postgres://u:p@db/enc?sslrootcert=system").is_err());
+        assert!(split("postgres://u:p@db/enc?sslmode=verify-full&sslrootcert=system").is_ok());
+    }
+
+    #[test]
+    fn a_repeated_tls_parameter_is_refused() {
+        for u in [
+            "postgres://u:p@db/enc?sslmode=disable&connect_timeout=5&sslmode=verify-full&sslrootcert=/ca.pem",
+            "postgres://u:p@db/enc?sslmode=require&sslrootcert=/a.pem&sslrootcert=/b.pem",
+            "postgres://u:p@db/enc?sslcert=/a&sslcert=/b&sslkey=/k",
+            "postgres://u:p@db/enc?sslkey=/a&sslkey=/b&sslcert=/c",
+            "host=db sslmode=disable sslmode=verify-full sslrootcert=/ca.pem",
+            "host=db sslmode=require sslrootcert=/a sslrootcert=/b",
+        ] {
+            let e = split(u).expect_err(u);
+            assert_eq!(e.code, Code::InsecureConfiguration, "{u}");
         }
     }
 

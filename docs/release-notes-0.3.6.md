@@ -100,6 +100,16 @@ the security fixes of the 0.3 line.
 - **An invalid `sslmode` is refused** when the connection string is read.
   The valid values are `disable`, `prefer`, `require`, `verify-ca` and
   `verify-full`.
+- **A connection string whose `sslmode` cannot be read reliably is
+  refused.** This happens when the driver finds an `sslmode` that Encompute's
+  reader did not, for example an unencoded `?` in the password. Percent-encode
+  reserved characters such as `? # @ /` in the password.
+- **`sslrootcert=system` needs `sslmode=verify-full`**, as in libpq 16. With
+  `require` or `verify-ca` it would accept any publicly certified host.
+- **A TLS setting given twice is refused** (`sslmode`, `sslrootcert`,
+  `sslcert`, `sslkey`), in the URL and the `key=value` form.
+- **A database that accepts the connection and never answers** now ends the
+  start-up with an error after about 20 s instead of hanging.
 - **Production mode warns when the database connection is not
   `sslmode=verify-full`.** Version 0.4 will refuse it unless
   `ENCOMPUTE_ALLOW_UNVERIFIED_DATABASE_TLS` or

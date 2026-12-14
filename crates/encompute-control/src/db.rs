@@ -105,9 +105,16 @@ impl Db {
                 // The pool only says it timed out. One direct attempt
                 // brings back the driver's own reason (a certificate that
                 // is not trusted, a server without TLS, a wrong password).
-                return Err(match probe_config.connect(probe) {
-                    Err(cause) => db_err(cause),
-                    Ok(_) => db_err(e),
+                // The attempt has no deadline of its own (a server that
+                // accepts and never answers would hang it), so it runs on
+                // a thread and is given the pool's own 10 s.
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(probe_config.connect(probe).map(|_| ()));
+                });
+                return Err(match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                    Ok(Err(cause)) => db_err(cause),
+                    _ => db_err(e),
                 });
             }
         };
