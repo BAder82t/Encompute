@@ -283,7 +283,8 @@ still costs budget (one that fails earlier costs nothing), and joins that share 
 `--state` run one at a time (`--lock-timeout`, default 600 seconds). Keep `--state` out of backups
 that can be restored to an older copy, and never restore it to one: if
 the coordinator's ledger is restored to the same point, nothing detects
-it and spent budget is spent again. Secure
+it and spent budget is spent again, unless the state is anchored
+(0.3.6; see [State anchor](#state-anchor)). Secure
 aggregation hides contributions, not what the aggregate reveals: that needs
 differential privacy.
 
@@ -332,9 +333,60 @@ fixed in 0.3.5):
   `--state` is refused before contributing, not only a round charging the
   owner's own asset, so one refused receipt also stops the owner's rounds of
   other aggregation specs naming that asset. The owner checks the ledger and
-  resolves it by editing `--state` (ENC2202 in [errors.md](errors.md)); there
-  is no command for this yet. An invalid or withheld receipt leaves the
-  charge counted but marks nothing unresolved.
+  resolves it with `encompute aggregate resolve --state STATE --asset ASSET
+  --party PARTY --key KEY` (0.3.6; ENC2202 in [errors.md](errors.md)), which
+  keeps every pending charge. `encompute aggregate pending --state STATE`
+  lists the pending charges and the unresolved assets and writes nothing. An
+  invalid or withheld receipt leaves the charge counted but marks nothing
+  unresolved.
+
+### State anchor
+
+Since 0.3.6, `--state` can be anchored: its generation is kept somewhere a
+restored copy of `--state` does not reach, and a join refuses an older copy
+before it sends anything (ENC2202).
+
+- Turn it on with `aggregate join --state-anchor SPEC` or
+  `ENCOMPUTE_STATE_ANCHOR=SPEC` (a fine-tuning worker that runs
+  `aggregate join` inherits the variable). `SPEC` is `bao-kv:MOUNT` (OpenBao or
+  Vault KV-v2) or `file:PATH` (a file on another volume; a path in the
+  directory of `--state` is refused, and one on the same device is warned
+  about: a snapshot of the device restores both). It is sticky: once a state
+  is anchored, a join without its anchor is refused, and `encompute migrate`
+  never rewrites it. 0.3.5 and earlier refuse an anchored state.
+- `bao-kv:MOUNT` takes the address from `BAO_ADDR` (or `VAULT_ADDR`; https, or
+  http on loopback only) and the token from `BAO_TOKEN_FILE` (owner-only
+  permissions) or `BAO_TOKEN`. A private CA is trusted with `BAO_CACERT`
+  (it replaces the public roots); a client certificate with `BAO_CLIENT_CERT`
+  and `BAO_CLIENT_KEY`. The key is
+  `MOUNT/data/encompute/parties/PARTY/IDENTITY/state-generation`, where
+  IDENTITY is the public key `aggregate identity` prints. The token needs
+  `create`, `read` and `update` on that path and no `delete`; set
+  `cas_required=true` on it.
+- The first anchored join binds the state it finds (a 0.3.5 state keeps every
+  pending charge) and prints its SHA-256: check that it is your latest
+  `--state`. Every later write makes the file durable, then advances the
+  anchor by compare-and-set; the write of a round's charge advances it before
+  the masked input leaves. An anchor that cannot be reached stops the join
+  (fail closed).
+- Refused, with "Nothing was sent": a `--state` older than the anchor, another
+  state at the same generation (a fork, or an edit), one written without its
+  anchor, a missing or unanchored one where the anchor holds a generation, one
+  of another party, and a second copy in use at the same time on another host
+  or path (it loses the compare-and-set at its first write).
+- Not detected: the anchor restored together with the state; a state restored
+  to before the anchor was turned on and used without it; whoever administers
+  the anchor lowering or deleting it; whoever can write `--state` building a
+  state one write ahead and chained to the anchor. The party's operator is
+  trusted: a fresh `--state` always starts over.
+- Recovery. Restore the copy of `--state` whose SHA-256 the message names.
+  Never delete the anchor. Resetting it is the custodian's decision (it is in
+  the Vault audit log) and loses the charges since the copy you restore.
+- Editing an anchored `--state` by hand reads as a fork. Use
+  `encompute aggregate resolve` to resolve an asset. If you must edit the
+  file, keep it one write ahead and chained: add 1 to `.anchor.generation` and
+  set `.anchor.previous` to `sha256:` followed by the `sha256sum` of the file
+  before the edit; the next join accepts it and advances the anchor.
 
 ## Differential privacy
 
