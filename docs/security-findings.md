@@ -414,8 +414,8 @@ stated.
 - **Trust Graph queries are quadratic** in the number of records.
 - **macOS loads two OpenMP runtimes** when OpenFHE and torch run in one
   process.
-- **torch and transformers CVEs** are `not_affected` exceptions in the
-  vulnerability policy until 2026-12-31.
+- **torch, transformers and accelerate CVEs** are exceptions in the
+  vulnerability policy (`not_affected`; one `accepted_risk`) until 2027-03-29.
 - **A DP plan with no budgeted asset produces no privacy receipt**, so an
   aggregation receipt has nothing to bind.
 - **Identity providers are not bound per organization**

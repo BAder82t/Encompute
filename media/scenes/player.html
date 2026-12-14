@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Encompute animation</title>
+<link rel="stylesheet" href="../components/design.css">
+</head>
+<body>
+<div id="stage"></div>
+<script type="module">
+import { boot } from "../components/player.js";
+boot().catch((e) => { window.__error = String(e && e.stack || e); throw e; });
+</script>
+</body>
+</html>

@@ -25,7 +25,7 @@ ureq = { version = "2.12", default-features = false, features = ["tls", "json"] 
 base64 = "0.22"
 
 [dev-dependencies]
-ed25519-dalek = "2.2"
+ed25519-dalek = "3.0"
 ureq = { version = "2.12", default-features = false, features = ["json"] }
 # Throwaway certificates for the TLS tests (ring, never aws-lc).
 rcgen = "0.14"

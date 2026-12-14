@@ -1,0 +1,202 @@
+# capture: examples/15_confidential_lora/run.sh
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-manylinux_2_38_x86_64.whl, encompute-0.3.5-linux-x86_64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Linux x86_64;  VirtualApple @ 2.50GHz; 14 cores
+# python: 3.12.3
+# torch: 2.15.0+cpu
+# started: 2026-12-13T12:25:28Z
+
+
+== Fine-tune ModelCo's private model on two hospitals' private data ==
+Plan                    encplan1:cee6ec666c60cba2...
+DEVELOPMENT ATTESTATION: NO HARDWARE CONFIDENTIALITY
+Training                LoRA (rank 4, 256 adapter parameters)
+Participants            2
+Model protection        ACTIVE (key released only to attested training workloads)
+Dataset protection      ACTIVE (datasets never leave their owners' workers)
+Attestation             REQUIRED
+Gradient protection     SECURE AGGREGATION
+Privacy                 ACTIVE (standard, organization-level)
+Workers                 2 attested, model key received
+Round 1/2               COMPLETE (mean local loss 0.704)
+Round 2/2               COMPLETE (mean local loss 0.651)
+
+CONFIDENTIAL FINE-TUNING
+────────────────────────
+Model protection        SATISFIED
+Dataset protection      SATISFIED
+Gradient protection     SATISFIED
+Privacy budget          SATISFIED
+Workload identity       VERIFIED
+Aggregation             VERIFIED
+Checkpoint lineage      COMPLETE
+Adapter lineage         COMPLETE
+
+Privacy unit: organization. Patient-level DP requires per-example clipping (DP-SGD) and is not claimed.
+
+Output
+adapter-2
+
+RESULT
+TRUST REQUIREMENTS SATISFIED
+
+ADAPTER adapter-2
+
+Base model
+────────────────────────
+base-model (modelco)
+
+Training data
+────────────────────────
+patients-a (hospital-a)
+patients-b (hospital-b)
+
+Training
+────────────────────────
+Method           LoRA
+LoRA rank        4
+Target modules   q, v
+Rounds           2 of 2
+Training spec    enctrain1:5659d293aa47c897
+
+Aggregation
+────────────────────────
+secure aggregation
+minimum parties  2
+threshold        2
+
+Privacy
+────────────────────────
+privacy unit            organization (each participant's whole update clipped)
+gradient-patients-a     organization-level DP, ε used 6.34 / 8.00
+gradient-patients-b     organization-level DP, ε used 6.34 / 8.00
+
+Adapter history
+────────────────────────
+adapter-1 ← round 1
+adapter-2 ← round 2
+
+Evidence
+────────────────────────
+attestation      ATTESTED
+aggregation      VERIFIED
+privacy          SATISFIED
+training         VERIFIED
+lineage          COMPLETE
+
+Inference with the private adapter (in an attested workload)
+  predictions changed by training   8 of 32
+  largest logit change              5.678
+ADAPTER USABLE
+
+Export
+EXPORT DENIED: adapter-2 inherits release restrictions from:
+  base-model (never)
+  patients-a (never)
+  gradient-patients-a (aggregate_only)
+  patients-b (never)
+  gradient-patients-b (aggregate_only)
+
+Measured (seconds; development attestation, all parties on one machine)
+  plain PyTorch, one party's local steps    1.09
+  workers attest, receive the model key     4.01
+  rounds: local training + SecAgg + DP      7.64
+  sealed checkpoints and adapters           0.02
+  adapter records into the trust graph      0.25
+  total                                     15.68
+
+== Try breaking it ==
+== Attested key release: only the approved training workload ==
+
+ATTACK    train outside the approved workload (another image)
+BOUNDARY  key broker: attestation must match the approved image
+REFUSED   ENC2002: broker: workload image sha256:6666666666666666666666666666666666666666666666666666666666666666 is not allowed
+
+ATTACK    run different training code
+BOUNDARY  key broker: the attestation binds the code digest
+REFUSED   ENC2002: broker: the workload is bound to execution spec d53d0399df937c7682a79f439cbe592d0dd682d1ab8d5f4f632d5de05525c0d5
+
+ATTACK    change the LoRA configuration (rank 4 -> 16)
+BOUNDARY  key broker: the TrainingSpecId binds the configuration
+REFUSED   ENC2002: broker: the workload is bound to execution spec 4578f0db4f1f0c313fa78a1be3dd304f921faeab707f24b6503fd6c7d6a4a7e3
+
+ATTACK    run under another plan
+BOUNDARY  key broker: the TrainingSpecId binds the PlanId
+REFUSED   ENC2002: broker: the workload is bound to execution spec a429cc586387d447452b3a5b7f95d17a880564f56a39a09b7526d9d26c20cc38
+
+ATTACK    name arbitrary code as the model factory
+BOUNDARY  training spec: only factories the worker image ships
+REFUSED   ENC2501: model factory "subprocess:run" is not one the worker image ships (encompute.torch.models:tiny_classifier, encompute.torch.hf:from_config): a 
+
+== The workload checks what it was given ==
+
+ATTACK    substitute another model version
+BOUNDARY  sealed model: must be the committed weights
+REFUSED   ENC2501: base-model is not the version the training spec commits to
+
+ATTACK    tamper with the sealed model
+BOUNDARY  sealed model: authenticated encryption
+REFUSED   ENC2502: the sealed artifact was modified, or this is the wrong key
+
+ATTACK    aggregate a different tensor layout
+BOUNDARY  worker: the layout digest is in the spec
+REFUSED   this worker's adapter layout is not the approved one
+
+ATTACK    train on an unauthorized dataset
+BOUNDARY  worker: the dataset digest is in the spec
+REFUSED   patients-a is not the dataset the training spec commits to
+
+== Updates, aggregation and privacy ==
+
+ATTACK    cut the DP noise sharply (to 0.5)
+BOUNDARY  the privacy ledger charges the noise actually used: over budget
+REFUSED   the coordinator did not start: error[ENC2201]: RELEASE DENIED: asset gradient-patients-a has spent epsilon 0.0000 of 8; this release would bring it to
+
+ATTACK    cut the DP noise slightly (2.2 -> 1.98, within budget)
+BOUNDARY  each hospital checks the coordinator's spec is the approved one
+REFUSED   error[ENC2102]: the coordinator's aggregation spec is not the approved one: they differ in: program, PolicyID
+
+ATTACK    bypass the approved plan (no --plan)
+BOUNDARY  each hospital checks the spec binds the approved PlanId
+REFUSED   error[ENC2102]: the coordinator's aggregation spec is not the approved one: the specs differ
+
+ATTACK    lower the aggregation threshold to one party
+BOUNDARY  the compiler: an aggregate needs at least two contributors
+REFUSED   error[ENC2106]: aggregate "update": minimum must be at least 2 (one contribution is not an aggregate)
+
+  (Raw updates have no other way out: a worker pipes its clipped update only
+   into `aggregate join`, which sends it masked; nothing else is written.)
+
+== Checkpoints and privacy state ==
+
+ATTACK    restore an older checkpoint (roll privacy spend back)
+BOUNDARY  resume: the checkpoint must match the authoritative privacy ledgers
+REFUSED   ENC2502: the checkpoint is stale: gradient-patients-a's privacy ledger has advanced to entry 4 since (a later round was released and accepted); resume
+
+ATTACK    resume under another policy
+BOUNDARY  resume: the PolicyId is in the checkpoint
+REFUSED   ENC2501: this checkpoint was made under another confidentiality or privacy policy
+
+ATTACK    swap in another project's checkpoint
+BOUNDARY  resume: the project is in the checkpoint
+REFUSED   ENC2502: this checkpoint belongs to project medical-lora, not another-project
+
+ATTACK    roll the privacy ledger back
+BOUNDARY  resume: the ledger must extend the checkpoint
+REFUSED   ENC2202: the ledger has 2 entries but 4 were already seen: it was rolled back or reset
+
+== The adapter ==
+
+ATTACK    modify the adapter after training
+BOUNDARY  sealed adapter: its digest is in the signed record
+REFUSED   ENC2502: the sealed artifact was modified, or this is the wrong key
+
+ATTACK    export the adapter publicly
+BOUNDARY  export: the adapter inherits every parent's policy
+REFUSED   EXPORT DENIED: adapter-2 inherits release restrictions from:
+
+ALL ATTACKS FAILED CLOSED
+
+# exit: 0
+# finished: 2026-12-13T12:25:57Z

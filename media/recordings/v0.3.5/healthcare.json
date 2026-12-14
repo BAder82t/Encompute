@@ -1,0 +1,69 @@
+{
+  "encompute_version": "0.3.5",
+  "synthetic": true,
+  "development_attestation": true,
+  "hospitals": [
+    {
+      "name": "hospital-a",
+      "patients": 1000,
+      "records": 2000
+    },
+    {
+      "name": "hospital-b",
+      "patients": 1000,
+      "records": 2000
+    },
+    {
+      "name": "hospital-c",
+      "patients": 1000,
+      "records": 2000
+    }
+  ],
+  "test_records": 500,
+  "rounds": 20,
+  "satisfied": true,
+  "accuracy_curve": [
+    0.3799999952316284,
+    0.4099999964237213,
+    0.5199999809265137,
+    0.6079999804496765,
+    0.6579999923706055,
+    0.6700000166893005,
+    0.6859999895095825,
+    0.7039999961853027,
+    0.7099999785423279,
+    0.7099999785423279,
+    0.6980000138282776,
+    0.7120000123977661,
+    0.7200000286102295,
+    0.7200000286102295,
+    0.7279999852180481,
+    0.7279999852180481,
+    0.7379999756813049,
+    0.7360000014305115,
+    0.734000027179718,
+    0.734000027179718,
+    0.7400000095367432
+  ],
+  "accuracy_before": 0.3799999952316284,
+  "accuracy_after": 0.7400000095367432,
+  "epsilon": {
+    "gradient-patients-a": {
+      "used": 1.75,
+      "budget": 3.0
+    },
+    "gradient-patients-b": {
+      "used": 1.75,
+      "budget": 3.0
+    },
+    "gradient-patients-c": {
+      "used": 1.75,
+      "budget": 3.0
+    }
+  },
+  "lineage": "ADAPTER adapter-20\n\nBase model\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nbase-model (modelco)\n\nTraining data\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\npatients-a (hospital-a)\npatients-b (hospital-b)\npatients-c (hospital-c)\n\nTraining\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nMethod           LoRA\nLoRA rank        4\nTarget modules   q, v\nRounds           20 of 20\nTraining spec    enctrain1:c78f4bc01f5ef561\n\nAggregation\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nsecure aggregation\nminimum parties  3\nthreshold        3\n\nPrivacy\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nprivacy unit            patient (DP-SGD: per-patient clip 1.0, Poisson sampling 0.032, noise 1.2, rdp-poisson-zw2019)\ngradient-patients-a     patient-level DP, \u03b5 used 1.75 / 3.00\ngradient-patients-b     patient-level DP, \u03b5 used 1.75 / 3.00\ngradient-patients-c     patient-level DP, \u03b5 used 1.75 / 3.00\n\nAdapter history\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nadapter-1 \u2190 round 1\nadapter-2 \u2190 round 2\nadapter-3 \u2190 round 3\nadapter-4 \u2190 round 4\nadapter-5 \u2190 round 5\nadapter-6 \u2190 round 6\nadapter-7 \u2190 round 7\nadapter-8 \u2190 round 8\nadapter-9 \u2190 round 9\nadapter-10 \u2190 round 10\nadapter-11 \u2190 round 11\nadapter-12 \u2190 round 12\nadapter-13 \u2190 round 13\nadapter-14 \u2190 round 14\nadapter-15 \u2190 round 15\nadapter-16 \u2190 round 16\nadapter-17 \u2190 round 17\nadapter-18 \u2190 round 18\nadapter-19 \u2190 round 19\nadapter-20 \u2190 round 20\n\nEvidence\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nattestation      ATTESTED\naggregation      VERIFIED\nprivacy          SATISFIED\ntraining         VERIFIED\nlineage          COMPLETE\n",
+  "export": "EXPORT DENIED: adapter-20 inherits release restrictions from:\n  base-model (never)\n  patients-a (never)\n  gradient-patients-a (aggregate_only)\n  patients-b (never)\n  gradient-patients-b (aggregate_only)\n  patients-c (never)\n  gradient-patients-c (aggregate_only)",
+  "threshold": 3,
+  "minimum_parties": 3,
+  "privacy_unit": "patient (DP-SGD: per-patient clip 1.0, Poisson sampling 0.032, noise 1.2, rdp-poisson-zw2019)"
+}

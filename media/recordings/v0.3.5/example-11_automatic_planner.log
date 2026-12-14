@@ -1,0 +1,128 @@
+# capture: examples/11_automatic_planner/run.sh
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl, encompute-0.3.5-macos-arm64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Darwin arm64; Apple M3 Max; 14 cores
+# python: 3.12.11
+# torch: 2.15.0
+# started: 2026-12-13T12:10:53Z
+
+
+== Python: Project.train (requirements in, mechanisms out) ==
+== The requirements ==
+data       patients-a, patients-b, patients-c (private-training)
+model      base-model, owner modelco (private-model: the cloud must not see it)
+privacy    "strong"      verification  "required"
+hardware   mock TEE (development only), key broker
+
+== What Encompute chose ==
+Training          -> confidential compute (mock TEE)
+Gradient sharing  -> secure aggregation
+Output release    -> differential privacy
+Key access        -> attestation (attestation-gated key release)
+
+Selected mechanisms
+────────────────────────────
+train:patients-a
+  mock TEE, confidential compute (mock, mock) + attestation (mock) + attestation-gated key release
+  estimated 91000 ms
+train:patients-b
+  mock TEE, confidential compute (mock, mock) + attestation (mock) + attestation-gated key release
+  estimated 91000 ms
+train:patients-c
+  mock TEE, confidential compute (mock, mock) + attestation (mock) + attestation-gated key release
+  estimated 91000 ms
+aggregate:update
+  across the parties, secure aggregation (threshold 3, colluding ≤ 1) + differential privacy (discrete Gaussian, noise 12.0, clip 1.0)
+  estimated 955 ms
+
+RESULT
+ALL TRUST REQUIREMENTS SATISFIED
+(estimated 273955 ms in total; estimates, not guarantees)
+
+== Take the TEE away (the cloud still must not see the model) ==
+error[ENC2401]
+No valid mechanism
+────────────────────────────
+train:patients-a
+  - at hospital-a, local execution at hospital-a: hospital-a would run a step reading base-model
+  - at hospital-b, local execution at hospital-b: hospital-b would run a step reading base-model
+  - at hospital-c, local execution at hospital-c: hospital-c would run a step reading base-model
+  - at modelco, local execution at modelco: modelco may not read everything train:patients-a reads
+  - ordinary host, FHE (CKKS, openfhe): general training is not supported under FHE
+  ... (train:patients-b and train:patients-c: the same)
+
+RESULT
+PLANNING FAILED
+No execution plan satisfies the policy; no requirement was weakened.
+
+== CLI: plan and check the same program ==
+infrastructure: {"tees": [{"tee": "mock", "provider": "mock", "gpu": true, "cloud": true}], "key_broker": true}
+training:       {"model": "base-model", "data": ["patients-a", "patients-b", "patients-c"], "verified": true}
+RESULT
+ALL TRUST REQUIREMENTS SATISFIED
+(estimated 273955 ms in total; estimates, not guarantees)
+same plan ID as Python's (plans are deterministic)
+program valid   OK
+policy valid    OK
+privacy valid   OK
+plan exists     OK
+
+Without a TEE:
+program valid   OK
+policy valid    OK
+privacy valid   OK
+plan exists     NO   PLANNING FAILED (see `encompute plan`)
+
+== Deep explanation: every candidate the planner weighed ==
+(encompute explain --deep: the aggregation step)
+Candidates
+────────────────────────────
+aggregate:update
+  across the parties, secure aggregation (threshold 3, colluding ≤ 1) + differential privacy (discrete Gaussian, noise 12.0, clip 1.0) (estimated 955 ms)
+    SELECTED
+
+(encompute plan --deep: one training step)
+train:patients-a
+  at hospital-a, local execution at hospital-a (estimated 60000 ms)
+    rejected: hospital-a would run a step reading base-model
+  at hospital-b, local execution at hospital-b (estimated 60000 ms)
+    rejected: hospital-b would run a step reading base-model
+  at hospital-c, local execution at hospital-c (estimated 60000 ms)
+    rejected: hospital-c would run a step reading base-model
+  at modelco, local execution at modelco (estimated 60000 ms)
+    rejected: modelco may not read everything train:patients-a reads
+  ordinary host, FHE (CKKS, openfhe) (estimated 60200 ms)
+    rejected: general training is not supported under FHE
+  mock TEE, confidential compute (mock, mock) + attestation (mock) + attestation-gated key release (estimated 91000 ms)
+    SELECTED
+
+Security assumptions
+────────────────────────────
+- FHE: the RLWE/LWE parameters meet the security table; the client keeps its secret key
+- TEE: the hardware vendor's attestation and memory encryption are sound
+- Secure aggregation: at most the declared number of parties collude with the coordinator
+- Differential privacy: the discrete Gaussian sampler and zCDP accounting (CKS 2020)
+- Verified execution: re-execution proofs cover every operation (sound, not succinct)
+- Owners obtain each other's keys out of band (parties.json)
+
+== Try breaking it ==
+
+ATTACK   accept mock attestation without --allow-development
+REJECTED mock is development-only attestation
+PLANNING FAILED
+
+ATTACK   mock attestation under the maximum profile
+REJECTED mock is development-only attestation
+PLANNING FAILED
+
+ATTACK   a TEE that only runs debug workloads
+REJECTED intel-tdx only runs debug workloads, whose memory the host can read
+PLANNING FAILED
+
+ATTACK   a cloud TEE when nothing may run in the cloud
+REJECTED intel-tdx runs in the cloud; local-only was required
+PLANNING FAILED
+
+# exit: 0
+# finished: 2026-12-13T12:10:53Z

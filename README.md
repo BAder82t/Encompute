@@ -1,7 +1,64 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/encompute-logo-dark.png">
+    <img src="docs/assets/encompute-logo.png" alt="Encompute" width="440">
+  </picture>
+</p>
+
 # Encompute
 
 **Encompute is a compiler and trust runtime for confidential AI and
 cross-organization computation.**
+
+You write ordinary Python and mark which values are secret. Encompute encrypts
+them, runs the program on a machine that never holds the key, and checks the
+answer against plain Python.
+
+<p align="center">
+  <a href="https://github.com/BAder82t/Encompute/releases/download/media/flagship.mp4">
+    <img src="https://github.com/BAder82t/Encompute/releases/download/media/flagship.gif"
+         width="900" alt="Animation: a Python scoring function over 32 features is compiled with Encompute. The client encrypts the input, an evaluator that holds no secret key computes on the ciphertext with CKKS on OpenFHE, and the client decrypts 0.711288, against a plaintext result of 0.711375: an absolute error of 8.7e-05 within the declared 1e-3.">
+  </a>
+</p>
+<p align="center"><sub>A real run on the v0.3.5 release. The evaluator never holds the secret key.</sub></p>
+
+```python
+import numpy as np
+import encompute
+from encompute import secret, Tensor, u8, u16, u32
+
+w, b = np.random.default_rng(0).normal(0, 0.3, 32), 0.1
+
+# Real numbers: CKKS, within a declared precision.
+@encompute.compile(precision=1e-3)
+def score(x: secret[Tensor[32], -1.0:1.0]):
+    return encompute.sigmoid(encompute.dot(w, x) + b)
+
+# Integers and Booleans: exact comparisons and logic.
+@encompute.compile()
+def approve(age: secret[u8, 0:120], income: secret[u32, 0:1_000_000],
+            debt: secret[u32, 0:500_000], risk: secret[u16, 0:1000]):
+    return (age >= 18) & (debt * 100 < income * 40) & (risk <= 650)
+
+x = np.random.default_rng(1).uniform(-1, 1, 32)
+print(score(x))                                  # 0.76889  plaintext reference
+print(score(x, mode="encrypted"))                # 0.76916  CKKS on OpenFHE
+print(approve(35, 100_000, 20_000, 400, mode="mock"))  # True, exactly
+print(approve.test(cases=1000))                  # 1000 matches, 0 mismatches
+print(score.explain())                           # plan, parameters, precision
+```
+
+The results in the comments are taken from the v0.3.5 release wheel. Real
+numbers run on CKKS within the declared precision. Integers and Booleans run
+exactly. Range analysis proves that no operation would cause an overflow. A
+secret in an `if`, `print` or `int()` would give a compile-time error with a
+stable code. It would not be a silent leak.
+
+Production builds use OpenFHE only which is under the BSD 2-Clause license.
+TFHE-rs is kept behind a research feature because Zama requires a patent
+license for commercial use of its technology. The script
+`scripts/audit-commercial-build.sh` is used to make sure that no code from
+TFHE-rs is linked into a production build.
 
 Organizations can compute, train and collaborate over sensitive data without
 centralizing the underlying records or surrendering control of their keys.
@@ -14,26 +71,30 @@ depending on the workload. The security boundary is not the application or the
 AI model: authorization and release decisions are enforced by Encompute and by
 organization-controlled key brokers.
 
-> **Security update: use v0.3.3.** The current supported release is
-> [`v0.3.3`](https://github.com/BAder82t/Encompute/releases/tag/v0.3.3).
+> **Security update: use v0.3.5.** The current supported release is
+> [`v0.3.5`](https://github.com/BAder82t/Encompute/releases/tag/v0.3.5).
+> Security advisory
+> [GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq)
+> (high) covers the privacy-budget check of `encompute aggregate join`:
+> `>= 0.3.0-rc.1, < 0.3.5` is affected, and 0.3.5 fixes it.
 > Security advisory
 > [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
 > (medium) covers privacy-budget accounting and governance-state rollback
 > protection in the control plane. Per the advisory, `encompute-control`
 > `>= 0.3.0-rc.1, < 0.3.1` is affected (the supported stable version
 > affected is 0.3.0, and the four 0.3.0 release candidates share the flaws);
-> the fixed version is 0.3.3. `v0.3.1` and `v0.3.2` were incomplete,
-> unsupported release attempts: they have no completed GitHub release or
-> signed release artifacts, and their container image tags must not be used.
-> Upgrade to v0.3.3.
+> the fixed version is 0.3.3, and 0.3.4 and 0.3.5 contain the same fixes.
+> `v0.3.1` and `v0.3.2` were incomplete, unsupported release attempts: they
+> have no completed GitHub release or signed release artifacts, and their
+> container image tags must not be used.
+> Upgrade to v0.3.5 and recompile compiled `.encompute` artifacts (see the
+> [0.3.5 release notes](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/release-notes-0.3.5.md)).
 >
 > **`main` is unreleased development** (version `0.4.0-rc.1` in the source;
 > there is no `v0.4.*` tag or release). Its control-plane security work is
-> still in progress and it is not production-ready.
-
-You write ordinary Python and mark which values are secret. Encompute encrypts
-them, runs the program on a machine that never holds the key, and checks the
-answer against plain Python.
+> still in progress and it is not production-ready. It does not yet contain
+> the fixes that v0.3.3 and v0.3.5 made for the advisories above: build and
+> deploy v0.3.5, not `main`. The v0.3.3 fixes are being ported to `main`.
 
 ## Who it is for
 
@@ -100,24 +161,40 @@ privacy): added noise that limits what published results reveal about any
 one person. **TEE** (trusted execution environment): hardware that can prove
 what software it runs.
 
+## Install
+
+Encompute is on PyPI. The wheels include OpenFHE, so no compiler is needed.
+They require Python 3.11 or later, on macOS (Apple silicon) or on Linux x86_64
+with glibc 2.28 or later.
+
+```sh
+pip install "encompute==0.3.5" numpy
+```
+
+The macOS wheel on PyPI is the same file as the signed wheel of the
+[v0.3.5 release](https://github.com/BAder82t/Encompute/releases/tag/v0.3.5).
+The Linux wheel on PyPI is built from the same tag for glibc 2.28; the
+release's own Linux wheel needs glibc 2.38. Each file on PyPI has a provenance
+attestation showing that this repository's `pypi` workflow uploaded it. To
+check the signed release files, see [verifying a release](docs/verify-release.md).
+To build from source, see [building from source](docs/guide/build.md).
+
 ## Try it in five minutes
 
-You need Python 3.11 or later. This installs the released package (macOS on
-Apple silicon shown; the [v0.3.3 release](https://github.com/BAder82t/Encompute/releases/tag/v0.3.3)
-has a wheel for Linux x86_64 too; [verify what you download](docs/verify-release.md)) and runs the starter,
+You need Python 3.11 or later on macOS (Apple silicon) or Linux x86_64. This
+installs the released package from PyPI and runs the starter,
 [example 00](examples/00_hello_encrypted/). The clone supplies the example
-script (it is on `main`; the v0.3.3 tag does not have it); the package you
-run is the v0.3.3 wheel:
+script (it is on `main`; the v0.3.5 tag does not have it); the package you
+run is the 0.3.5 release:
 
 ```sh
 git clone https://github.com/BAder82t/Encompute && cd Encompute
 python3 -m venv .hello && . .hello/bin/activate
-gh release download v0.3.3 -R BAder82t/Encompute -p 'encompute-0.3.3-cp311-abi3-macosx_11_0_arm64.whl'
-pip install ./encompute-0.3.3-cp311-abi3-macosx_11_0_arm64.whl
+pip install "encompute==0.3.5"
 examples/00_hello_encrypted/run.sh
 ```
 
-Real output from that wheel (sizes and timings vary from run to run; the
+Real output from the v0.3.3 wheel (sizes and timings vary from run to run; the
 last step, three refusals of unsafe actions, is left out here):
 
 ```text
@@ -154,6 +231,28 @@ never saw them in the clear, and decrypted. The scoring side held no secret
 key.
 The example's README explains each step and what it does not show.
 
+Tried it? Tell us what broke in the
+[call for testing](https://github.com/BAder82t/Encompute/issues/57): install
+problems, results that differ from this page, or unclear docs. Report
+security problems privately, as [SECURITY.md](SECURITY.md) explains.
+
+## What it costs
+
+Encrypted computation is slow and the numbers below are taken from one M3 Max
+laptop from Apple with 14 cores. The workloads for AI were measured using tiny
+models only and these numbers would not say how a production-size model would
+perform.
+
+| Workload | Backend | Evaluation | Evaluation keys |
+|---|---|---|---|
+| Logistic regression, 32 features | OpenFHE CKKS | 302 ms | 45 MiB |
+| 128×128 matrix–vector | OpenFHE CKKS | 94 ms | 17 MiB |
+| Exact eligibility rule (381 gates) | OpenFHE BinFHE | 31.1 s on 1 worker, 7.8 s on 8 | 525 MiB |
+| Hugging Face BERT + PEFT, 20 rounds | SecAgg + DP, mock TEE | 62.6 s total | n/a |
+
+The full tables and the commands to reproduce them are in
+[performance](docs/performance.md) and [benchmarks](docs/benchmarks.md).
+
 ## Pick your path
 
 | You are | Read | Then run |
@@ -177,25 +276,29 @@ has a table by goal. All topics are in the [guide](docs/guide/README.md):
 
 ## Status and support
 
-**Stable:** `v0.3.3`, the current supported release. It includes the
+**Stable:** `v0.3.5`, the current supported release. It includes the
 confidential-computation compiler and runtime, OpenFHE-backed encrypted
 execution, secure aggregation, differential privacy, trust and evidence
-machinery, confidential fine-tuning, the documented 0.3 support surface, and
-the control-plane fixes described in the security advisory
-[GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp).
+machinery, confidential fine-tuning, the documented 0.3 support surface, the
+control-plane fixes (made in v0.3.3) described in the security advisory
+[GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp),
+and the `aggregate join` privacy-budget fix (made in v0.3.5) described in the
+security advisory
+[GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq).
 The documentation that matches it is at the
-[`v0.3.3` tag](https://github.com/BAder82t/Encompute/tree/v0.3.3) (for
+[`v0.3.5` tag](https://github.com/BAder82t/Encompute/tree/v0.3.5) (for
 example its
-[deployment guide](https://github.com/BAder82t/Encompute/blob/v0.3.3/docs/deployment.md)
-and [release notes](https://github.com/BAder82t/Encompute/blob/v0.3.3/docs/release-notes-0.3.3.md)).
-`v0.3.0` and the 0.3.0 release candidates are affected by the advisory;
+[deployment guide](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/deployment.md)
+and [release notes](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/release-notes-0.3.5.md)).
+Every earlier 0.3 version is affected by GHSA-j974-rrjp-mqwq, and `v0.3.0` and
+the 0.3.0 release candidates also by GHSA-rm8x-939m-3fgp;
 `v0.3.1` and `v0.3.2` are not supported (see the notice at the top).
 
 **Development (`main`, unreleased):** additionally contains work in progress
 for governed cross-organization computation: purpose-bound authorization,
 organization-controlled governance keys, revocation, multi-owner key custody,
 governance lineage and event logging, privacy-budget governance, and hardened
-production deployment infrastructure. None of it is part of `v0.3.3`. Its
+production deployment infrastructure. None of it is part of `v0.3.5`. Its
 security remediation is not finished, so do not treat it as a stable or
 production-ready release, and do not follow its 0.4 migration material on a
 0.3.x deployment. Pages in this repository that describe it say so.
@@ -203,21 +306,24 @@ production-ready release, and do not follow its 0.4 migration material on a
 What is supported, what is a subset, and what is experimental, research only
 or unsupported is in the [support matrix](docs/support-matrix.md), with a short
 [summary](docs/guide/status-summary.md). Also: [known limitations](KNOWN_LIMITATIONS.md),
-[release notes for v0.3.3](https://github.com/BAder82t/Encompute/blob/v0.3.3/docs/release-notes-0.3.3.md), [changelog](CHANGELOG.md),
+[release notes for v0.3.5](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/release-notes-0.3.5.md), [changelog](CHANGELOG.md),
 [threat model](docs/threat-model.md), [security findings](docs/security-findings.md),
 [repository layout](docs/guide/layout.md) and [roadmap](docs/guide/roadmap.md).
 
-Security: see the advisory
+Security: see the advisories
+[GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq)
+and
 [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
-and [SECURITY.md](SECURITY.md) (reporting and supported versions). The
-advisory credits the maintainers' internal review, which was AI-assisted and
-is not an independent audit. Internal reviews, assurance suites and test
+and [SECURITY.md](SECURITY.md) (reporting and supported versions). Both fixes
+come from the maintainers' internal review, which was AI-assisted and is not an
+independent audit. Internal reviews, assurance suites and test
 matrices in this repository are not independent external audits. Earlier
 documents describe a review of 0.3.0-rc.3 as independent or external; those
 descriptions are kept as history and have not been re-verified. Findings from
 earlier reviews are kept in [docs/security-findings.md](docs/security-findings.md).
-v0.3.3 has documented residual limits: see [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)
-and the advisory's "What 0.3.3 does not fix".
+v0.3.5 has the documented residual limits of v0.3.3, plus those its own fix
+leaves (in its release notes): see [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)
+and the GHSA-rm8x advisory's "What 0.3.3 does not fix".
 
 ## License
 
@@ -225,3 +331,7 @@ AGPL-3.0-only, with commercial licenses available: see [LICENSING.md](LICENSING.
 Encompute statically links OpenFHE (BSD 2-Clause); research builds with the
 `research-tfhe-rs` feature also link TFHE-rs (BSD-3-Clause-Clear, plus Zama's patent
 terms); see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Pull requests from external contributors cannot be merged until a contributor
+license agreement is published, but issues are welcome
+([CONTRIBUTING.md](CONTRIBUTING.md)).

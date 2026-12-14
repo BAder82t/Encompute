@@ -25,19 +25,17 @@ the inputs. The client holds the secret key and is trusted.
 
 ## Run it
 
-You need Python 3.11 or later and the Python package from the release. In a
-fresh virtual environment (macOS on Apple silicon shown; on Linux x86_64
-use the `manylinux` wheel of the same release):
+You need Python 3.11 or later on macOS (Apple silicon) or Linux x86_64, and
+the Python package from PyPI. In a fresh virtual environment:
 
 ```sh
 git clone https://github.com/BAder82t/Encompute && cd Encompute
 python3 -m venv hello-env && . hello-env/bin/activate
-gh release download v0.3.3 -R BAder82t/Encompute -p 'encompute-0.3.3-cp311-abi3-macosx_11_0_arm64.whl'
-pip install ./encompute-0.3.3-cp311-abi3-macosx_11_0_arm64.whl
+pip install "encompute==0.3.5"
 examples/00_hello_encrypted/run.sh
 ```
 
-Check the download first if you like: [docs/verify-release.md](../../docs/verify-release.md).
+The signed files of each release can be checked with [docs/verify-release.md](../../docs/verify-release.md).
 The package needs nothing else. From a source checkout, `maturin develop
 --features openfhe` gives the same thing. Without OpenFHE the script runs
 in mock mode and says that nothing was encrypted.

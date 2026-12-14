@@ -271,8 +271,10 @@ if any appears.
 
 Base-image OS packages: a Debian package with **no fixed version in the
 distribution** is reported, not blocking; there is nothing to upgrade to.
-Fixed ones block like everything else and are resolved by refreshing the
-base-image digest. Every RC re-pulls and re-pins the digests.
+Fixed ones block like everything else. Every RC re-pulls and re-pins the
+digests, and the runtime stage of every image runs `apt-get upgrade`: Debian
+12 is oldstable, and its security fixes are in `oldstable-security` long
+before they reach the base images, so a new digest alone does not clear them.
 
 `deny.toml` ignores no advisory. It ignored `RUSTSEC-2023-0071` (`rsa`,
 public-key use only) until jsonwebtoken 12 brought `rsa` 0.10, which the
@@ -308,8 +310,8 @@ so the scanners cannot. For every release:
 The ML stack pins (torch 2.3, transformers 4.46, peft 0.12) are what the
 confidential training image and every model package bind; moving them
 changes the image digest and the package format, so it is not a release-branch
-change. It is the first item for 0.4, and the exceptions expire on
-2026-12-31 to force it.
+change. It is the first item for 0.4, and the exceptions, checked again on
+2026-12-11, expire on 2027-03-29 to force it.
 
 ## SBOMs
 
@@ -467,8 +469,46 @@ arm64, Apple clang 21:
 - **Linux binaries need glibc 2.39** (built on Ubuntu 24.04). The images
   are unaffected (built on Debian 12 inside the image).
 
+## PyPI
+
+The Python SDK is uploaded to PyPI by the `pypi` workflow
+(`.github/workflows/pypi.yml`). The workflow is started manually using the
+tag of a release that is already published on GitHub. It never runs on a
+push or a tag. It will refuse a release candidate.
+
+Two wheels are uploaded and the macOS wheel is the signed wheel from the
+GitHub release, byte for byte. The workflow verifies its Sigstore signature
+before using it. The Linux wheel is built again from the same tag in the
+manylinux_2_28 image using `scripts/release/build-manylinux-wheel.sh`. This
+is needed since the Linux wheel for the release is built in Ubuntu 24.04 and
+needs glibc 2.38. Ubuntu 22.04, Debian 12, and Colab do not have it.
+
+Therefore, the Linux wheel on PyPI is not the same file as the Linux wheel
+for the GitHub release. It is built from the same commit with the same
+pinned OpenFHE and build environment using the same hashed maturin. Before
+uploading, it is installed in two clean containers where it is used to run
+an encrypted CKKS evaluation. It also has to pass the commercial dependency
+audit.
+
+```sh
+gh workflow run pypi.yml -f tag=v0.3.3                  # dry run
+gh workflow run pypi.yml -f tag=v0.3.3 -f publish=true  # upload, after approval
+```
+
+If we don't have `publish=true` we will just do a dry run and upload
+nothing. However, if we have `publish=true` the upload will wait for
+approval in the `pypi` environment. The upload uses PyPI trusted publishing
+and there is no need to store a token. A file on PyPI cannot be replaced and
+a version can only be uploaded once.
+
+The one-time setup is a trusted publisher on PyPI for the project
+`encompute` (owner `BAder82t`, repository `Encompute`, workflow `pypi.yml`,
+environment `pypi`) and a `pypi` environment in the repository settings with
+a required reviewer.
+
 ## What stays manual
 
+- Starting the `pypi` workflow and approving its upload.
 - Approving `security/exceptions.toml` and signing the OpenFHE review.
 - The live Confidential Space checks (training with real attestation, key
   release), which need a GCP project.

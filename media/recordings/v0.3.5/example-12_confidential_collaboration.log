@@ -1,0 +1,128 @@
+# capture: examples/12_confidential_collaboration/run.sh
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl, encompute-0.3.5-macos-arm64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Darwin arm64; Apple M3 Max; 14 cores
+# python: 3.12.11
+# torch: 2.15.0
+# started: 2026-12-13T12:10:54Z
+
+
+== 1. Declare parties, assets and policies ==
+DEVELOPMENT ONLY: mock evidence protects nothing
+Assets
+────────────────────────────────────────────────
+  base-model
+    kind          model
+    owners        modelco
+    may learn it  nobody
+    purposes      disease-model
+    release       never
+  patients-a
+    kind          dataset
+    owners        hospital-a
+    may learn it  nobody
+    purposes      disease-model
+    release       never
+  patients-b
+    kind          dataset
+    owners        hospital-b
+    may learn it  nobody
+    purposes      disease-model
+    release       never
+  patients-c
+    kind          dataset
+    owners        hospital-c
+    may learn it  nobody
+    purposes      disease-model
+    release       never
+  update-a
+    kind          gradient
+    owners        hospital-a
+    may learn it  modelco
+    purposes      disease-model
+    release       aggregate_only
+    privacy unit  patient (epsilon 3 delta 1e-6)
+  update-b
+    kind          gradient
+    owners        hospital-b
+    may learn it  modelco
+    purposes      disease-model
+    release       aggregate_only
+    privacy unit  patient (epsilon 3 delta 1e-6)
+  update-c
+    kind          gradient
+    owners        hospital-c
+    may learn it  modelco
+    purposes      disease-model
+    release       aggregate_only
+    privacy unit  patient (epsilon 3 delta 1e-6)
+  aggregate model_update (gradient)
+    kind          gradient
+    derived from  update-a + update-b + update-c
+    owners        hospital-a, hospital-b, hospital-c
+    may learn it  modelco
+    purposes      disease-model
+    release       allowed_parties
+    goes to       modelco
+
+
+== 2. Plan: Encompute chooses the mechanisms ==
+Selected mechanisms
+────────────────────────────
+train:patients-a
+  mock TEE, confidential compute (mock, mock) + attestation (mock) + attestation-gated key release
+  estimated 91000 ms
+train:patients-b
+  mock TEE, confidential compute (mock, mock) + attestation (mock) + attestation-gated key release
+  estimated 91000 ms
+train:patients-c
+  mock TEE, confidential compute (mock, mock) + attestation (mock) + attestation-gated key release
+  estimated 91000 ms
+aggregate:model_update
+  across the parties, secure aggregation (threshold 3, colluding ≤ 1) + differential privacy (discrete Gaussian, noise 6.0, clip 1.0) + attestation (mock)
+  estimated 1755 ms
+
+ALL TRUST REQUIREMENTS SATISFIED
+(the only TEE here is development mock attestation: it protects nothing,
+ but every check below is the one a real TEE's evidence goes through)
+
+== 3. Owners approve the program ==
+hospital-a approves program 7de9170f95a61972 for patients-a
+hospital-a approves program 7de9170f95a61972 for update-a
+hospital-b approves program 7de9170f95a61972 for patients-b
+hospital-b approves program 7de9170f95a61972 for update-b
+hospital-c approves program 7de9170f95a61972 for patients-c
+hospital-c approves program 7de9170f95a61972 for update-c
+
+== 4. ModelCo's key broker releases the model key only to the attested workload ==
+Key           base-model v1 from modelco: RECEIVED (32 bytes, sealed to this session)
+Record        attestation.json (attestation 9db95d08708c79a7)
+
+== 5. Secure aggregation with differential privacy (attested coordinator) ==
+3 CONTRIBUTION ACCEPTED (only the aggregate is released)
+AGGREGATION COMPLETE
+AGGREGATION RECEIPT VERIFIED
+
+== 6. One trust report over all of it ==
+TRUST REPORT
+bundle e49c607778ef84f7
+
+Evidence                VERIFIED
+Program                 VERIFIED
+Policy                  VERIFIED
+Plan                    SATISFIED
+Owner authorization     AUTHORIZED
+Workload                ATTESTED
+Private aggregation     VERIFIED
+Privacy budget          SATISFIED
+Execution               NOT PRESENT
+Training                NOT PRESENT
+Lineage                 COMPLETE
+
+RESULT
+TRUST REQUIREMENTS SATISFIED
+PLAN SATISFIED BY OBSERVED EXECUTION
+
+# exit: 0
+# finished: 2026-12-13T12:10:58Z

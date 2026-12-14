@@ -1,0 +1,155 @@
+/* Encompute motion design system.
+ * One stage, one palette, one type scale. Every scene builds on these. */
+
+@font-face {
+  font-family: "Inter";
+  src: url("../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2") format("woff2-variations");
+  font-weight: 100 900;
+  font-display: block;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-400-normal.woff2") format("woff2");
+  font-weight: 400;
+  font-display: block;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("../node_modules/@fontsource/jetbrains-mono/files/jetbrains-mono-latin-600-normal.woff2") format("woff2");
+  font-weight: 600;
+  font-display: block;
+}
+
+:root {
+  --bg: #060B18;
+  --bg-2: #0A1224;
+  --surface: rgba(148, 163, 184, 0.045);
+  --surface-2: rgba(148, 163, 184, 0.075);
+  --line: rgba(148, 163, 184, 0.16);
+  --line-2: rgba(148, 163, 184, 0.28);
+  --text: #F8FAFC;
+  --text-2: #A9B4C6;
+  --text-3: #8591A8;
+  --cyan: #22D3EE;
+  --cyan-soft: rgba(34, 211, 238, 0.14);
+  --violet: #8B5CF6;
+  --violet-soft: rgba(139, 92, 246, 0.16);
+  --green: #34D399;
+  --green-soft: rgba(52, 211, 153, 0.13);
+  --red: #F87171;
+  --red-soft: rgba(248, 113, 113, 0.13);
+  --amber: #FBBF24;
+  --logo-cyan: #00C4E8;
+  --logo-violet: #7247EB;
+  --sans: "Inter", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, monospace;
+  --radius: 18px;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { background: var(--bg); overflow: hidden; }
+body { font-family: var(--sans); color: var(--text); -webkit-font-smoothing: antialiased; }
+
+#stage {
+  position: relative;
+  overflow: hidden;
+  background: var(--bg);
+  font-feature-settings: "cv11", "ss01", "tnum";
+}
+#stage.wide { width: 1920px; height: 1080px; }
+#stage.square { width: 1080px; height: 1080px; }
+
+/* Low-frequency light only: grain or noise would wreck GIF compression. */
+.glow {
+  position: absolute; border-radius: 50%; pointer-events: none;
+  filter: blur(90px); opacity: 0.55;
+}
+
+.abs { position: absolute; }
+.layer { position: absolute; inset: 0; }
+.center { display: flex; align-items: center; justify-content: center; }
+
+/* Type scale (px at 1920x1080; the README GIF shows it at ~0.45x). */
+.t-display { font-size: 92px; font-weight: 640; letter-spacing: -0.035em; line-height: 1.02; }
+.t-title   { font-size: 60px; font-weight: 620; letter-spacing: -0.03em; line-height: 1.08; }
+.t-h2      { font-size: 40px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.15; }
+.t-body    { font-size: 30px; font-weight: 450; letter-spacing: -0.01em; line-height: 1.35; color: var(--text-2); }
+.t-label   { font-size: 22px; font-weight: 560; letter-spacing: 0.08em; text-transform: uppercase; color: var(--text-3); }
+.t-small   { font-size: 22px; font-weight: 450; color: var(--text-3); line-height: 1.4; }
+.t-mono    { font-family: var(--mono); font-feature-settings: normal; }
+sup.x { font-family: var(--sans); font-size: .62em; vertical-align: .55em; margin-left: .06em; letter-spacing: 0; }
+.t-num     { font-variant-numeric: tabular-nums; font-feature-settings: "tnum"; }
+
+.c-cyan { color: var(--cyan); }
+.c-violet { color: var(--violet); }
+.c-green { color: var(--green); }
+.c-red { color: var(--red); }
+.c-dim { color: var(--text-2); }
+.c-faint { color: var(--text-3); }
+
+/* Panels */
+.panel {
+  position: absolute;
+  background: linear-gradient(180deg, rgba(148,163,184,0.06), rgba(148,163,184,0.025));
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 30px 80px -30px rgba(0,0,0,0.7), inset 0 1px 0 rgba(255,255,255,0.05);
+}
+.panel-head {
+  display: flex; align-items: center; gap: 14px;
+  height: 64px; padding: 0 26px;
+  border-bottom: 1px solid var(--line);
+  font-size: 22px; font-weight: 560; color: var(--text-2);
+  white-space: nowrap;
+}
+.dots { display: flex; gap: 9px; }
+.dots i { width: 13px; height: 13px; border-radius: 50%; background: rgba(148,163,184,0.22); display: block; }
+
+/* Pills and chips */
+.pill {
+  display: inline-flex; align-items: center; gap: 10px;
+  height: 46px; padding: 0 20px; border-radius: 999px;
+  border: 1px solid var(--line-2); background: var(--surface);
+  font-size: 22px; font-weight: 560; color: var(--text-2); white-space: nowrap;
+}
+.pill .dot { width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+.pill.cyan { color: var(--cyan); border-color: rgba(34,211,238,0.35); background: var(--cyan-soft); }
+.pill.violet { color: #B79CFF; border-color: rgba(139,92,246,0.4); background: var(--violet-soft); }
+.pill.green { color: var(--green); border-color: rgba(52,211,153,0.38); background: var(--green-soft); }
+.pill.red { color: var(--red); border-color: rgba(248,113,113,0.4); background: var(--red-soft); }
+
+/* Code */
+.code {
+  font-family: var(--mono); font-feature-settings: normal;
+  font-size: 27px; line-height: 1.62; color: #CBD5E1; white-space: pre;
+}
+.code .ln { display: block; }
+.code .k { color: #C4B5FD; }      /* keywords */
+.code .f { color: #7DD3FC; }      /* functions */
+.code .s { color: #86EFAC; }      /* strings */
+.code .n { color: #FCD34D; }      /* numbers */
+.code .c { color: #7F8CA3; }      /* comments */
+.code .d { color: #F0ABFC; }      /* decorators */
+.code .hl { color: var(--cyan); }
+
+/* Caption bar (bottom narrative line) */
+.caption {
+  position: absolute; left: 0; right: 0; bottom: 64px;
+  text-align: center; font-size: 34px; font-weight: 500; letter-spacing: -0.012em;
+  color: var(--text); white-space: nowrap;
+}
+.caption em { font-style: normal; color: var(--cyan); }
+
+/* Step rail */
+.rail { position: absolute; display: flex; gap: 10px; }
+.rail i { display: block; height: 4px; width: 44px; border-radius: 2px; background: rgba(148,163,184,0.18); overflow: hidden; position: relative; }
+.rail i b { position: absolute; inset: 0; background: var(--cyan); transform-origin: left center; }
+
+.tag {
+  font-size: 19px; font-weight: 600; letter-spacing: 0.1em; text-transform: uppercase;
+  padding: 7px 14px; border-radius: 8px; white-space: nowrap;
+  color: var(--text-3); border: 1px solid var(--line);
+}
+.tag.measured { color: var(--green); border-color: rgba(52,211,153,0.35); }
+.tag.concept { color: #B79CFF; border-color: rgba(139,92,246,0.35); }
+.tag.synthetic { color: var(--amber); border-color: rgba(251,191,36,0.35); }

@@ -52,9 +52,10 @@ only); the SBOM lists exactly what ships.
 - **Concurrent job starts no longer fail on a state-anchor race.** A typed
   conflict, one bound of three attempts, and no repeated side effects; see the
   changelog.
-- **Container base images:** the pinned Debian bases move to versions with the
-  fixed `perl-base` and `libpcre2-8-0`, and the training image moves to
-  `python:3.11.17-slim-bookworm`.
+- **Container base images:** the pinned Debian bases move to current digests,
+  the training image moves to `python:3.11.17-slim-bookworm`, and every
+  runtime stage runs `apt-get upgrade`, so the images take Debian 12's
+  security fixes from `oldstable-security`.
 - **Third-party notices** now cover the two source files derived from IBM's
   discrete-gaussian differential privacy code (Apache-2.0), with a checker.
 - **The test runner records provenance** (commit, tree, clean start and end) and

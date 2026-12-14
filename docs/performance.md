@@ -222,3 +222,4 @@ TDX VM.
 - Memory use of the AI workloads.
 - TFHE-rs is benchmarked in [benchmarks.md](benchmarks.md) for research
   comparison only. It is not a supported backend.
+- Trust Graph queries are quadratic in the number of records.

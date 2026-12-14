@@ -1,0 +1,88 @@
+{
+  "source": "examples/17_huggingface_peft",
+  "header": {
+    "encompute release": "v0.3.5 (encompute-0.3.5-cp311-abi3-manylinux_2_38_x86_64.whl, encompute-0.3.5-linux-x86_64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)",
+    "machine": "Linux x86_64;  VirtualApple @ 2.50GHz; 14 cores",
+    "started": "2026-12-13T12:27:45Z"
+  },
+  "model_class": "BertForSequenceClassification",
+  "model_note": "a tiny BERT written locally (no download), standing in for a pinned Hugging Face model",
+  "weights": "SAFETENSORS VERIFIED",
+  "remote_code": "DISABLED",
+  "framework": "Transformers 4.46, PEFT 0.12 (LoRA)",
+  "lora_rank": 4,
+  "adapter_params": 1090,
+  "targets": "query, value",
+  "rounds": 20,
+  "privacy": "patient (DP-SGD: per-patient clip 1.0, Poisson sampling 0.05, noise 1.2, rdp-poisson-zw2019)",
+  "sampling": 0.05,
+  "delta": "1e-6",
+  "noise": 1.2,
+  "clip": 1.0,
+  "threshold": 2,
+  "hospitals": [
+    {
+      "name": "hospital-a",
+      "notes": 4040,
+      "records": 4120,
+      "patients": 2000
+    },
+    {
+      "name": "hospital-b",
+      "notes": 4040,
+      "records": 4120,
+      "patients": 2000
+    }
+  ],
+  "epsilon": [
+    {
+      "asset": "notes-a",
+      "used": 2.57,
+      "budget": 3.0
+    },
+    {
+      "asset": "notes-b",
+      "used": 2.57,
+      "budget": 3.0
+    }
+  ],
+  "accuracy_before": 0.792,
+  "accuracy_after": 0.982,
+  "development_attestation": true,
+  "export": "EXPORT PERMITTED",
+  "peft_logit_diff": "9.5e-07",
+  "attacks": 22,
+  "attacks_result": "ALL ATTACKS FAILED CLOSED",
+  "rounds_complete": 20,
+  "projected_epsilon": 2.573,
+  "affords_rounds": 33,
+  "preview_result": "WITHIN BUDGET",
+  "finetune_checks": [
+    [
+      "Model protection",
+      "SATISFIED"
+    ],
+    [
+      "Dataset protection",
+      "SATISFIED"
+    ],
+    [
+      "Gradient protection",
+      "SATISFIED"
+    ],
+    [
+      "Privacy budget",
+      "SATISFIED"
+    ],
+    [
+      "Workload identity",
+      "VERIFIED"
+    ],
+    [
+      "Aggregation",
+      "VERIFIED"
+    ]
+  ],
+  "dataset_protection": "datasets never leave their owners' workers",
+  "trust_result": "TRUST REQUIREMENTS SATISFIED"
+}

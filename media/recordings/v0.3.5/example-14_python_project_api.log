@@ -1,0 +1,177 @@
+# capture: examples/14_python_project_api/run.sh
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl, encompute-0.3.5-macos-arm64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Darwin arm64; Apple M3 Max; 14 cores
+# python: 3.12.11
+# torch: 2.15.0
+# started: 2026-12-13T12:10:58Z
+
+
+== Plan, train, and fail closed ==
+ENCOMPUTE PLAN
+encplan1:1e9c82575debc17e77aa9c685cf1af481105baefb42389bf3246f234ffb2db96
+profile standard (confidentiality, purpose and release policies enforced; aggregate-only assets through secure aggregation; differential privacy wherever a budget is declared; signed receipts for every execution)
+
+Requirements
+────────────────────────────
+alice-data
+  alice-data hidden from bob
+  alice-data used only for "demo"
+bob-data
+  bob-data hidden from alice
+  bob-data used only for "demo"
+everything
+  every execution leaves signed evidence
+gradient-alice-data
+  gradient-alice-data hidden from bob
+  gradient-alice-data hidden from the compute host
+  gradient-alice-data revealed only inside the aggregate update
+  gradient-alice-data used only for "demo"
+  gradient-alice-data: record-level privacy, ε ≤ 3.0, δ ≤ 1e-6
+gradient-bob-data
+  gradient-bob-data hidden from the compute host
+  gradient-bob-data revealed only inside the aggregate update
+  gradient-bob-data used only for "demo"
+  gradient-bob-data: record-level privacy, ε ≤ 3.0, δ ≤ 1e-6
+update
+  update: at least 2 contributors
+
+Selected mechanisms
+────────────────────────────
+aggregate:update
+  across the parties, secure aggregation (threshold 2, colluding ≤ 0) + differential privacy (discrete Gaussian, noise 12.0, clip 1.0)
+  estimated 705 ms
+
+Why
+────────────────────────────
+Requirement   alice-data hidden from bob
+Satisfied by  policy enforcement
+Reason        the compiler proved no output reveals alice-data to bob, and no step reading it runs at bob
+
+Requirement   bob-data hidden from alice
+Satisfied by  policy enforcement
+Reason        the compiler proved no output reveals bob-data to alice, and no step reading it runs at alice
+
+Requirement   gradient-alice-data hidden from bob
+Satisfied by  policy enforcement
+Reason        the compiler proved no output reveals gradient-alice-data to bob, and no step reading it runs at bob
+
+Requirement   alice-data used only for "demo"
+Satisfied by  policy enforcement + owner authorization
+Reason        the compiler checked alice-data is used only for "demo"; its owners approve this program for that purpose
+Evidence      OwnerAuthorization
+
+Requirement   bob-data used only for "demo"
+Satisfied by  policy enforcement + owner authorization
+Reason        the compiler checked bob-data is used only for "demo"; its owners approve this program for that purpose
+Evidence      OwnerAuthorization
+
+Requirement   gradient-alice-data used only for "demo"
+Satisfied by  policy enforcement + owner authorization
+Reason        the compiler checked gradient-alice-data is used only for "demo"; its owners approve this program for that purpose
+Evidence      OwnerAuthorization
+
+Requirement   gradient-bob-data used only for "demo"
+Satisfied by  policy enforcement + owner authorization
+Reason        the compiler checked gradient-bob-data is used only for "demo"; its owners approve this program for that purpose
+Evidence      OwnerAuthorization
+
+Requirement   gradient-alice-data: record-level privacy, ε ≤ 3.0, δ ≤ 1e-6
+Satisfied by  policy enforcement
+Reason        the compiler proved every release of gradient-alice-data passes a privacy mechanism
+
+Requirement   gradient-bob-data: record-level privacy, ε ≤ 3.0, δ ≤ 1e-6
+Satisfied by  policy enforcement
+Reason        the compiler proved every release of gradient-bob-data passes a privacy mechanism
+
+Requirement   every execution leaves signed evidence
+Satisfied by  signed receipts
+Reason        every execution, aggregation and release issues a signed receipt
+
+Requirement   gradient-alice-data hidden from the compute host
+Satisfied by  secure aggregation (threshold 2, colluding ≤ 0) + differential privacy (discrete Gaussian, noise 12.0, clip 1.0)
+Reason        gradient-alice-data leaves its owner only masked; the coordinator unmasks the sum alone
+Evidence      AggregationReceipt, PrivacyReceipt
+
+Requirement   gradient-bob-data hidden from the compute host
+Satisfied by  secure aggregation (threshold 2, colluding ≤ 0) + differential privacy (discrete Gaussian, noise 12.0, clip 1.0)
+Reason        gradient-bob-data leaves its owner only masked; the coordinator unmasks the sum alone
+Evidence      AggregationReceipt, PrivacyReceipt
+
+Requirement   gradient-alice-data revealed only inside the aggregate update
+Satisfied by  secure aggregation (threshold 2, colluding ≤ 0) + differential privacy (discrete Gaussian, noise 12.0, clip 1.0)
+Reason        the only release boundary for gradient-alice-data is the aggregation of update, with threshold 2
+Evidence      AggregationReceipt, PrivacyReceipt
+
+Requirement   gradient-bob-data revealed only inside the aggregate update
+Satisfied by  secure aggregation (threshold 2, colluding ≤ 0) + differential privacy (discrete Gaussian, noise 12.0, clip 1.0)
+Reason        the only release boundary for gradient-bob-data is the aggregation of update, with threshold 2
+Evidence      AggregationReceipt, PrivacyReceipt
+
+Requirement   gradient-alice-data: record-level privacy, ε ≤ 3.0, δ ≤ 1e-6
+Satisfied by  secure aggregation (threshold 2, colluding ≤ 0) + differential privacy (discrete Gaussian, noise 12.0, clip 1.0)
+Reason        every release of the aggregate adds discrete Gaussian noise and is charged to gradient-alice-data's ledger
+Evidence      AggregationReceipt, PrivacyReceipt
+
+Requirement   gradient-bob-data: record-level privacy, ε ≤ 3.0, δ ≤ 1e-6
+Satisfied by  secure aggregation (threshold 2, colluding ≤ 0) + differential privacy (discrete Gaussian, noise 12.0, clip 1.0)
+Reason        every release of the aggregate adds discrete Gaussian noise and is charged to gradient-bob-data's ledger
+Evidence      AggregationReceipt, PrivacyReceipt
+
+Requirement   update: at least 2 contributors
+Satisfied by  secure aggregation (threshold 2, colluding ≤ 0) + differential privacy (discrete Gaussian, noise 12.0, clip 1.0)
+Reason        the round aborts and releases nothing with fewer than 2 parties
+Evidence      AggregationReceipt, PrivacyReceipt
+
+Evidence required
+────────────────────────────
+OwnerAuthorization
+AggregationReceipt
+PrivacyReceipt
+
+RESULT
+ALL TRUST REQUIREMENTS SATISFIED
+(estimated 705 ms in total; estimates, not guarantees)
+
+
+== Training with a (development) TEE available ==
+Selected mechanisms
+────────────────────────────
+train:alice-data
+  mock TEE, confidential compute (mock, mock) + attestation (mock) + attestation-gated key release
+  estimated 91000 ms
+train:bob-data
+  mock TEE, confidential compute (mock, mock) + attestation (mock) + attestation-gated key release
+  estimated 91000 ms
+aggregate:update
+  across the parties, secure aggregation (threshold 2, colluding ≤ 0) + differential privacy (discrete Gaussian, noise 12.0, clip 1.0)
+  estimated 705 ms
+RESULT
+ALL TRUST REQUIREMENTS SATISFIED
+(estimated 182705 ms in total; estimates, not guarantees)
+
+== The same training with no TEE ==
+PlanningFailed ENC2401
+No valid mechanism
+────────────────────────────
+train:alice-data
+  - at alice, local execution at alice: alice may not read everything train:alice-data reads
+  - at bob, local execution at bob: bob would run a step reading alice-data
+  - at modelco, local execution at modelco: modelco would run a step reading alice-data
+  - ordinary host, FHE (CKKS, openfhe): general training is not supported under FHE
+train:bob-data
+  - at alice, local execution at alice: alice would run a step reading base-model
+  - at bob, local execution at bob: bob would run a step reading base-model
+  - at modelco, local execution at modelco: modelco may not read everything train:bob-data reads
+  - ordinary host, FHE (CKKS, openfhe): general training is not supported under FHE
+RESULT
+PLANNING FAILED
+No execution plan satisfies the policy; no requirement was weakened.
+
+== The mock TEE without allow_development ==
+PlanningFailed ENC2401
+- mock TEE, confidential compute (mock, mock) + attestation (mock) + attestation-gated key release: mock is development-only attestation
+
+# exit: 0
+# finished: 2026-12-13T12:10:59Z

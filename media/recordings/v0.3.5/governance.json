@@ -1,0 +1,134 @@
+{
+  "sources": {
+    "run": "examples/10_trust_graph",
+    "purpose": "examples/06_confidentiality_policy",
+    "budget": "examples/09_differential_privacy"
+  },
+  "header": {
+    "encompute release": "v0.3.5 (encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl, encompute-0.3.5-macos-arm64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)",
+    "machine": "Darwin arm64; Apple M3 Max; 14 cores",
+    "started": "2026-12-13T12:10:49Z"
+  },
+  "program": "04b73e45ec522090",
+  "approvals": [
+    {
+      "owner": "hospital-a",
+      "asset": "gradient-a"
+    },
+    {
+      "owner": "hospital-b",
+      "asset": "gradient-b"
+    },
+    {
+      "owner": "hospital-c",
+      "asset": "gradient-c"
+    }
+  ],
+  "mechanism": "secure aggregation (threshold 3, colluding ≤ 2) + differential privacy (discrete Gaussian, noise 6.0, clip 1.0)",
+  "plan_result": "ALL TRUST REQUIREMENTS SATISFIED",
+  "contributors": "hospital-a, hospital-b, hospital-c",
+  "minimum": "3 (threshold 3, private against 2 colluding)",
+  "epsilon_spent": 1.558066602278788,
+  "epsilon_budget": 3.0,
+  "trust_report": [
+    {
+      "check": "Evidence",
+      "status": "VERIFIED"
+    },
+    {
+      "check": "Program",
+      "status": "VERIFIED"
+    },
+    {
+      "check": "Policy",
+      "status": "VERIFIED"
+    },
+    {
+      "check": "Plan",
+      "status": "SATISFIED"
+    },
+    {
+      "check": "Owner authorization",
+      "status": "AUTHORIZED"
+    },
+    {
+      "check": "Workload",
+      "status": "NOT PRESENT"
+    },
+    {
+      "check": "Private aggregation",
+      "status": "VERIFIED"
+    },
+    {
+      "check": "Privacy budget",
+      "status": "SATISFIED"
+    },
+    {
+      "check": "Execution",
+      "status": "NOT PRESENT"
+    },
+    {
+      "check": "Training",
+      "status": "NOT PRESENT"
+    },
+    {
+      "check": "Lineage",
+      "status": "COMPLETE"
+    }
+  ],
+  "trust_result": "TRUST REQUIREMENTS SATISFIED",
+  "revoked": {
+    "status": "FAILED",
+    "reason": "gradient-a: no valid authorization from hospital-a for program:04b73e45ec522090.."
+  },
+  "purpose_refused": {
+    "code": "ENC1903",
+    "message": "asset patients cannot be used for purpose \"marketing\": it allows only disease-training"
+  },
+  "ledger_rounds": [
+    {
+      "round": 1,
+      "status": "PERMITTED",
+      "eps_round": 0.741,
+      "spent": 0.741,
+      "budget": 1.8
+    },
+    {
+      "round": 2,
+      "status": "PERMITTED",
+      "eps_round": 0.332,
+      "spent": 1.074,
+      "budget": 1.8
+    },
+    {
+      "round": 3,
+      "status": "PERMITTED",
+      "eps_round": 0.261,
+      "spent": 1.335,
+      "budget": 1.8
+    },
+    {
+      "round": 4,
+      "status": "PERMITTED",
+      "eps_round": 0.224,
+      "spent": 1.558,
+      "budget": 1.8
+    },
+    {
+      "round": 5,
+      "status": "PERMITTED",
+      "eps_round": 0.2,
+      "spent": 1.758,
+      "budget": 1.8
+    }
+  ],
+  "ledger_denied": {
+    "round": 6,
+    "code": "ENC2201",
+    "message": "RELEASE DENIED: asset gradient-a has spent epsilon 1.7583 of 1.8; this release would bring it to 1.9409 (delta 1e-6)"
+  },
+  "ledger_reset": {
+    "code": "ENC2202",
+    "message": "asset gradient-a's ledger: the ledger has 0 entries but 10 were already seen: it was rolled back or reset"
+  }
+}

@@ -1,0 +1,115 @@
+# capture: source/capture_flagship.py
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl, encompute-0.3.5-macos-arm64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Darwin arm64; Apple M3 Max; 14 cores
+# python: 3.12.11
+# torch: 2.15.0
+# started: 2026-12-13T12:09:14Z
+
+reference (plaintext) 0.711375
+encrypted (CKKS)      0.711288
+absolute error        8.72e-05 (declared precision 1e-3)
+sampled inputs        100 encrypted cases, max error 3.71e-04, passed True
+Encompute execution plan
+
+Program
+────────────────────────────────────────────────
+  name                    score
+  program id              bf733e2872c9a60a
+
+Privacy
+────────────────────────────────────────────────
+  x                       encrypted vector<32> in [-1, 1]
+  out                     encrypted scalar (depends on x)
+  public                  2 public constants (weights, data)
+  evaluator can decrypt   no: it never receives the secret key
+  never return decrypted results to the evaluator (CKKS IND-CPA-D)
+
+Cryptography
+────────────────────────────────────────────────
+  scheme                  CKKS, OpenFHE 1.5.1
+  security                128-bit classical (log2 QP 416 of 438 allowed)
+  ring dimension          16384
+  slots                   32
+  scale                   2^36 (first modulus 43 bits)
+  multiplicative depth    7 (budget 7)
+
+Operations
+────────────────────────────────────────────────
+  ciphertext multiplies   14
+  plaintext multiplies    17
+  rotations               5 (5 keys)
+  bootstraps              0
+  total instructions      87
+  approximation           sigmoid over [-6.408, 6.008], degree 15, error 3.7e-4
+
+Verification
+────────────────────────────────────────────────
+  receipt                 supported (signed by the evaluator)
+  transcript              not available (CKKS plans are not transcribed yet)
+  proof backend           none
+  execution proof         NOT PRESENT (a receipt is a signed claim, not a proof)
+
+Accuracy (estimated)
+────────────────────────────────────────────────
+  target error            1.0e-3
+  estimate                5.6e-4 (approximation 3.7e-4 + CKKS noise 1.9e-4, heuristic)
+
+  run with --measure N for measured bytes, time, memory and error
+
+bench {"backend": "openfhe", "reps": 5, "keygen_ms": 904.915125, "encrypt_ms": 23.364334, "evaluate_ms": 103.964042, "decrypt_ms": 7.664708, "evaluation_key_bytes": 47202639, "request_bytes": 2099129, "response_bytes": 526191, "peak_rss_bytes": 539082752, "sizes_estimated": false, "semantics": "approximate", "ring_dim": 16384, "slots": 32, "depth": 7, "rotation_keys": 5}
+trusting evaluator enc-eval:7e95aa4e7c506b51f5715844e5f7f950a4e356a0c3c0f3246571657f72347895 on first use (pinned in /var/folders/_k/c1078dgx0ps49pn1lfhx2dwr0000gn/T/flagship-_is_5j9o/client/keys/evaluator.pub)
+remote: request 2050 KiB, response 513 KiB, keys uploaded 46096 KiB, evaluator 92.0 ms, round trip 524.4 ms
+Evaluator receipt       verified
+Execution proof         not present
+Encrypted result        accepted (receipt only)
+Execution Receipt
+
+Execution
+────────────────────────────────────────
+  ID              d486a40c-19da-48f3-980e-13638e76737d
+  Spec            encspec1:b5a098d8ef93a388
+  Program         bf733e2872c9a60a
+  Plan            beb4a2e9e7c56690
+  Parameters      4b0545e0a827d2f5
+  Key             fbb14c6adea77e23
+  Scheme          CKKS openfhe 1.5.1
+  Request         a887952937989a62
+  Output          b148db135c7bdf0c
+  Evidence        receipt only (no execution proof)
+
+Evaluator
+────────────────────────────────────────
+  ID              enc-eval:7e95aa4e7c506b51
+  Trusted         yes (--trust-evaluator)
+  Signature       VALID
+
+Bindings
+────────────────────────────────────────
+  Artifact        checked
+  Backend         checked
+  Evidence kind   checked
+  Key             checked
+  Request         checked
+  Response        checked
+  Transcript      checked
+
+Execution proof
+────────────────────────────────────────
+  Status          NOT PRESENT
+
+Workload attestation
+────────────────────────────────────────
+  Status          NOT ATTESTED (no attested workload)
+
+Receipt
+────────────────────────────────────────
+RECEIPT VERIFIED
+EXECUTION PROOF NOT PRESENT
+request envelope 2099641 bytes, response envelope 526191 bytes
+evaluator: {'role': 'evaluator', 'holds_secret_keys': False}; secret.key files in its directory: 0
+wrote <media>/recordings/v0.3.5/flagship.json
+
+# exit: 0
+# finished: 2026-12-13T12:09:32Z

@@ -1,0 +1,45 @@
+# capture: examples/09_differential_privacy/run.sh
+# encompute release: v0.3.5 (encompute-0.3.5-cp311-abi3-macosx_11_0_arm64.whl, encompute-0.3.5-macos-arm64.tar.gz; sha256 checked against https://github.com/BAder82t/Encompute/releases/download/v0.3.5/SHA256SUMS)
+# python sdk: 0.3.5
+# cli: encompute 0.3.5
+# machine: Darwin arm64; Apple M3 Max; 14 cores
+# python: 3.12.11
+# torch: 2.15.0
+# started: 2026-12-13T12:10:32Z
+
+
+== The policy: secure aggregation, then differential privacy ==
+Differential privacy  global_gradient
+────────────────────────────────────────────────
+  mechanism            discrete_gaussian (clip_norm 1, noise_multiplier 12)
+  budget               gradient-a: privacy unit patient, epsilon 1.8 delta 1e-6, one release costs epsilon 0.741; the budget affords 5 releases
+  budget               gradient-b: privacy unit patient, epsilon 1.8 delta 1e-6, one release costs epsilon 0.741; the budget affords 5 releases
+  budget               gradient-c: privacy unit patient, epsilon 1.8 delta 1e-6, one release costs epsilon 0.741; the budget affords 5 releases
+  unit bound           each party's whole contribution clipped to L2 norm 1; one privacy unit is charged as if it changed all of it (sensitivity 2 x clip_norm)
+  accounting           zCDP, composed across releases (CKS 2020)
+  runtime enforcement  ACTIVE (a hash-chained ledger per asset; the coordinator and each owner refuse releases over budget)
+  STATUS               SATISFIED
+
+== Rounds until the budget is spent (Hospital A's asset; B and C are the same) ==
+Round 1  PERMITTED  epsilon this round 0.741, spent 0.741 of 1.8
+Round 2  PERMITTED  epsilon this round 0.332, spent 1.074 of 1.8
+Round 3  PERMITTED  epsilon this round 0.261, spent 1.335 of 1.8
+Round 4  PERMITTED  epsilon this round 0.224, spent 1.558 of 1.8
+Round 5  PERMITTED  epsilon this round 0.200, spent 1.758 of 1.8
+Round 6  DENIED     error[ENC2201]: RELEASE DENIED: asset gradient-a has spent epsilon 1.7583 of 1.8; this release would bring it to 1.9409 (delta 1e-6)
+
+== Hospital A's ledger ==
+  Budget        epsilon 1.8  delta 1e-6
+  Consumed      epsilon 1.758  (rho 0.06951)
+  Remaining     epsilon 0.042
+
+== Restart: every process has exited; a new coordinator opens the same ledger ==
+Round 7  DENIED     error[ENC2201]: RELEASE DENIED: asset gradient-a has spent epsilon 1.7583 of 1.8; this release would bring it to 1.9409 (delta 1e-6)
+Budget after restart: unchanged (epsilon 1.758  (rho 0.06951))
+
+== Try breaking it: a coordinator with a fresh, empty ledger ==
+ATTACK   The coordinator resets the ledger to get a new budget
+REFUSED  error[ENC2202]: asset gradient-a's ledger: the ledger has 0 entries but 10 were already seen: it was rolled back or reset 
+
+# exit: 0
+# finished: 2026-12-13T12:10:48Z
