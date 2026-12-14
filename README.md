@@ -194,6 +194,13 @@ pip install "encompute==0.3.5"
 examples/00_hello_encrypted/run.sh
 ```
 
+Check the version first with `python3 --version`. If you have no other Python
+installed on Mac you will see that `python3` is Apple's Python 3.9. `pip` then
+just says "No matching distribution found for encompute==0.3.5". In this case
+we need to install a newer Python. We can do so for example by running
+`brew install python@3.13`. Then make the environment with it:
+`python3.13 -m venv .hello`.
+
 Real output from the v0.3.5 wheel on PyPI, run on an Apple silicon Mac (sizes
 and timings vary from run to run; the last step, three refusals of unsafe
 actions, is left out here):
