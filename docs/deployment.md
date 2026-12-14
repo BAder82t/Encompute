@@ -270,7 +270,10 @@ after. Every new protection below is opt-in, except the start-up warnings.
    start them. Without the options below, 0.3.6 reads and writes `--state`
    and `secret.key` as 0.3.5 does. `encompute migrate --check` now
    recognises a 0.3.5 `--state` (0.3.5 called it "not an Encompute
-   artifact") and never rewrites it.
+   artifact") and never rewrites it. 0.3.6 refuses a compiled artifact
+   (`.encompute`) of 0.3.5 with ENC1401: upgrade it with `encompute migrate
+   ARTIFACT --out DIR`, which keeps its keys valid when the program, plan and
+   parameters are unchanged (and refuses otherwise), or recompile it.
 3. Optional: anchor each party's `--state` with `aggregate join
    --state-anchor bao-kv:MOUNT` (or `file:PATH`, or `ENCOMPUTE_STATE_ANCHOR`).
    An anchored `--state` is written in a new format that 0.3.5 and 0.3.4

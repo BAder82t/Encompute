@@ -8,8 +8,8 @@ options, 0.3.6 reads and writes `--state` and `secret.key` as 0.3.5 does. No
 database schema or wire protocol changed; the CLI gains new commands and
 options. Compiled artifacts record the
 version that compiled them: 0.3.6 refuses one compiled by 0.3.5 (`ENC1401`)
-until it is recompiled (see "Recompiling" in
-[docs/release-notes-0.3.6.md](docs/release-notes-0.3.6.md)). The changes were
+until it is upgraded with `encompute migrate --out` or recompiled (see
+"Recompiling" in [docs/release-notes-0.3.6.md](docs/release-notes-0.3.6.md)). The changes were
 reviewed internally with AI assistance. No external review has been done.
 
 ### Security

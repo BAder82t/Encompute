@@ -115,11 +115,23 @@ the security fixes of the 0.3 line.
 ## Recompiling
 
 A compiled artifact (`.encompute`) records the version of Encompute that
-compiled it. 0.3.6 checks this the same way 0.3.5 does, so it refuses an
-artifact compiled by 0.3.5 (`ENC1401`) until it is recompiled with `encompute
-compile`. This comes from reading the code. It was not run against the
-released 0.3.5 binaries. Recompile every artifact after upgrading, on parties
-and coordinators alike.
+compiled it, and 0.3.6 refuses one compiled by 0.3.5 (`ENC1401`). Upgrade
+each artifact in one of two ways:
+
+- `encompute migrate ARTIFACT --out DIR`, run with 0.3.6, writes
+  `DIR/<name of ARTIFACT>` with its metadata regenerated and leaves the
+  original unchanged. It does this only when the program, plan and
+  parameters are byte-identical to what 0.3.6 compiles, so the keys made for
+  the artifact still match. Otherwise it refuses: recompile and generate new
+  keys.
+- Compile the source again with `encompute compile`.
+
+This was run against the released 0.3.5 binary. A 0.3.5 artifact was
+refused with `ENC1401`. `migrate --out` upgraded it, and the upgraded copy
+was byte-identical to a fresh 0.3.6 compile of the same source: only the
+compiler version in `manifest.json` changed. 0.3.5 refuses the upgraded
+copy, so upgrade together the parties, coordinators and evaluators that
+share an artifact, and keep the 0.3.5 copy in case you go back.
 
 ## Mixing versions and going back
 
