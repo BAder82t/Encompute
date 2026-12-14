@@ -4,7 +4,7 @@ What Encompute 0.3 does not do, does slowly, or does only under
 assumptions. Read this before you put real data through it. These are
 documented limitations, not vulnerabilities: see [SECURITY.md](SECURITY.md)
 for what to report. This file describes the 0.3 line as released. The
-supported release is v0.3.5 (see [SECURITY.md](SECURITY.md)).
+supported release is v0.3.6 (see [SECURITY.md](SECURITY.md)).
 
 Design notes, platform support and upgrade steps are in the docs:
 [support matrix](docs/support-matrix.md),
@@ -36,13 +36,13 @@ Fixed bugs are not described here.
 in the [0.3.3 release notes](docs/release-notes-0.3.3.md), the
 [0.3.5 release notes](docs/release-notes-0.3.5.md) and
 [docs/security-findings.md](docs/security-findings.md). Earlier 0.3 releases
-get no security fixes: upgrade to 0.3.5 (from 0.3.3 or 0.3.4 there is no
+get no security fixes: upgrade to 0.3.6 (from 0.3.3, 0.3.4 or 0.3.5 there is no
 migration; from 0.3.0 follow the upgrade steps in
 [docs/deployment.md](docs/deployment.md)). 0.3.1 and 0.3.2 were failed
 release attempts and must not be used.
 
-What remains after GHSA-rm8x (0.3.3 to 0.3.5 have the same control-plane
-security code). v0.3.5 does not provide comprehensive protection against
+What remains after GHSA-rm8x (0.3.3 to 0.3.6 have the same control-plane
+security code). v0.3.6 does not provide comprehensive protection against
 every form of database-administrator compromise:
 
 - **The database and the anchor restored together to an older state are not

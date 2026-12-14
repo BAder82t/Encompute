@@ -50,7 +50,7 @@ evaluator always learns, and what no part of Encompute covers.
  │  privacy ledgers · trust reports (rebuilt from     │ ◀── signed privacy events ───┐
  │  signed evidence on every request)                 │                              │
  └──────┬──────────────────────────┬──────────────────┘                              │
-        │ SQL (no TLS in driver)   │ signed anchor                                   │
+        │ SQL (TLS optional)       │ signed anchor                                   │
         ▼                          ▼                                                 │
  ┌──────────────────┐   ┌────────────────────────────┐   ┌──────────────────────────┴─────┐
  │ PostgreSQL [P]   │   │ State anchor [T: storage]  │   │ SecAgg coordinator [P]         │
@@ -294,8 +294,12 @@ DP noise, the coordinator's attestation when the plan requires it.
   environment, or a coordinator rolling back to match, with enough
   colluding parties), nothing detects it and spent budget is spent again.
   Keep `--state` out of restorable backups. This is in every version with
-  `aggregate join`; an anchor for `--state` outside its own failure domain
-  would close it and is not built.
+  `aggregate join`. From 0.3.6 a party can anchor `--state` outside its own
+  failure domain (`aggregate join --state-anchor`): the join then refuses an
+  older, forked or other-party copy before it sends anything (ENC2202). The
+  anchor is opt-in. It does not help if the anchor is restored together with
+  the state, or against whoever administers the anchor or can write
+  `--state` (INV-426 to INV-430).
 - A budget belongs to an asset ID under one privacy policy, not to the
   records behind it. Owners keep their `--state`: it holds every asset ID
   they have contributed to one ledger, and so to one policy. A program that
@@ -485,8 +489,8 @@ rollback.
   is plaintext unless `sslmode` is set in the connection string
   (`crates/encompute-control/src/pgtls.rs`). `sslmode=verify-full` with
   `sslrootcert` defeats an attacker on the network; any weaker setting
-  does not, and production mode warns about it. Run an unverified
-  database connection on a trusted network.
+  does not, and production mode warns about it (0.4 will refuse it). Run an
+  unverified database connection on a trusted network.
 
 ### 4.7 Message transport attacker
 
@@ -577,9 +581,12 @@ attestation policies name artifact or code digests.
 - The artifact manifest is an unkeyed SHA-256 list, not a signature. Its
   protection comes from the recompilation check and from the IDs bound
   elsewhere.
-- `secret.key` on the client is not encrypted at rest (see
-  [cryptography.md](cryptography.md), section 3). Storage of the client's
-  key directory is the client's responsibility.
+- `secret.key` on the client is not encrypted at rest unless the client
+  asks for it: since 0.3.6, `encompute keys generate --encrypt` or `keys
+  encrypt` seals it under a passphrase (Argon2id, ChaCha20-Poly1305). That
+  protects a stolen disk or backup, not a running client or anyone who can
+  read its passphrase (see [cryptography.md](cryptography.md), section 3).
+  Storage of the client's key directory is the client's responsibility.
 
 ## 5. Conditions the deployment must uphold
 
@@ -592,7 +599,10 @@ attestation policies name artifact or code digests.
    before encrypting (ENC1102). Approximations are fitted to the range and
    overflow proofs assume it.
 3. **TLS in front of every service.** Evaluators, the control plane, key
-   brokers and SecAgg coordinators speak plain HTTP.
+   brokers and SecAgg coordinators speak plain HTTP. Since 0.3.6 two
+   outgoing connections can use TLS themselves: the control plane's
+   PostgreSQL client and the key broker's OpenBao or Vault client (and the
+   state anchor's), with a private CA and client certificates.
 4. **The state anchor lives outside the database's failure domain** and
    outside its backups.
 5. **Production mode everywhere.** Development tokens, mock attestation,

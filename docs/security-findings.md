@@ -783,6 +783,20 @@ is separate.
   restore it to an older copy; the threat model assumes each party keeps
   its `--state`. Closing it needs an anchor for `--state` outside its own
   failure domain, like the control plane's state anchor: design work.
+- Update for 0.3.6: the residual above is closed for a party that opts in to
+  the state anchor (`aggregate join --state-anchor`, INV-426 to INV-430).
+  Such a join refuses, before it sends anything (ENC2202), a `--state`
+  older than its anchor, a forked, missing or unanchored one, and another
+  party's. Without the anchor, 0.3.6 behaves as 0.3.5 does and the residual
+  holds as written above. The anchor's own residuals: it does not detect the
+  anchor restored together with the state, a state restored to before the
+  anchor was turned on and used without it, or changes made by whoever
+  administers the anchor or can write `--state` (a state one write ahead
+  and chained to the anchor); the first anchored join trusts the state it
+  finds; an anchor outage stops that party's joins. The anchor was tested
+  against an in-process stand-in server and, in CI, against OpenBao; the
+  review of 0.3.6 is an AI-assisted internal review and no external review
+  has been done.
 - Invariant: INV-206 (extended).
 - Docs changed: threat-model.md §4.4, KNOWN_LIMITATIONS.md, errors.md,
   assurance.md, guide.md, compatibility.md, CHANGELOG.md.

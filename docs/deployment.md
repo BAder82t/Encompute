@@ -256,6 +256,54 @@ encrypted assets
   nothing. There is no fallback to local or plaintext keys. Production
   brokers refuse development stores.
 
+## Upgrading from 0.3.5 to 0.3.6
+
+0.3.6 is a drop-in upgrade. It changes no database schema, API or wire
+format, and `encompute-control migrate` reports schema version 4 before and
+after. Every new protection below is opt-in, except the start-up warnings.
+
+1. Back up the database and the anchor, together, as for any upgrade. Keep
+   each party's `--state` out of backups that could be restored over a newer
+   one, or turn on the state anchor (step 3).
+2. Replace the 0.3.5 binaries or images with 0.3.6 on every party, the
+   coordinator, the evaluators, the key brokers and the control plane, and
+   start them. Without the options below, 0.3.6 reads and writes `--state`
+   and `secret.key` as 0.3.5 does. `encompute migrate --check` now
+   recognises a 0.3.5 `--state` (0.3.5 called it "not an Encompute
+   artifact") and never rewrites it.
+3. Optional: anchor each party's `--state` with `aggregate join
+   --state-anchor bao-kv:MOUNT` (or `file:PATH`, or `ENCOMPUTE_STATE_ANCHOR`).
+   An anchored `--state` is written in a new format that 0.3.5 and 0.3.4
+   refuse (ENC2102), so do not go back to them with one. See [State
+   anchor](guide.md#state-anchor) in the guide.
+4. Optional: encrypt a client's `secret.key` with `encompute keys encrypt`
+   (the passphrase from `ENCOMPUTE_SECRET_KEY_PASSPHRASE_FILE`). 0.3.5 and
+   older cannot read it (ENC1601): run `encompute keys decrypt` with 0.3.6
+   before going back.
+5. Database TLS. A connection string with `sslmode=prefer` now uses TLS when
+   the server offers it (0.3.5 always connected without TLS), and an invalid
+   `sslmode` is refused when the connection string is read. Set
+   `sslmode=verify-full` and `sslrootcert` (and `sslcert`, `sslkey`): in
+   production mode 0.3.6 prints a start-up warning for any weaker setting,
+   and 0.4 will refuse it. For an OpenBao or Vault with a private CA, set
+   `BAO_CACERT` and, if the server asks for one, `BAO_CLIENT_CERT` and
+   `BAO_CLIENT_KEY`.
+6. Production mode now prints a start-up warning for each secret read from a
+   plain environment variable, naming the variable and never its value:
+   `ENCOMPUTE_DATABASE_URL`, `ENCOMPUTE_ANCHOR_BAO_TOKEN`,
+   `ENCOMPUTE_METRICS_TOKEN` and `ENCOMPUTE_DEV_TOKEN_SECRET` on the control
+   plane, and `BAO_TOKEN` or `VAULT_TOKEN` on a key broker that uses an
+   OpenBao root key. Move them to the `_FILE` variables: 0.4 will refuse
+   plain secrets in production.
+7. Evaluators now bound their program table (`ENCOMPUTE_MAX_PROGRAMS`,
+   `ENCOMPUTE_PROGRAM_IDLE_SECS`; see Configuration). Clients upload an
+   evicted program again.
+8. A SecAgg coordinator started with `--ledger` keeps messages to the control
+   plane that follow a release, and cannot deliver, in
+   `control-outbox.json` there. It delivers them at the next
+   `aggregate serve` start, or with `encompute aggregate flush --ledger DIR`
+   (`--list` shows what waits).
+
 ## Upgrading from 0.3.4 to 0.3.5
 
 0.3.5 fixes advisory GHSA-j974-rrjp-mqwq in `encompute aggregate join`. It
@@ -779,11 +827,19 @@ Evaluator resource limits:
 | `ENCOMPUTE_KEY_CACHE_BYTES` | bound on cached evaluation keys, counted as the uploaded envelope bytes (default 4 GiB). Least recently used keys are evicted; a job in progress keeps its keys until it ends; an evicted key is reported missing and the client uploads it again. With worker processes, each worker has this bound |
 | `ENCOMPUTE_EXACT_EXECUTION` | `reference` runs exact programs instruction by instruction (the correctness oracle) instead of the optimized circuit. For diagnosis only: results are identical, it is slower |
 | `ENCOMPUTE_MAX_KEY_BYTES` | largest evaluation-key upload (default 4 GiB, sized for bootstrapping keys; lower it where keys are smaller) |
+| `ENCOMPUTE_MAX_PROGRAMS` | most uploaded programs held at once (default 256; a value that is not a positive number keeps the default). The least recently used program is evicted first. The bound counts programs, not their size (0.3.6) |
+| `ENCOMPUTE_PROGRAM_IDLE_SECS` | a program unused for this many seconds is dropped (default 86400; `0` means no age bound; a value that is not a number keeps the default) (0.3.6) |
 | `ENCOMPUTE_MAX_PROGRAM_BYTES`, `ENCOMPUTE_MAX_INPUT_BYTES` | largest program upload (default 64 MiB) and inputs envelope (default 256 MiB) |
 
 With a control plane configured, an evaluator accepts program and key
 uploads only with the job's grant, as it does jobs, and the grant must name
-the uploaded program before it is compiled. Whether a key is registered is
+the uploaded program before it is compiled. Since 0.3.6 a grant admits one
+program upload and one key upload: a refused upload leaves it unspent, and
+a spent grant gets 409 Conflict until it expires. The evaluator remembers
+spent grants in memory only, so after a restart a spent grant can be used
+again until it expires (at most an hour), and grants are still not bound to
+a client. A program that was evicted (see `ENCOMPUTE_MAX_PROGRAMS`) fails
+with "program not loaded on this evaluator", and its client uploads it again. Whether a key is registered is
 answered only with a grant for the program, and `GET /v1/info` lists only
 the program a presented grant names. Without a control plane (local
 development) none of this needs a grant. Job IDs are 128-bit random.
@@ -840,7 +896,10 @@ Every refusal is ENC2605.
   Labels are closed sets: never identifiers or values.
 - **Evaluator metrics.** Evaluators also serve `GET /metrics`: requests,
   jobs, and the evaluation-key cache (hits, misses, loads, load seconds,
-  evictions, bytes, entries and the bound). No labels, no key IDs.
+  evictions, bytes, entries and the bound). Since 0.3.6 also the program
+  table: `encompute_programs_loaded` (held now), `encompute_programs_max`
+  (the bound) and `encompute_program_evictions_total` (least recently used,
+  or idle too long). No labels, no key IDs.
 - **Logs.** One JSON object per line, with the service and the request,
   job, project and organization IDs where they apply. Logs never include
   request bodies, tokens, keys or payloads.
