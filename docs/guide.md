@@ -269,6 +269,39 @@ encompute aggregate join fedavg.encompute --parties parties.json --coordinator U
     --party hospital-a --key a.key --values gradient-a.json --state a.round
 ```
 
+### Reporting to a control plane
+
+With `ENCOMPUTE_CONTROL_URL` (and `ENCOMPUTE_SERVICE_ID` and
+`ENCOMPUTE_SERVICE_KEY_FILE`) set, `aggregate serve` reports the round to the
+control plane: a privacy reservation for each charged asset, then the
+release, then the commits and the round's duration. Map each budgeted asset
+with `--control-asset LEDGER_ASSET=CONTROL_ASSET_ID`.
+
+The reservations come first and are never queued. A coordinator tries each
+three times; if the control plane does not record one, nothing is released.
+
+The messages after the release are different: the aggregate already exists
+and its spend is already reserved. If the control plane does not accept one,
+the coordinator writes it and every later one to `control-outbox.json` in
+`--ledger` before it reports success, and the round succeeds. The file is
+one JSON document, replaced atomically (written, fsynced and renamed) under a
+lock, with mode 0600. It is delivered in order at the next `aggregate serve`
+start, and by
+
+```sh
+encompute aggregate flush --ledger LEDGER_DIR        # deliver; --list shows what waits
+```
+
+An entry is removed only after the control plane accepted it. Delivery stops
+at the first message the control plane does not accept, so none overtakes
+another, and the command then exits with an error. Each message has an ID
+derived from its round, kind and payload, so a message sent twice (after a
+crash, or from a restored copy of the file) is applied once: the control plane
+recognises it by its ID, and a privacy event by its event ID. An outbox that is
+empty, cut short, edited or unreadable is reported by name and left as it is:
+`serve` does not start and `flush` delivers nothing until it is restored or
+moved aside. A coordinator without `--ledger` has no outbox.
+
 The protocol is Bonawitz et al.'s secure aggregation (malicious-coordinator
 variant): the coordinator sees masked vectors only, even if it colludes
 with up to the declared `colluding` parties; dropouts are tolerated down to

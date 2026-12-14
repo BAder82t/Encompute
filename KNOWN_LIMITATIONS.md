@@ -256,9 +256,17 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   `ENCOMPUTE_DATABASE_URL`, `BAO_TOKEN`).
 - **The evaluator program table has no eviction.** Uploaded programs stay in
   memory until the evaluator restarts.
-- **The CLI's SecAgg coordinator reports to the control plane directly,**
-  without an outbox: if the control plane is unreachable, its privacy
-  events are not retried later.
+- **The CLI's SecAgg coordinator keeps an outbox only for what follows a
+  release.** From 0.3.6, if the control plane does not accept a commit or
+  the round's completion after the aggregate is released, the coordinator
+  queues it in `control-outbox.json` in its `--ledger` directory and
+  delivers it at the next start or with `encompute aggregate flush`. A
+  coordinator without `--ledger` has no outbox and, as before, reports the
+  failure. A reservation is still sent first and is never queued: if the
+  control plane does not record it, nothing is released. Queued messages
+  are not delivered until a coordinator starts or `flush` runs, so the
+  control plane can lag until then. Queued messages of an earlier round may
+  arrive after a later round's messages.
 - **Evaluator machine profiles are self-reported, and the scheduler's gate
   estimate is a constant** (55 ms per gate for every evaluator, whatever its
   hardware). They steer scheduling estimates only, never a security

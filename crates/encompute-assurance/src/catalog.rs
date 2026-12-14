@@ -1193,5 +1193,22 @@ pub const INVARIANTS: &[Invariant] = &[
         (Positive, "test:crates/encompute-cli/tests/aggregate_privacy.rs::pending_and_resolve_on_an_anchored_state"),
         (Negative, "test:crates/encompute-cli/tests/aggregate_privacy.rs::pending_and_resolve_on_an_anchored_state"),
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::pending_and_resolve_on_an_anchored_state"),
+    ]),    inv!("INV-465", "secagg", "The SecAgg coordinator never loses a control-plane message that follows a release. When the control plane does not accept a commit or the round's completion after the aggregate is released, the coordinator writes it and every later one to `control-outbox.json` in `--ledger` (one JSON file replaced atomically under a lock, mode 0600, fsynced) before it reports success. A coordinator start and `encompute aggregate flush` deliver them in order and remove each only after the control plane accepted it; a delivery that stops leaves it and the rest queued. Every send of a message carries an ID derived from its round, kind and payload, and the control plane applies a message once by that ID and a privacy event once by its event ID, so a replay is counted once. An outbox that is empty, truncated, edited, of another version or unreadable is reported by name (ENC1401) and is never delivered from, replaced or emptied.", [
+        (Positive, "test:crates/encompute-cli/src/aggregate.rs::a_failure_after_the_release_queues_the_rest_in_order"),
+        (Positive, "test:crates/encompute-cli/src/aggregate/outbox.rs::an_entry_leaves_only_after_it_was_accepted_and_none_overtakes_another"),
+        (Negative, "test:crates/encompute-cli/src/aggregate/outbox.rs::a_damaged_file_is_an_error_and_is_never_rewritten"),
+        (Negative, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_damaged_outbox_is_reported_and_left_as_it_was"),
+        (Adversarial, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_damaged_outbox_is_reported_and_left_as_it_was"),
+        (Adversarial, "test:crates/encompute-cli/tests/aggregate_privacy.rs::events_lost_when_the_control_plane_is_down_after_the_release_are_queued_and_flushed_once"),
+        (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::events_lost_when_the_control_plane_is_down_after_the_release_are_queued_and_flushed_once"),
+        (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::the_next_coordinator_start_delivers_the_outbox_first"),
+        (EndToEnd, "test:crates/encompute-control/tests/state.rs::secagg_privacy_events_arrive_once_through_messages"),
+    ]),
+    inv!("INV-466", "secagg", "The outbox never makes a gating message optional. A privacy reservation is sent synchronously, before the aggregate is written: if the control plane does not record it, nothing is released and nothing is queued. Only the messages after the release (commits, the round's completion) are queued.", [
+        (Positive, "test:crates/encompute-cli/src/aggregate.rs::release_never_precedes_the_control_plane_reservation"),
+        (Negative, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_refused_reservation_still_refuses_the_release_and_queues_nothing"),
+        (Negative, "test:crates/encompute-cli/src/aggregate.rs::a_failure_after_the_release_queues_the_rest_in_order"),
+        (Adversarial, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_control_plane_failure_after_the_inputs_leaves_every_charge_counted"),
+        (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_refused_reservation_still_refuses_the_release_and_queues_nothing"),
     ]),
 ];
