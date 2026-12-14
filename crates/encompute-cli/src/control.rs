@@ -527,7 +527,8 @@ pub fn jobs(cmd: JobsCmd, load: impl Fn(&Path) -> Result<Model>) -> Result<()> {
                     Error::new(Code::WrongKey, format!("{}: {e}", keys.join(f).display()))
                 })
             };
-            let mut client = ClientSession::restore(m.ids(), m.compiled(), &read("secret.key")?)?;
+            let secret = encompute_runtime::keyfile::read_secret_key(&keys.join("secret.key"))?;
+            let mut client = ClientSession::restore(m.ids(), m.compiled(), &secret)?;
             let eval_keys = read("eval.keys").ok();
             if let Some(k) = &eval_keys {
                 client.attach_evaluation_keys(k)?;

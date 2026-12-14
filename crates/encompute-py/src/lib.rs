@@ -194,12 +194,13 @@ impl Model {
                         )
                     })
                 };
-                let mut c = encompute_runtime::ClientSession::restore(
-                    m.ids(),
-                    m.compiled(),
-                    &read("secret.key").map_err(err)?,
-                )
-                .map_err(err)?;
+                // Plain or encrypted; the passphrase comes from
+                // ENCOMPUTE_SECRET_KEY_PASSPHRASE_FILE or ENCOMPUTE_SECRET_KEY_PASSPHRASE.
+                let secret = encompute_runtime::keyfile::read_secret_key(&d.join("secret.key"))
+                    .map_err(err)?;
+                let mut c =
+                    encompute_runtime::ClientSession::restore(m.ids(), m.compiled(), &secret)
+                        .map_err(err)?;
                 let k = read("eval.keys").ok();
                 if let Some(k) = &k {
                     c.attach_evaluation_keys(k).map_err(err)?;
