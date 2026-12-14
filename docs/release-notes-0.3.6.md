@@ -1,13 +1,14 @@
 # Encompute 0.3.6: release notes
 
 A patch release for the stable 0.3 line. Its main change is an opt-in
-freshness anchor for the state that `encompute aggregate join` keeps, which
-closes the residual left open in 0.3.5: a `--state` restored from an older
-copy. It also adds native TLS clients, an optional passphrase for
+freshness anchor for the state that `encompute aggregate join` keeps. For a
+party that turns it on, it closes the residual left open in 0.3.5: a
+`--state` restored from an older copy. It also adds native TLS clients, an optional passphrase for
 `secret.key`, a SecAgg coordinator outbox, `aggregate pending` and
 `aggregate resolve`, bounded evaluator program tables, one-use upload grants,
 and start-up warnings for secrets in plain environment variables. No
-database schema, API or wire format changed. The changes were reviewed by
+database schema or wire protocol changed; the CLI gains new commands and
+options. The changes were reviewed by
 the maintainers with AI assistance. This is an internal review. No external
 review has been done.
 
@@ -70,8 +71,9 @@ the security fixes of the 0.3 line.
   key and ChaCha20-Poly1305 seals the file. Unencrypted stays the default.
 - **Start-up warnings for plain secrets.** In production mode the control
   plane prints one warning for each of `ENCOMPUTE_DATABASE_URL`,
-  `ENCOMPUTE_ANCHOR_BAO_TOKEN`, `ENCOMPUTE_METRICS_TOKEN` and
-  `ENCOMPUTE_DEV_TOKEN_SECRET` that is set, and a key broker that uses an
+  `ENCOMPUTE_ANCHOR_BAO_TOKEN` and `ENCOMPUTE_METRICS_TOKEN` that is set
+  (production mode refuses `ENCOMPUTE_DEV_TOKEN_SECRET` outright, as
+  before), and a key broker that uses an
   OpenBao root key does the same for `BAO_TOKEN` or `VAULT_TOKEN`. Each
   warning names the variable and never its value.
 - **Wheels.** The Python wheels contain `LICENSE`, `LICENSING.md` and

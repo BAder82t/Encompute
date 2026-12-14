@@ -258,8 +258,8 @@ encrypted assets
 
 ## Upgrading from 0.3.5 to 0.3.6
 
-0.3.6 is a drop-in upgrade. It changes no database schema, API or wire
-format, and `encompute-control migrate` reports schema version 4 before and
+0.3.6 is a drop-in upgrade. It changes no database schema or wire
+protocol, and `encompute-control migrate` reports schema version 4 before and
 after. Every new protection below is opt-in, except the start-up warnings.
 
 1. Back up the database and the anchor, together, as for any upgrade. Keep
@@ -290,9 +290,8 @@ after. Every new protection below is opt-in, except the start-up warnings.
    `BAO_CLIENT_KEY`.
 6. Production mode now prints a start-up warning for each secret read from a
    plain environment variable, naming the variable and never its value:
-   `ENCOMPUTE_DATABASE_URL`, `ENCOMPUTE_ANCHOR_BAO_TOKEN`,
-   `ENCOMPUTE_METRICS_TOKEN` and `ENCOMPUTE_DEV_TOKEN_SECRET` on the control
-   plane, and `BAO_TOKEN` or `VAULT_TOKEN` on a key broker that uses an
+   `ENCOMPUTE_DATABASE_URL`, `ENCOMPUTE_ANCHOR_BAO_TOKEN` and
+   `ENCOMPUTE_METRICS_TOKEN` on the control plane, and `BAO_TOKEN` or `VAULT_TOKEN` on a key broker that uses an
    OpenBao root key. Move them to the `_FILE` variables: 0.4 will refuse
    plain secrets in production.
 7. Evaluators now bound their program table (`ENCOMPUTE_MAX_PROGRAMS`,

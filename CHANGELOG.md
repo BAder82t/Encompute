@@ -5,7 +5,8 @@
 A patch release of the 0.3 line. It adds opt-in protections and removes limits
 that could be fixed without a protocol or schema change. Without the new
 options, 0.3.6 reads and writes `--state` and `secret.key` as 0.3.5 does. No
-database schema, API or wire format changed. Compiled artifacts record the
+database schema or wire protocol changed; the CLI gains new commands and
+options. Compiled artifacts record the
 version that compiled them: 0.3.6 refuses one compiled by 0.3.5 (`ENC1401`)
 until it is recompiled (see "Recompiling" in
 [docs/release-notes-0.3.6.md](docs/release-notes-0.3.6.md)). The changes were
@@ -49,9 +50,9 @@ reviewed internally with AI assistance. No external review has been done.
   variables. INV-460 to INV-462.
 - **Production mode warns about secrets in plain environment variables.** At
   start-up it prints one warning for each of `ENCOMPUTE_DATABASE_URL`,
-  `ENCOMPUTE_ANCHOR_BAO_TOKEN`, `ENCOMPUTE_METRICS_TOKEN` and
-  `ENCOMPUTE_DEV_TOKEN_SECRET` (control plane), and for `BAO_TOKEN` or
-  `VAULT_TOKEN` (a key broker using an OpenBao root key). It names the
+  `ENCOMPUTE_ANCHOR_BAO_TOKEN` and `ENCOMPUTE_METRICS_TOKEN` (control plane),
+  and for `BAO_TOKEN` or `VAULT_TOKEN` (a key broker using an OpenBao root
+  key). It names the
   variable and never its value. Version 0.4 will refuse plain secrets in
   production mode. INV-450.
 - **An evaluator job's grant admits one program upload and one key upload.** A
