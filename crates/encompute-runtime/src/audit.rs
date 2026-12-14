@@ -272,6 +272,17 @@ fn exact_checks(out: &mut Vec<Check>, model: &Model, e: &encompute_evaluator::Ex
     );
 }
 
+/// Whether the file starts with the encrypted-key magic (reads eight bytes).
+#[cfg(unix)]
+fn is_encrypted_file(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 8];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok()
+        && crate::keyfile::is_encrypted(&head)
+}
+
 fn secret_permissions(path: &Path) -> Check {
     let id = "keys.secret_permissions";
     match std::fs::metadata(path) {
@@ -284,7 +295,15 @@ fn secret_permissions(path: &Path) -> Check {
                 check(
                     id,
                     Status::Pass,
-                    format!("{} is mode {mode:o}", path.display()),
+                    format!(
+                        "{} is mode {mode:o}{}",
+                        path.display(),
+                        if is_encrypted_file(path) {
+                            ", encrypted with a passphrase"
+                        } else {
+                            ""
+                        }
+                    ),
                 )
             } else {
                 check(

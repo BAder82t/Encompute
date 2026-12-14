@@ -9,6 +9,7 @@ pub mod audit;
 mod client;
 mod diff;
 mod explain;
+pub mod keyfile;
 mod model;
 pub mod planning;
 pub mod privacy;
