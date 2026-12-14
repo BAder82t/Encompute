@@ -2,10 +2,12 @@
 
 mod aggregate;
 mod attest;
+mod bao;
 mod control;
 mod launcher_sim;
 mod migrate;
 mod plan;
+mod state_anchor;
 mod trust;
 
 use std::path::{Path, PathBuf};

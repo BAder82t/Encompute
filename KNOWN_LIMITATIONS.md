@@ -18,7 +18,7 @@ Design notes, platform support and upgrade steps are in the docs:
 - Never return decrypted CKKS results to the evaluator: [security model](#security-model).
 - Central DP trusts the coordinator to add the noise: [differential privacy](#differential-privacy).
 - The privacy unit is what the data owner declares: [differential privacy](#differential-privacy).
-- A `--state` restored from an older copy can spend budget again: [residuals](#security-advisories-and-residuals).
+- A `--state` restored from an older copy is detected only with a state anchor (0.3.6): [residuals](#security-advisories-and-residuals).
 - The database and anchor restored together are not detected: [residuals](#security-advisories-and-residuals).
 - Exact FHE is slow and its keys are large: [encrypted computation](#encrypted-computation).
 - PyTorch runs in plaintext inside the TEE: [Confidential AI](#confidential-ai).
@@ -90,8 +90,22 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   cumulative epsilon then understate the spend: only the owner's `--state`
   holds the full count. Keep `--state` and the coordinator's receipts; a
   party that discards its `--state` loses the count.
-- **A `--state` restored from an older copy can spend budget again.** This
-  is not fixed in 0.3.5. While the coordinator keeps its ledger, a restored
+- **A `--state` restored from an older copy is detected only with a state
+  anchor.** From 0.3.6, `aggregate join --state-anchor` (or
+  `ENCOMPUTE_STATE_ANCHOR`) keeps the state's generation in an anchor the
+  party controls: OpenBao or Vault KV-v2, or a file on another volume. Before
+  it contacts the coordinator, a join refuses (ENC2202) a `--state` older than
+  the anchor, a forked, missing or unanchored one where an anchor exists, and
+  another party's. It does not detect the anchor restored together with the
+  state (the same point as the control plane's anchor), a state restored to
+  before the anchor was turned on and used without it, or changes made by
+  whoever administers the anchor or can write `--state`. The first anchored
+  join trusts the state it finds and prints its SHA-256. An anchor outage
+  stops every join of that party (fail closed). The anchor is opt-in:
+  without it, 0.3.6 behaves as 0.3.5 does, and 0.3.5 and earlier refuse an
+  anchored state. How to turn it on and recover:
+  [guide.md](docs/guide.md#state-anchor). Without an anchor, this holds as
+  in 0.3.5: this is not fixed. While the coordinator keeps its ledger, a restored
   `--state` is safe: the coordinator refuses the round (ENC2201). If the
   ledgers are restored to the same point as the states (one backup of a
   whole single-host environment, or a coordinator rolling back to match an
@@ -99,8 +113,7 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   minimum), nothing detects it and spent budget is spent again; a test saw
   one party's input go into three releases on a budget of two. Keep
   `--state` out of restorable backups, or never restore it to an older
-  copy. Closing this needs an anchor for `--state` outside its own failure
-  domain: design work, not a patch.
+  copy, or use a state anchor.
 - **Joins that share one `--state` run one at a time.** A join holds
   `STATE.lock` for its whole round; a second join waits at most
   `--lock-timeout` seconds (default 600), then fails without sending
@@ -108,9 +121,11 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   budget (fail-closed), so a coordinator or a network that fails every
   round after the inputs can exhaust a budget without releasing anything.
   Pending charges are never dropped, and a refused receipt leaves its asset
-  unresolved until the owner edits `--state` by hand (ENC2202; there is no
-  command for this yet). The lock holds on one host, under one path, on a
-  local disk. How to operate it, including the do-nots:
+  unresolved until the owner runs `encompute aggregate resolve` (0.3.6;
+  `aggregate pending` lists what `--state` counts; ENC2202). The lock holds
+  on one host, under one path, on a local disk; with a state anchor, a copy of
+  the state on another host or path fails its compare-and-set before it sends
+  anything. How to operate it, including the do-nots:
   [guide.md](docs/guide.md#secure-aggregation).
 
 ## Security model
@@ -241,9 +256,17 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   `ENCOMPUTE_DATABASE_URL`, `BAO_TOKEN`).
 - **The evaluator program table has no eviction.** Uploaded programs stay in
   memory until the evaluator restarts.
-- **The CLI's SecAgg coordinator reports to the control plane directly,**
-  without an outbox: if the control plane is unreachable, its privacy
-  events are not retried later.
+- **The CLI's SecAgg coordinator keeps an outbox only for what follows a
+  release.** From 0.3.6, if the control plane does not accept a commit or
+  the round's completion after the aggregate is released, the coordinator
+  queues it in `control-outbox.json` in its `--ledger` directory and
+  delivers it at the next start or with `encompute aggregate flush`. A
+  coordinator without `--ledger` has no outbox and, as before, reports the
+  failure. A reservation is still sent first and is never queued: if the
+  control plane does not record it, nothing is released. Queued messages
+  are not delivered until a coordinator starts or `flush` runs, so the
+  control plane can lag until then. Queued messages of an earlier round may
+  arrive after a later round's messages.
 - **Evaluator machine profiles are self-reported, and the scheduler's gate
   estimate is a constant** (55 ms per gate for every evaluator, whatever its
   hardware). They steer scheduling estimates only, never a security
