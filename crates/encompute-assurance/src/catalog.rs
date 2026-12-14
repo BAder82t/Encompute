@@ -1151,4 +1151,11 @@ pub const INVARIANTS: &[Invariant] = &[
         (Negative, "script:scripts/third_party_notices.py"),
         (EndToEnd, "script:scripts/third_party_notices.py"),
     ]),
+    inv!("INV-450", "config", "Production mode accepts a secret from a plain environment variable but prints one start-up warning naming the variable (never its value) that says to use NAME_FILE and that 0.4 will refuse it; when NAME_FILE and NAME are both set, the file wins and the warning says the plain variable is ignored. Development mode prints no such warning.", [
+        (Positive, "test:crates/encompute-control/src/config.rs::a_file_wins_over_a_plain_variable"),
+        (Negative, "test:crates/encompute-control/src/config.rs::development_mode_adds_no_warnings"),
+        (Adversarial, "test:crates/encompute-control/src/config.rs::warnings_name_the_variable_and_never_its_value"),
+        (Adversarial, "test:crates/encompute-keybroker/tests/plain_token_warning.rs::a_plain_token_is_reported_by_name_without_its_value"),
+        (EndToEnd, "test:crates/encompute-control/src/config.rs::unset_or_misspelt_environment_refuses_to_start"),
+    ]),
 ];

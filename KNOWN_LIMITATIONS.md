@@ -236,9 +236,14 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   evicted. The victim never gets a wrong result.
 - **Evaluator upload grants are reusable** until they expire, and are not
   bound to a client.
-- **Production mode accepts plain secret environment variables.** `*_FILE`
-  is preferred, but the plain variable is also accepted (for example
-  `ENCOMPUTE_DATABASE_URL`, `BAO_TOKEN`).
+- **Production mode still accepts plain secret environment variables.**
+  `*_FILE` (a mounted secret) is preferred, but the plain variable (for
+  example `ENCOMPUTE_DATABASE_URL`, `BAO_TOKEN`) is also accepted. Since
+  0.3.6 the control plane prints one start-up warning for each plain secret
+  variable in use, naming the variable and never its value. If both the
+  file and the plain variable are set, the file is used and the warning
+  says the plain one is ignored. Version 0.4 will refuse plain secrets in
+  production mode.
 - **The evaluator program table has no eviction.** Uploaded programs stay in
   memory until the evaluator restarts.
 - **The CLI's SecAgg coordinator reports to the control plane directly,**

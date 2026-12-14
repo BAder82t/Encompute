@@ -129,14 +129,62 @@ impl std::fmt::Debug for Config {
     }
 }
 
-/// A secret from `NAME_FILE` (preferred) or `NAME`.
-pub fn secret(name: &str) -> Result<Option<Zeroizing<String>>> {
-    if let Ok(f) = std::env::var(format!("{name}_FILE")) {
+/// Where a secret came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecretSource {
+    Unset,
+    /// `NAME_FILE`.
+    File,
+    /// The plain variable `NAME`.
+    Plain,
+    /// Both are set: the file is used and the plain variable is ignored.
+    FileOverPlain,
+}
+
+/// A secret from `NAME_FILE` (preferred) or `NAME`, read through `env`,
+/// with the source it came from.
+pub fn secret_from(
+    name: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(Option<Zeroizing<String>>, SecretSource)> {
+    if let Some(f) = env(&format!("{name}_FILE")) {
         let s =
             std::fs::read_to_string(&f).map_err(|e| insecure(format!("{name}_FILE={f}: {e}")))?;
-        return Ok(Some(Zeroizing::new(s.trim().to_owned())));
+        let src = if env(name).is_some() {
+            SecretSource::FileOverPlain
+        } else {
+            SecretSource::File
+        };
+        return Ok((Some(Zeroizing::new(s.trim().to_owned())), src));
     }
-    Ok(std::env::var(name).ok().map(Zeroizing::new))
+    Ok(match env(name) {
+        Some(v) => (Some(Zeroizing::new(v)), SecretSource::Plain),
+        None => (None, SecretSource::Unset),
+    })
+}
+
+/// A secret from `NAME_FILE` (preferred) or `NAME`.
+pub fn secret(name: &str) -> Result<Option<Zeroizing<String>>> {
+    Ok(secret_from(name, &|n| std::env::var(n).ok())?.0)
+}
+
+/// The start-up warnings for the secrets read: production mode only.
+/// They name the variable, never its value.
+pub fn startup_warnings(env: Env, read: &[(&str, SecretSource)]) -> Vec<String> {
+    if !env.is_production() {
+        return vec![];
+    }
+    read.iter()
+        .filter_map(|(name, src)| match src {
+            SecretSource::Plain => Some(format!(
+                "{name} is set as a plain environment variable. Use {name}_FILE (a mounted secret) instead; version 0.4 will refuse the plain variable."
+            )),
+            SecretSource::FileOverPlain => Some(format!(
+                "both {name}_FILE and {name} are set. {name}_FILE is used and {name} is ignored; remove {name}. Version 0.4 will refuse the plain variable."
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 const DEFAULT_PASSWORDS: [&str; 8] = [
@@ -162,7 +210,21 @@ fn db_password(url: &str) -> Result<Option<String>> {
 }
 
 impl Config {
+    /// Reads the environment; production mode prints one start-up warning
+    /// for each plain secret variable in use.
     pub fn from_env() -> Result<Self> {
+        let (c, warnings) = Self::from_env_noting()?;
+        for w in warnings {
+            eprintln!("warning: {w}");
+        }
+        Ok(c)
+    }
+
+    /// Like [`Config::from_env`], returning the start-up warnings instead
+    /// of printing them.
+    pub fn from_env_noting() -> Result<(Self, Vec<String>)> {
+        let sys = |n: &str| std::env::var(n).ok();
+        let mut read: Vec<(&str, SecretSource)> = vec![];
         // Explicit only: an unset variable must not silently mean the
         // mode without production's checks.
         let env = match std::env::var("ENCOMPUTE_ENV").as_deref() {
@@ -179,7 +241,9 @@ impl Config {
                 ))
             }
         };
-        let database_url = secret("ENCOMPUTE_DATABASE_URL")?.ok_or_else(|| {
+        let (database_url, src) = secret_from("ENCOMPUTE_DATABASE_URL", &sys)?;
+        read.push(("ENCOMPUTE_DATABASE_URL", src));
+        let database_url = database_url.ok_or_else(|| {
             insecure("set ENCOMPUTE_DATABASE_URL_FILE (or ENCOMPUTE_DATABASE_URL)")
         })?;
         let mut oidc = vec![];
@@ -208,8 +272,11 @@ impl Config {
                     .unwrap_or_else(|_| "secret".into()),
                 path: std::env::var("ENCOMPUTE_ANCHOR_BAO_PATH")
                     .unwrap_or_else(|_| "encompute/control-anchor".into()),
-                token: secret("ENCOMPUTE_ANCHOR_BAO_TOKEN")?
-                    .ok_or_else(|| insecure("set ENCOMPUTE_ANCHOR_BAO_TOKEN_FILE"))?,
+                token: {
+                    let (t, src) = secret_from("ENCOMPUTE_ANCHOR_BAO_TOKEN", &sys)?;
+                    read.push(("ENCOMPUTE_ANCHOR_BAO_TOKEN", src));
+                    t.ok_or_else(|| insecure("set ENCOMPUTE_ANCHOR_BAO_TOKEN_FILE"))?
+                },
             }
         } else {
             AnchorConfig::Dir(
@@ -218,6 +285,10 @@ impl Config {
                     .into(),
             )
         };
+        let (dev_token_secret, src) = secret_from("ENCOMPUTE_DEV_TOKEN_SECRET", &sys)?;
+        read.push(("ENCOMPUTE_DEV_TOKEN_SECRET", src));
+        let (metrics_token, src) = secret_from("ENCOMPUTE_METRICS_TOKEN", &sys)?;
+        read.push(("ENCOMPUTE_METRICS_TOKEN", src));
         let c = Config {
             env,
             listen: std::env::var("ENCOMPUTE_LISTEN").unwrap_or_else(|_| "127.0.0.1:8770".into()),
@@ -228,7 +299,7 @@ impl Config {
                 .ok()
                 .map(Into::into),
             oidc,
-            dev_token_secret: secret("ENCOMPUTE_DEV_TOKEN_SECRET")?,
+            dev_token_secret,
             anchor,
             audit_checkpoint_every: std::env::var("ENCOMPUTE_AUDIT_CHECKPOINT_EVERY")
                 .ok()
@@ -243,7 +314,7 @@ impl Config {
                 Err(_) => crate::authn::DEFAULT_MAX_TOKEN_LIFETIME_SECS,
             },
             metrics: match (
-                secret("ENCOMPUTE_METRICS_TOKEN")?,
+                metrics_token,
                 std::env::var("ENCOMPUTE_METRICS_PUBLIC").as_deref(),
             ) {
                 (Some(t), _) if !t.is_empty() => MetricsAccess::Token(t),
@@ -257,7 +328,8 @@ impl Config {
             },
         };
         c.validate()?;
-        Ok(c)
+        let warnings = startup_warnings(env, &read);
+        Ok((c, warnings))
     }
 
     /// Production mode refuses every insecure fallback.
@@ -420,7 +492,37 @@ mod env_tests {
         std::env::remove_var("ENCOMPUTE_METRICS_TOKEN");
         std::env::set_var("ENCOMPUTE_MAX_TOKEN_LIFETIME_SECS", "0");
         assert!(Config::from_env().is_err());
+        std::env::remove_var("ENCOMPUTE_MAX_TOKEN_LIFETIME_SECS");
+        // Production mode: the same plain variables are accepted, each
+        // with one warning naming it (never its value).
+        let key =
+            std::env::temp_dir().join(format!("encompute-plainwarn-key-{}", std::process::id()));
+        std::fs::write(&key, "k").unwrap();
+        std::env::set_var("ENCOMPUTE_ENV", "production");
+        std::env::set_var("ENCOMPUTE_OIDC_ISSUER", "https://login.example");
+        std::env::set_var("ENCOMPUTE_OIDC_AUDIENCE", "encompute");
+        std::env::set_var("ENCOMPUTE_SIGNING_KEY_FILE", &key);
+        std::env::set_var("ENCOMPUTE_METRICS_TOKEN", "scrape-secret-value");
+        let (c, w) = Config::from_env_noting().unwrap();
+        assert_eq!(c.env, Env::Production);
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(w.iter().any(|m| m.contains("ENCOMPUTE_DATABASE_URL_FILE")));
+        assert!(w.iter().any(|m| m.contains("ENCOMPUTE_METRICS_TOKEN_FILE")));
+        for m in &w {
+            assert!(
+                !m.contains("scrape-secret-value") && !m.contains("Xk3!long"),
+                "{m}"
+            );
+        }
+        // Development mode: no warnings.
+        std::env::set_var("ENCOMPUTE_ENV", "development");
+        assert!(Config::from_env_noting().unwrap().1.is_empty());
+        std::fs::remove_file(&key).unwrap();
         for v in [
+            "ENCOMPUTE_OIDC_ISSUER",
+            "ENCOMPUTE_OIDC_AUDIENCE",
+            "ENCOMPUTE_SIGNING_KEY_FILE",
+            "ENCOMPUTE_METRICS_TOKEN",
             "ENCOMPUTE_ENV",
             "ENCOMPUTE_DATABASE_URL",
             "ENCOMPUTE_ANCHOR_DIR",
@@ -428,5 +530,80 @@ mod env_tests {
         ] {
             std::env::remove_var(v);
         }
+    }
+}
+
+#[cfg(test)]
+mod plain_secret_tests {
+    use super::*;
+
+    fn env_of(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
+        let m: std::collections::HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect();
+        move |k| m.get(k).cloned()
+    }
+
+    #[test]
+    fn the_source_of_a_secret_is_reported() {
+        let none = secret_from("NAME", &env_of(&[])).unwrap();
+        assert!(none.0.is_none());
+        assert_eq!(none.1, SecretSource::Unset);
+        let plain = secret_from("NAME", &env_of(&[("NAME", "abc")])).unwrap();
+        assert_eq!(plain.0.as_deref().map(String::as_str), Some("abc"));
+        assert_eq!(plain.1, SecretSource::Plain);
+        // An unreadable file is still an error, as before.
+        let e = secret_from("NAME", &env_of(&[("NAME_FILE", "/nonexistent/x")])).unwrap_err();
+        assert_eq!(e.code, Code::InsecureConfiguration);
+    }
+
+    #[test]
+    fn a_file_wins_over_a_plain_variable() {
+        let f = std::env::temp_dir().join(format!("encompute-plain-secret-{}", std::process::id()));
+        std::fs::write(&f, "from-file\n").unwrap();
+        let p = f.to_str().unwrap();
+        let r = secret_from("NAME", &env_of(&[("NAME_FILE", p), ("NAME", "from-env")])).unwrap();
+        assert_eq!(r.0.as_deref().map(String::as_str), Some("from-file"));
+        assert_eq!(r.1, SecretSource::FileOverPlain);
+        let r = secret_from("NAME", &env_of(&[("NAME_FILE", p)])).unwrap();
+        assert_eq!(r.1, SecretSource::File);
+        std::fs::remove_file(&f).unwrap();
+    }
+
+    #[test]
+    fn warnings_name_the_variable_and_never_its_value() {
+        let w = startup_warnings(
+            Env::Production,
+            &[
+                ("A_TOKEN", SecretSource::Plain),
+                ("B_TOKEN", SecretSource::File),
+                ("C_TOKEN", SecretSource::FileOverPlain),
+                ("D_TOKEN", SecretSource::Unset),
+            ],
+        );
+        assert_eq!(w.len(), 2, "{w:?}");
+        assert!(
+            w[0].contains("A_TOKEN_FILE") && w[0].contains("0.4"),
+            "{}",
+            w[0]
+        );
+        assert!(
+            w[1].contains("C_TOKEN_FILE") && w[1].contains("ignored"),
+            "{}",
+            w[1]
+        );
+    }
+
+    #[test]
+    fn development_mode_adds_no_warnings() {
+        let w = startup_warnings(
+            Env::Development,
+            &[
+                ("A_TOKEN", SecretSource::Plain),
+                ("C_TOKEN", SecretSource::FileOverPlain),
+            ],
+        );
+        assert!(w.is_empty());
     }
 }

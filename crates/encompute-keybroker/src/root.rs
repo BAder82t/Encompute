@@ -47,6 +47,47 @@ fn unavailable(provider: &str, e: impl std::fmt::Display) -> Error {
     ))
 }
 
+/// Where the root key provider token comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenSource {
+    Unset,
+    /// `BAO_TOKEN_FILE` or `VAULT_TOKEN_FILE`.
+    File,
+    /// `BAO_TOKEN` or `VAULT_TOKEN`.
+    Plain,
+    /// Both are set: the file is used and the plain variable is ignored.
+    FileOverPlain,
+}
+
+/// The token source `OpenBaoTransit::from_env` would use, read through
+/// `env`, and a warning for the caller to print in production mode when
+/// the token is a plain variable. The warning names the variable, never
+/// its value. The keybroker does not know the deployment mode.
+pub fn plain_token_warning(env: &dyn Fn(&str) -> Option<String>) -> (TokenSource, Option<String>) {
+    let file = ["BAO_TOKEN_FILE", "VAULT_TOKEN_FILE"]
+        .into_iter()
+        .find(|n| env(n).is_some());
+    let plain = ["BAO_TOKEN", "VAULT_TOKEN"]
+        .into_iter()
+        .find(|n| env(n).is_some());
+    match (file, plain) {
+        (None, None) => (TokenSource::Unset, None),
+        (Some(_), None) => (TokenSource::File, None),
+        (None, Some(p)) => (
+            TokenSource::Plain,
+            Some(format!(
+                "{p} is set as a plain environment variable. Use {p}_FILE (a mounted secret) instead; version 0.4 will refuse the plain variable."
+            )),
+        ),
+        (Some(f), Some(p)) => (
+            TokenSource::FileOverPlain,
+            Some(format!(
+                "both {f} and {p} are set. {f} is used and {p} is ignored; remove {p}. Version 0.4 will refuse the plain variable."
+            )),
+        ),
+    }
+}
+
 /// Encrypts small secrets (a KEK) under an organization's root key, held by
 /// a KMS or vault that never exports it.
 pub trait RootKeyProvider: Send + Sync {
