@@ -54,8 +54,13 @@ impl UploadKind {
 pub struct UploadPermit<'a> {
     link: &'a ControlLink,
     key: (String, UploadKind),
+    /// The slot this permit opened: a later slot under the same key (the
+    /// grant expired and was issued again) is never touched by it.
+    generation: u64,
     spent: bool,
 }
+
+static SLOT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 impl UploadPermit<'_> {
     /// The upload succeeded: the grant admits no other of this kind.
@@ -66,6 +71,7 @@ impl UploadPermit<'_> {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .get_mut(&self.key)
+            .filter(|u| u.generation == self.generation)
         {
             u.spent = true;
         }
@@ -76,11 +82,13 @@ impl UploadPermit<'_> {
 impl Drop for UploadPermit<'_> {
     fn drop(&mut self) {
         if !self.spent {
-            self.link
-                .uploads
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(&self.key);
+            let mut uploads = self.link.uploads.lock().unwrap_or_else(|p| p.into_inner());
+            if uploads
+                .get(&self.key)
+                .is_some_and(|u| u.generation == self.generation)
+            {
+                uploads.remove(&self.key);
+            }
         }
     }
 }
@@ -89,6 +97,7 @@ impl Drop for UploadPermit<'_> {
 /// expires.
 struct UploadSlot {
     expires_at: u64,
+    generation: u64,
     spent: bool,
 }
 
@@ -264,7 +273,10 @@ impl ControlLink {
         let g = self.authorize_upload(grant_header, program_id)?;
         let t = now();
         let mut uploads = self.uploads.lock().unwrap_or_else(|p| p.into_inner());
-        uploads.retain(|_, u| u.expires_at > t);
+        // A grant is valid through its expiry second (`JobGrant::verify`),
+        // so its spent uploads are remembered through it too (review
+        // finding OB-F6).
+        uploads.retain(|_, u| u.expires_at >= t);
         let key = (g.job_id.clone(), kind);
         if uploads.contains_key(&key) {
             return Err(Error::new(
@@ -276,16 +288,19 @@ impl ControlLink {
                 ),
             ));
         }
+        let generation = SLOT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         uploads.insert(
             key.clone(),
             UploadSlot {
                 expires_at: g.expires_at,
+                generation,
                 spent: false,
             },
         );
         Ok(UploadPermit {
             link: self,
             key,
+            generation,
             spent: false,
         })
     }

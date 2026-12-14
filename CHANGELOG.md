@@ -69,13 +69,18 @@ reviewed internally with AI assistance. No external review has been done.
   --key KEY` records that the owner checked an unresolved asset's ledger. It
   clears only that asset's unresolved entry and keeps the pending charges.
   INV-430.
-- The SecAgg coordinator keeps an outbox. Control-plane messages after a
-  release (privacy commits, round completion) that cannot be delivered are
-  kept in `control-outbox.json` in the coordinator's `--ledger` directory and
-  delivered at the next `aggregate serve` start, or with
-  `encompute aggregate flush`. A reservation that gates a release stays
-  synchronous and fails closed. Message IDs are stable, so a resend is
-  counted once. INV-465, INV-466.
+- The SecAgg coordinator keeps an outbox. The control-plane messages that
+  follow a release (privacy commits, round completion) are written to
+  `control-outbox.json` in the coordinator's `--ledger` directory before the
+  release and then delivered; what is not delivered waits there for the next
+  `aggregate serve` start or `encompute aggregate flush` (`--discard ID`
+  removes one refused for good). A reservation that gates a release stays
+  synchronous and fails closed. Message IDs are derived under the
+  coordinator's service key: a resend is counted once, and no other sender
+  can compute an ID in advance. INV-465, INV-466.
+- The control plane applies a SecAgg privacy event by its ledger event ID,
+  never by its message ID alone: a message another service account sent
+  first under the same ID no longer stands in for the event. INV-467.
 - The evaluator's program table is bounded: `ENCOMPUTE_MAX_PROGRAMS`
   (default 256) and `ENCOMPUTE_PROGRAM_IDLE_SECS` (default 86400; `0` means
   no age bound), least recently used first. An evicted program fails with

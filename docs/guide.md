@@ -280,25 +280,35 @@ with `--control-asset LEDGER_ASSET=CONTROL_ASSET_ID`.
 The reservations come first and are never queued. A coordinator tries each
 three times; if the control plane does not record one, nothing is released.
 
-The messages after the release are different: the aggregate already exists
-and its spend is already reserved. If the control plane does not accept one,
-the coordinator writes it and every later one to `control-outbox.json` in
-`--ledger` before it reports success, and the round succeeds. The file is
+The messages after the release are different: the aggregate's spend is
+already reserved. The coordinator writes them (the commits and the round's
+completion) to `control-outbox.json` in `--ledger` before it releases the
+aggregate, then delivers them; if they cannot be written, nothing is
+released. What the control plane does not accept stays in the file, and the
+round succeeds. The file is
 one JSON document, replaced atomically (written, fsynced and renamed) under a
 lock, with mode 0600. It is delivered in order at the next `aggregate serve`
 start, and by
 
 ```sh
 encompute aggregate flush --ledger LEDGER_DIR        # deliver; --list shows what waits
+encompute aggregate flush --ledger LEDGER_DIR --discard MSG_ID   # drop one, unsent
 ```
+
+`flush` uses the coordinator's service key (`ENCOMPUTE_SERVICE_ID`,
+`ENCOMPUTE_SERVICE_KEY_FILE`, and `ENCOMPUTE_CONTROL_URL` to deliver).
 
 An entry is removed only after the control plane accepted it. Delivery stops
 at the first message the control plane does not accept, so none overtakes
 another, and the command then exits with an error. Each message has an ID
-derived from its round, kind and payload, so a message sent twice (after a
-crash, or from a restored copy of the file) is applied once: the control plane
-recognises it by its ID, and a privacy event by its event ID. An outbox that is
-empty, cut short, edited or unreadable is reported by name and left as it is:
+derived from its round, kind and payload under the coordinator's service key,
+so a message sent twice (after a crash, or from a restored copy of the file)
+is applied once, and nobody without the key can compute an ID first. The
+control plane applies a privacy event by its event ID. A message the control
+plane refuses for good (its asset was revoked, say) holds back the rest until
+`--discard` removes it. An outbox that is empty, cut short, edited, holds an
+entry made under another key or of a kind that is never queued, or is
+unreadable is reported by name and left as it is:
 `serve` does not start and `flush` delivers nothing until it is restored or
 moved aside. A coordinator without `--ledger` has no outbox.
 

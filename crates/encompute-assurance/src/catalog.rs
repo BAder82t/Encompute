@@ -1195,14 +1195,15 @@ pub const INVARIANTS: &[Invariant] = &[
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::pending_and_resolve_on_an_anchored_state"),
     ]),
     // Evaluator limits (0.3.6).
-    inv!("INV-440", "evaluator", "With a control plane, the evaluator admits one program upload and one key upload per upload grant (the job's grant): a refused or failed upload leaves the grant unspent, a spent grant is refused with a conflict until it expires, concurrent uploads with one grant admit exactly one, and listing and key lookups do not spend it. Spent grants are remembered in memory on one node: an evaluator restart forgets them, so a grant can be spent again after a restart until it expires.", [
+    inv!("INV-440", "evaluator", "With a control plane, the evaluator admits one program upload and one key upload per upload grant (the job's grant): a refused or failed upload leaves the grant unspent, a spent grant is refused with a conflict for as long as the grant is valid (through its expiry second), concurrent uploads with one grant admit exactly one, and listing and key lookups do not spend it. Spent grants are remembered in memory on one node: an evaluator restart forgets them, so a grant can be spent again after a restart until it expires.", [
         (Positive, "test:crates/encompute-evaluator/tests/uploads.rs::a_refused_upload_leaves_the_grant_unspent"),
         (Positive, "test:crates/encompute-evaluator/tests/uploads.rs::uploads_need_a_grant_with_a_control_plane"),
         (Negative, "test:crates/encompute-evaluator/tests/uploads.rs::a_spent_upload_grant_is_refused"),
         (Adversarial, "test:crates/encompute-evaluator/tests/uploads.rs::one_grant_admits_one_of_many_concurrent_uploads"),
         (EndToEnd, "test:crates/encompute-evaluator/tests/uploads.rs::with_a_control_plane_programs_and_keys_are_not_advertised"),
+        (Adversarial, "test:crates/encompute-evaluator/tests/uploads.rs::a_spent_grant_stays_spent_through_its_last_second"),
     ]),
-    inv!("INV-441", "evaluator", "The evaluator's program table is bounded (ENCOMPUTE_MAX_PROGRAMS, default 256; ENCOMPUTE_PROGRAM_IDLE_SECS, default 24 hours): the least recently used or idle program is evicted, and an evicted program's ID fails closed with the existing not-loaded error (it never runs as another program) until its client uploads it again. Worker processes drop what the gateway evicts, by count or idle time, and a program uploaded again after it idled out is never dropped from them.", [
+    inv!("INV-441", "evaluator", "The evaluator's program table is bounded (ENCOMPUTE_MAX_PROGRAMS, default 256; ENCOMPUTE_PROGRAM_IDLE_SECS, default 24 hours): the least recently used or idle program is evicted, and an evicted program's ID fails closed with the existing not-loaded error (it never runs as another program) until its client uploads it again. Worker processes drop what the gateway evicts, by count or idle time: a free worker at once, a busy one before its next operation, so an eviction never waits for a running job; a program uploaded again after it idled out is never dropped from them. A job's program is looked up before the job runs, so a program evicted while its job runs does not discard the finished result.", [
         (Positive, "test:crates/encompute-evaluator/tests/program_table.rs::the_count_bound_evicts_the_least_recently_used_program"),
         (Positive, "test:crates/encompute-evaluator/tests/program_table.rs::an_idle_program_is_dropped_after_the_age_bound"),
         (Negative, "test:crates/encompute-evaluator/tests/program_table.rs::the_default_bounds_are_finite"),
@@ -1210,6 +1211,7 @@ pub const INVARIANTS: &[Invariant] = &[
         (EndToEnd, "test:crates/encompute-evaluator/tests/program_table.rs::the_pool_evicts_from_its_workers"),
         (EndToEnd, "test:crates/encompute-evaluator/tests/program_table.rs::the_pool_drops_idle_programs_from_its_workers"),
         (Adversarial, "test:crates/encompute-evaluator/tests/program_table.rs::an_idle_program_uploaded_again_runs_on_the_pool"),
+        (Adversarial, "test:crates/encompute-evaluator/tests/program_table.rs::an_eviction_does_not_wait_for_a_busy_worker"),
     ]),
     inv!("INV-450", "config", "Production mode accepts a secret from a plain environment variable but prints one start-up warning naming the variable (never its value) that says to use NAME_FILE and that 0.4 will refuse it; when NAME_FILE and NAME are both set, the file wins and the warning says the plain variable is ignored. Development mode prints no such warning. A key broker using an OpenBao root key warns the same way about a plain BAO_TOKEN or VAULT_TOKEN.", [
         (Positive, "test:crates/encompute-control/src/config.rs::a_file_wins_over_a_plain_variable"),
@@ -1271,7 +1273,7 @@ pub const INVARIANTS: &[Invariant] = &[
         (Adversarial, "test:crates/encompute-control/tests/database_tls.rs::production_mode_warns_about_a_database_that_is_not_verified"),
         (EndToEnd, "test:crates/encompute-control/tests/database_tls.rs::production_mode_warns_about_a_database_that_is_not_verified"),
     ]),
-    inv!("INV-465", "secagg", "The SecAgg coordinator never loses a control-plane message that follows a release. When the control plane does not accept a commit or the round's completion after the aggregate is released, the coordinator writes it and every later one to `control-outbox.json` in `--ledger` (one JSON file replaced atomically under a lock, mode 0600, fsynced) before it reports success. A coordinator start and `encompute aggregate flush` deliver them in order and remove each only after the control plane accepted it; a delivery that stops leaves it and the rest queued. Every send of a message carries an ID derived from its round, kind and payload, and the control plane applies a message once by that ID and a privacy event once by its event ID, so a replay is counted once. An outbox that is empty, truncated, edited, of another version or unreadable is reported by name (ENC1401) and is never delivered from, replaced or emptied.", [
+    inv!("INV-465", "secagg", "The SecAgg coordinator never loses a control-plane message that follows a release. Once the round's reservations are recorded and before the aggregate is released, the coordinator writes the round's commits and its completion to `control-outbox.json` in `--ledger` (one JSON file replaced atomically under a lock, mode 0600, fsynced); if they cannot be written, nothing is released. It then delivers them in order and removes each only after the control plane accepted it; a delivery or a coordinator that stops leaves it and the rest queued for the next coordinator start or `encompute aggregate flush`. Every send of a message carries an ID derived from its round, kind and payload under the coordinator's service key (a hash of its deterministic Ed25519 signature), so a replay is counted once and nobody without the key can compute an ID before it is sent. An outbox that is empty, truncated, of another version or unreadable, or holds an entry whose ID does not match its contents under the service key or an entry of a kind that is never queued, is reported by name (ENC1401) and is never delivered from, replaced or emptied; removing or reordering whole entries is not detected. `encompute aggregate flush --discard ID` removes one entry without sending it.", [
         (Positive, "test:crates/encompute-cli/src/aggregate.rs::a_failure_after_the_release_queues_the_rest_in_order"),
         (Positive, "test:crates/encompute-cli/src/aggregate/outbox.rs::an_entry_leaves_only_after_it_was_accepted_and_none_overtakes_another"),
         (Negative, "test:crates/encompute-cli/src/aggregate/outbox.rs::a_damaged_file_is_an_error_and_is_never_rewritten"),
@@ -1281,12 +1283,23 @@ pub const INVARIANTS: &[Invariant] = &[
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::events_lost_when_the_control_plane_is_down_after_the_release_are_queued_and_flushed_once"),
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::the_next_coordinator_start_delivers_the_outbox_first"),
         (EndToEnd, "test:crates/encompute-control/tests/state.rs::secagg_privacy_events_arrive_once_through_messages"),
+        (Positive, "test:crates/encompute-cli/src/aggregate/outbox.rs::ids_are_keyed_by_the_coordinators_service_key"),
+        (Positive, "test:crates/encompute-cli/src/aggregate/outbox.rs::an_entry_can_be_discarded_by_its_id"),
+        (Negative, "test:crates/encompute-cli/src/aggregate/outbox.rs::a_foreign_entry_or_one_of_another_kind_is_refused"),
+        (Adversarial, "test:crates/encompute-cli/src/aggregate.rs::a_coordinator_killed_after_the_release_loses_no_message"),
     ]),
-    inv!("INV-466", "secagg", "The outbox never makes a gating message optional. A privacy reservation is sent synchronously, before the aggregate is written: if the control plane does not record it, nothing is released and nothing is queued. Only the messages after the release (commits, the round's completion) are queued.", [
+    inv!("INV-466", "secagg", "The outbox never makes a gating message optional. A privacy reservation is sent synchronously, before the aggregate is written: if the control plane does not record it, nothing is released and nothing is queued. Only the messages that follow the release (commits, the round's completion) are queued; an outbox entry of any other kind is refused and never delivered. A reservation's message ID is keyed by the coordinator's service key, so another sender cannot use it first, and the control plane applies a privacy event through its ledger whatever its message ID (INV-467).", [
         (Positive, "test:crates/encompute-cli/src/aggregate.rs::release_never_precedes_the_control_plane_reservation"),
         (Negative, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_refused_reservation_still_refuses_the_release_and_queues_nothing"),
         (Negative, "test:crates/encompute-cli/src/aggregate.rs::a_failure_after_the_release_queues_the_rest_in_order"),
         (Adversarial, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_control_plane_failure_after_the_inputs_leaves_every_charge_counted"),
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_refused_reservation_still_refuses_the_release_and_queues_nothing"),
+        (Adversarial, "test:crates/encompute-cli/src/aggregate/outbox.rs::a_foreign_entry_or_one_of_another_kind_is_refused"),
+    ]),
+    inv!("INV-467", "secagg", "The control plane applies a privacy event that arrives as a message by its ledger event ID, never by the message ID alone: a message another service account sent first under the same message ID does not stand in for the event (the event is still checked against the budget and recorded), a re-sent event is answered as recorded once, and an event recorded before its asset was revoked is still answered as recorded when it is re-sent.", [
+        (Positive, "test:crates/encompute-control/tests/state.rs::secagg_privacy_events_arrive_once_through_messages"),
+        (Negative, "test:crates/encompute-control/tests/state.rs::a_message_id_claimed_by_another_sender_does_not_stand_in_for_a_privacy_event"),
+        (Adversarial, "test:crates/encompute-control/tests/state.rs::a_message_id_claimed_by_another_sender_does_not_stand_in_for_a_privacy_event"),
+        (EndToEnd, "test:crates/encompute-control/tests/state.rs::a_message_id_claimed_by_another_sender_does_not_stand_in_for_a_privacy_event"),
     ]),
 ];

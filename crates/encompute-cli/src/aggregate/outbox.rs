@@ -1,11 +1,13 @@
-//! The SecAgg coordinator's outbox: control-plane messages that could not
-//! be delivered after the aggregate was released.
+//! The SecAgg coordinator's outbox: the control-plane messages that follow
+//! a release.
 //!
-//! Only messages that do not gate a release are queued. A reservation is
-//! always sent first and synchronously: if the control plane does not record
-//! it, nothing is released. What is queued is what follows a release (the
-//! commits of its reservations and the round's completion), so a control
-//! plane that is down at that moment no longer loses them.
+//! Only messages that do not gate a release are queued: the commits of a
+//! round's reservations (`privacy.event` with a `commit`) and the round's
+//! completion (`secagg.round.completed`). A reservation is always sent
+//! first and synchronously: if the control plane does not record it,
+//! nothing is released. The messages that follow are written here before
+//! the release and then delivered, so a coordinator that stops, or a
+//! control plane that is down, at that moment no longer loses them.
 //!
 //! The file is one JSON document, replaced atomically (a temporary file in
 //! the same directory, fsynced, renamed, the directory fsynced; mode 0600),
@@ -15,15 +17,21 @@
 //! that names it; it is never replaced, truncated or skipped.
 //!
 //! Delivery is idempotent: an entry's ID is derived from its round, kind and
-//! payload, and is the message ID of every send of it. The control plane
-//! applies a message once by its ID, and a privacy event once by its event ID.
+//! payload under the coordinator's service key, and is the message ID of
+//! every send of it. The control plane applies a message once by its ID,
+//! and a privacy event once by its event ID. Without the key nobody can
+//! predict an ID (and claim it first with another message) or forge an
+//! entry; an entry of another kind is never delivered. Removing or
+//! reordering whole entries is not detected.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use std::sync::Arc;
+
 use encompute_ir::{Code, Error, Result};
-use encompute_verification::canonical::canonical_json;
 use encompute_verification::service::sha256_hex;
+use encompute_verification::ServiceSigner;
 use serde::{Deserialize, Serialize};
 
 use super::{io, sibling, write_atomic};
@@ -52,15 +60,41 @@ struct Document {
     entries: Vec<Entry>,
 }
 
-/// The message ID of `kind` with `payload` in `round`: the same message
-/// always has the same ID, in this process and in a later one.
-pub fn message_id(round: &str, kind: &str, payload: &serde_json::Value) -> Result<String> {
-    let bytes = canonical_json(&serde_json::json!({
-        "round": round,
-        "kind": kind,
-        "payload": payload,
-    }))?;
-    Ok(format!("msg_{}", &sha256_hex(&bytes)[..32]))
+/// The signature domain of message IDs: never the domain of a message.
+const ID_DOMAIN: &str = "encompute/secagg-message-id/v1";
+
+/// The message ID of `kind` with `payload` in `round`, sent by `me`: the
+/// same message always has the same ID, in this process and in a later
+/// one. It is a hash of `me`'s signature over the message (Ed25519 signing
+/// is deterministic), so only the holder of the service key can compute it
+/// (review finding OB-F1: an ID anyone could compute could be claimed
+/// first by another sender, and the control plane would then answer the
+/// real message as a duplicate).
+pub fn message_id(
+    me: &ServiceSigner,
+    round: &str,
+    kind: &str,
+    payload: &serde_json::Value,
+) -> Result<String> {
+    let sig = me.sign(
+        ID_DOMAIN,
+        &serde_json::json!({
+            "round": round,
+            "kind": kind,
+            "payload": payload,
+        }),
+    )?;
+    Ok(format!("msg_{}", &sha256_hex(sig.as_bytes())[..32]))
+}
+
+/// What may wait in the outbox: a commit or a round's completion. A
+/// reservation gates a release and is never queued.
+pub fn queueable(kind: &str, payload: &serde_json::Value) -> bool {
+    match kind {
+        "secagg.round.completed" => true,
+        "privacy.event" => payload["event"]["kind"] == "commit",
+        _ => false,
+    }
 }
 
 /// What a delivery did.
@@ -74,20 +108,30 @@ pub struct Delivery {
 
 pub struct Outbox {
     path: PathBuf,
+    me: Arc<ServiceSigner>,
 }
 
 impl Outbox {
-    pub fn at(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+    /// The outbox at `path`, of the coordinator whose service key is `me`.
+    pub fn at(path: impl Into<PathBuf>, me: Arc<ServiceSigner>) -> Self {
+        Self {
+            path: path.into(),
+            me,
+        }
     }
 
     /// The outbox of a ledger directory.
-    pub fn beside(ledger: &Path) -> Self {
-        Self::at(ledger.join(FILE_NAME))
+    pub fn beside(ledger: &Path, me: Arc<ServiceSigner>) -> Self {
+        Self::at(ledger.join(FILE_NAME), me)
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The coordinator's service key, which seals every delivery.
+    pub fn signer(&self) -> Arc<ServiceSigner> {
+        self.me.clone()
     }
 
     fn corrupt(&self, why: impl std::fmt::Display) -> Error {
@@ -147,11 +191,19 @@ impl Outbox {
             return Err(self.corrupt(format!("it is version {}", doc.version)));
         }
         for e in &doc.entries {
-            let want = message_id(&e.round, &e.kind, &e.payload)?;
+            if !queueable(&e.kind, &e.payload) {
+                return Err(self.corrupt(format!(
+                    "entry {} is a {} message of a kind that is never queued",
+                    e.id, e.kind
+                )));
+            }
+            let want = message_id(&self.me, &e.round, &e.kind, &e.payload)?;
             if e.id != want {
                 return Err(self.corrupt(format!(
-                    "entry {} does not match its contents (it was edited or truncated)",
-                    e.id
+                    "entry {} does not match its contents under the service key of {} (it was \
+                     edited, or queued under another key)",
+                    e.id,
+                    self.me.id()
                 )));
             }
         }
@@ -192,7 +244,13 @@ impl Outbox {
             .unwrap_or(0);
         let mut added = 0;
         for (kind, payload) in items {
-            let id = message_id(round, kind, payload)?;
+            if !queueable(kind, payload) {
+                return Err(Error::new(
+                    Code::PrivacyLedger,
+                    format!("a {kind} message of this kind is never queued: nothing was queued"),
+                ));
+            }
+            let id = message_id(&self.me, round, kind, payload)?;
             if entries.iter().any(|e| e.id == id) {
                 continue;
             }
@@ -244,6 +302,27 @@ impl Outbox {
             stopped,
         })
     }
+
+    /// Removes the entry with this ID without sending it, and returns it:
+    /// for a message the control plane refuses for good (its asset was
+    /// revoked, say), which would otherwise hold back every later one.
+    pub fn discard(&self, id: &str) -> Result<Entry> {
+        let _lock = self.lock()?;
+        let mut entries = self.read_unlocked()?;
+        let i = entries.iter().position(|e| e.id == id).ok_or_else(|| {
+            Error::new(
+                Code::InsecureConfiguration,
+                format!(
+                    "no entry {id} in {}: nothing was removed (`aggregate flush --list` \
+                     shows the IDs)",
+                    self.path.display()
+                ),
+            )
+        })?;
+        let gone = entries.remove(i);
+        self.write_unlocked(entries)?;
+        Ok(gone)
+    }
 }
 
 #[cfg(test)]
@@ -259,10 +338,24 @@ mod tests {
         d
     }
 
+    fn key(seed: u8) -> Arc<ServiceSigner> {
+        Arc::new(ServiceSigner::from_seed("secagg-1", &[seed; 32]).unwrap())
+    }
+
+    fn outbox(d: &Path) -> Outbox {
+        Outbox::beside(d, key(7))
+    }
+
     fn items() -> Vec<(&'static str, serde_json::Value)> {
         vec![
-            ("privacy.event", json!({"asset": "a", "event": {"n": 1}})),
-            ("privacy.event", json!({"asset": "b", "event": {"n": 2}})),
+            (
+                "privacy.event",
+                json!({"asset": "a", "event": {"kind": "commit", "n": 1}}),
+            ),
+            (
+                "privacy.event",
+                json!({"asset": "b", "event": {"kind": "commit", "n": 2}}),
+            ),
             ("secagg.round.completed", json!({"duration_ms": 5})),
         ]
     }
@@ -270,7 +363,7 @@ mod tests {
     #[test]
     fn entries_keep_their_order_and_the_file_is_private() {
         let d = dir("order");
-        let ob = Outbox::beside(&d);
+        let ob = outbox(&d);
         assert!(ob.read().unwrap().is_empty());
         assert_eq!(ob.append("r1", &items()).unwrap(), 3);
         // The same messages again are not queued twice.
@@ -287,21 +380,86 @@ mod tests {
             let m = std::fs::metadata(ob.path()).unwrap().permissions().mode();
             assert_eq!(m & 0o777, 0o600);
         }
-        // The ID depends on the round, kind and payload alone.
+        // The ID depends on the round, kind and payload (and the key).
+        let done = json!({"duration_ms": 5});
         assert_eq!(
             e[2].id,
-            message_id("r1", "secagg.round.completed", &json!({"duration_ms": 5})).unwrap()
+            message_id(&key(7), "r1", "secagg.round.completed", &done).unwrap()
         );
         assert_ne!(
             e[2].id,
-            message_id("r2", "secagg.round.completed", &json!({"duration_ms": 5})).unwrap()
+            message_id(&key(7), "r2", "secagg.round.completed", &done).unwrap()
         );
+    }
+
+    /// Review finding OB-F1: an ID nobody else can compute. The same
+    /// message under the same key has the same ID (a resend is applied
+    /// once); under another key, or as a plain hash of the contents (what
+    /// any participant could compute), it differs.
+    #[test]
+    fn ids_are_keyed_by_the_coordinators_service_key() {
+        let p = json!({"asset": "a", "event": {"kind": "commit", "n": 1}});
+        let id = message_id(&key(7), "r1", "privacy.event", &p).unwrap();
+        assert_eq!(id, message_id(&key(7), "r1", "privacy.event", &p).unwrap());
+        assert_ne!(id, message_id(&key(8), "r1", "privacy.event", &p).unwrap());
+        let plain = encompute_verification::canonical::canonical_json(
+            &json!({"round": "r1", "kind": "privacy.event", "payload": p}),
+        )
+        .unwrap();
+        assert_ne!(id, format!("msg_{}", &sha256_hex(&plain)[..32]));
+        assert!(id.starts_with("msg_") && id.len() == 36, "{id}");
+    }
+
+    /// Review finding OB-F8: an entry queued under another key, or of a
+    /// kind that is never queued (a reservation), is refused and never
+    /// sent; nothing of another kind can be queued.
+    #[test]
+    fn a_foreign_entry_or_one_of_another_kind_is_refused() {
+        let d = dir("foreign");
+        Outbox::beside(&d, key(8)).append("r1", &items()).unwrap();
+        let ob = outbox(&d);
+        let e = ob.deliver(|_| panic!("nothing is sent")).unwrap_err();
+        assert!(e.message.contains("another key"), "{}", e.message);
+        std::fs::remove_file(ob.path()).unwrap();
+        let reserve = json!({"asset": "a", "event": {"kind": "reserve", "n": 1}});
+        for (kind, payload) in [
+            ("privacy.event", reserve.clone()),
+            ("job.completed", json!({"receipt": {}})),
+        ] {
+            assert!(ob.append("r1", &[(kind, payload.clone())]).is_err());
+            assert!(!ob.path().exists());
+            // Written by hand with the right ID: still refused.
+            let doc = json!({"version": 1, "entries": [{
+                "id": message_id(&key(7), "r1", kind, &payload).unwrap(),
+                "round": "r1", "kind": kind, "payload": payload, "queued_at": 0,
+            }]});
+            std::fs::write(ob.path(), serde_json::to_vec(&doc).unwrap()).unwrap();
+            let e = ob.deliver(|_| panic!("nothing is sent")).unwrap_err();
+            assert!(e.message.contains("never queued"), "{}", e.message);
+            std::fs::remove_file(ob.path()).unwrap();
+        }
+    }
+
+    /// Review finding OB-F7: an entry refused for good can be removed by
+    /// its ID, and the rest stay in order.
+    #[test]
+    fn an_entry_can_be_discarded_by_its_id() {
+        let d = dir("discard");
+        let ob = outbox(&d);
+        ob.append("r1", &items()).unwrap();
+        let first = ob.read().unwrap()[0].clone();
+        assert!(ob.discard("msg_nope").is_err());
+        assert_eq!(ob.read().unwrap().len(), 3);
+        assert_eq!(ob.discard(&first.id).unwrap(), first);
+        let left = ob.read().unwrap();
+        assert_eq!(left.len(), 2);
+        assert_eq!(left[0].payload["asset"], "b");
     }
 
     #[test]
     fn an_entry_leaves_only_after_it_was_accepted_and_none_overtakes_another() {
         let d = dir("deliver");
-        let ob = Outbox::beside(&d);
+        let ob = outbox(&d);
         ob.append("r1", &items()).unwrap();
         // The second send fails: the first is gone, the second and third stay.
         let mut n = 0;
@@ -337,7 +495,7 @@ mod tests {
     #[test]
     fn a_damaged_file_is_an_error_and_is_never_rewritten() {
         let d = dir("damaged");
-        let ob = Outbox::beside(&d);
+        let ob = outbox(&d);
         ob.append("r1", &items()).unwrap();
         let good = std::fs::read(ob.path()).unwrap();
         let text = String::from_utf8(good.clone()).unwrap();
@@ -372,7 +530,7 @@ mod tests {
 
     #[test]
     fn a_missing_outbox_holds_nothing_and_delivers_nothing() {
-        let ob = Outbox::beside(&dir("missing"));
+        let ob = outbox(&dir("missing"));
         let r = ob.deliver(|_| panic!("nothing to send")).unwrap();
         assert_eq!((r.sent, r.left), (0, 0));
         assert!(!ob.path().exists());

@@ -513,13 +513,16 @@ impl Evaluator {
             })?),
             None => None,
         };
-        let (out, times) = self.engine.execute(pid, body)?;
+        // The program's description is taken before the job runs: a program
+        // evicted while its job runs no longer throws the finished result
+        // away (review finding OB-F5).
         let info = self
             .engine
             .programs()
             .into_iter()
             .find(|p| p.program_id == pid)
             .ok_or_else(crate::engine::unknown_program)?;
+        let (out, times) = self.engine.execute(pid, body)?;
         let proof = execution_proof(
             &info.spec,
             info.transcript_hash.as_deref(),

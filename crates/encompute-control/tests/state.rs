@@ -347,6 +347,87 @@ fn secagg_privacy_events_arrive_once_through_messages() {
     assert_eq!(v["entries"], 1);
 }
 
+/// Another service account that sends a message first under the ID of a
+/// coordinator's privacy event (review finding OB-F1) does not make the
+/// event a "duplicate": the ledger applies it by its event ID. And an event
+/// already applied, re-sent after its asset was revoked, is still answered
+/// as a duplicate (a coordinator's outbox never blocks on it).
+#[test]
+fn a_message_id_claimed_by_another_sender_does_not_stand_in_for_a_privacy_event() {
+    let Some(w) = world() else { return };
+    let t = &w.t;
+    let d = w.dataset_a.clone();
+    let sa =
+        Arc::new(encompute_verification::ServiceSigner::from_seed("secagg-2", &[32; 32]).unwrap());
+    let other =
+        Arc::new(encompute_verification::ServiceSigner::from_seed("secagg-x", &[33; 32]).unwrap());
+    for (id, s) in [("secagg-2", &sa), ("secagg-x", &other)] {
+        t.ok(
+            &w.platform,
+            "POST",
+            "/v1/organizations/platform/service-accounts",
+            Some(json!({"id": id, "kind": "secagg", "public_key": s.public_key_hex()})),
+        );
+    }
+    t.ok(
+        &w.a_owner,
+        "POST",
+        &format!("/v1/privacy/{d}/spenders"),
+        Some(json!({"service": "secagg-2"})),
+    );
+    let ev: encompute_privacy::PrivacyEvent =
+        serde_json::from_value(reserve("round-9-release", 200)).unwrap();
+    let id = "msg_0123456789abcdef0123456789abcdef".to_owned();
+    let seal =
+        |s: &encompute_verification::ServiceSigner, kind: &str, payload: serde_json::Value| {
+            serde_json::to_value(
+                encompute_verification::service::seal_with_id(
+                    s,
+                    kind,
+                    "control-plane",
+                    encompute_verification::service::Scope {
+                        round: Some("round-9".into()),
+                        ..Default::default()
+                    },
+                    &payload,
+                    300,
+                    Some(id.clone()),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+        };
+    // The other account claims the ID first with a message any account may send.
+    let claimed = t.ok(
+        &As::Service(other.clone()),
+        "POST",
+        "/v1/messages",
+        Some(seal(
+            &other,
+            "secagg.round.completed",
+            json!({"duration_ms": 1}),
+        )),
+    );
+    assert_eq!(claimed["recorded"], true);
+    // The coordinator's reservation under that ID is applied, not skipped.
+    let event = seal(&sa, "privacy.event", json!({"asset": d, "event": ev}));
+    let r = t.ok(
+        &As::Service(sa.clone()),
+        "POST",
+        "/v1/messages",
+        Some(event.clone()),
+    );
+    assert_eq!(r["duplicate"], false, "{r}");
+    let v = t.ok(&w.a_auditor, "GET", &format!("/v1/privacy/{d}"), None);
+    assert_eq!(v["entries"], 1, "{v}");
+    // Re-sent after the asset was revoked: still the one entry, a duplicate.
+    t.ok(&w.a_owner, "POST", &format!("/v1/assets/{d}/revoke"), None);
+    let again = t.ok(&As::Service(sa), "POST", "/v1/messages", Some(event));
+    assert_eq!(again["duplicate"], true, "{again}");
+    let v = t.ok(&w.a_auditor, "GET", &format!("/v1/privacy/{d}"), None);
+    assert_eq!(v["entries"], 1, "{v}");
+}
+
 #[test]
 fn revocation_racing_submissions_leaves_no_usable_job() {
     let Some(w) = world() else { return };

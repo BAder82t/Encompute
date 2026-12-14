@@ -300,11 +300,13 @@ after. Every new protection below is opt-in, except the start-up warnings.
 7. Evaluators now bound their program table (`ENCOMPUTE_MAX_PROGRAMS`,
    `ENCOMPUTE_PROGRAM_IDLE_SECS`; see Configuration). Clients upload an
    evicted program again.
-8. A SecAgg coordinator started with `--ledger` keeps messages to the control
-   plane that follow a release, and cannot deliver, in
-   `control-outbox.json` there. It delivers them at the next
-   `aggregate serve` start, or with `encompute aggregate flush --ledger DIR`
-   (`--list` shows what waits).
+8. A SecAgg coordinator started with `--ledger` writes the messages to the
+   control plane that follow a release to `control-outbox.json` there before
+   the release, and keeps what it cannot deliver. It delivers them at the
+   next `aggregate serve` start, or with `encompute aggregate flush --ledger
+   DIR` (`--list` shows what waits, `--discard ID` removes one the control
+   plane refuses for good); `flush` needs `ENCOMPUTE_SERVICE_ID` and
+   `ENCOMPUTE_SERVICE_KEY_FILE`.
 
 ## Upgrading from 0.3.4 to 0.3.5
 

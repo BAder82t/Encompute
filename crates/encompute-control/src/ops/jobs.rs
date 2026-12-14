@@ -1868,12 +1868,12 @@ impl Control {
             }))
         };
         if m.kind == "privacy.event" {
-            // The ledger applies an event once by its ID, under the
+            // The ledger applies an event once by its event ID, under the
             // ledger row's lock, in its own transaction (and anchors it
-            // after commit): a concurrent duplicate finds the entry.
-            if let Some(v) = self.db.tx(|t| duplicate(t))? {
-                return Ok(v);
-            }
+            // after commit): a concurrent duplicate finds the entry. The
+            // inbox is not consulted first: a message ID another sender
+            // used (any service account may send some kinds) must never
+            // stand in for a privacy event (review finding OB-F1).
             let asset = m.payload["asset"]
                 .as_str()
                 .ok_or_else(|| bad("privacy.event names no asset"))?;
