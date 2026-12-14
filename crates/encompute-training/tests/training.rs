@@ -1090,7 +1090,17 @@ fn package_configurations_hold_only_known_settings() {
     let ok = serde_json::json!({"do_lower_case": true, "model_max_length": 512,
         "tokenizer_class": "BertTokenizer", "cls_token": "[CLS]", "added_tokens_decoder": {}});
     check_tokenizer_config(&ok).unwrap();
+    // Transformers 5 writes "backend": "tokenizers"; only that value is allowed.
+    check_tokenizer_config(&serde_json::json!({"backend": "tokenizers"})).unwrap();
     for c in [
+        serde_json::json!({"backend": "custom"}),
+        serde_json::json!({"backend": "sentencepiece"}),
+        serde_json::json!({"backend": "mistral_common"}),
+        serde_json::json!({"backend": "Tokenizers"}),
+        serde_json::json!({"backend": ""}),
+        serde_json::json!({"backend": null}),
+        serde_json::json!({"backend": 1}),
+        serde_json::json!({"backend": ["tokenizers"]}),
         serde_json::json!({"auto_map": {"AutoTokenizer": ["x.T", null]}}),
         serde_json::json!({"tokenizer_class": "EvilTokenizer"}),
         serde_json::json!({"processor_class": "x.P"}),
@@ -1468,9 +1478,10 @@ fn editing_the_broker_binding_cannot_swap_brokers_unnoticed() {
 }
 
 /// The model configuration is validated before any parser runs on it:
-/// `configuration_files` is refused (Transformers 4.46 matches each entry
+/// `configuration_files` is refused (Transformers 4.46 matched each entry
 /// with a regular expression whose cost is quadratic in an entry that
-/// repeats `config.` and does not end in `.json`), a `config.json` over the
+/// repeats `config.` and does not end in `.json`; the refusal stays on
+/// Transformers 5), a `config.json` over the
 /// size cap is refused, and so is invalid JSON. The training spec re-checks
 /// the very bytes it binds by digest, so the worker never loads a
 /// configuration this check did not see.

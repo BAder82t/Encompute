@@ -307,11 +307,13 @@ so the scanners cannot. For every release:
 | trivy, `encompute-training` production (2026-09-29, linux/amd64) | torch 2.3.1+cpu and transformers 4.46.3 (the pip-audit advisories above); installer tooling from the Python base image: jaraco.context 5.3.0 and wheel 0.45.1 (high, vendored in setuptools), pip 24.0 (5 medium), setuptools 79.0.1 (medium); OpenSSL 3.0.20-1~deb12u2 CMS/CMP (2 medium, fixed in 3.0.22-1~deb12u1); tzdata; 255 with no Debian fix | torch/transformers/tzdata excepted; 12 new exact-version exceptions proposed (not reachable: nothing in the workload runs pip, setuptools, wheel, CMS or CMP), pending approval; follow-ups: drop pip/setuptools/wheel from the production stage, refresh the base digest for OpenSSL |
 | Python licenses | 29 permissive, 2 MPL-2.0 reviewed | PASS |
 
-The ML stack pins (torch 2.3, transformers 4.46, peft 0.12) are what the
-confidential training image and every model package bind; moving them
-changes the image digest and the package format, so it is not a release-branch
-change. It is the first item for 0.4, and the exceptions, checked again on
-2026-12-11, expire on 2027-03-29 to force it.
+The ML stack pins are what the confidential training image and every model
+package bind; moving them changes the image digest and the package format, so
+it is not a release-branch change. The 0.3 releases above shipped torch 2.3,
+transformers 4.46 and peft 0.12, with exceptions that expired on 2027-03-29.
+`main` now pins PyTorch 2.15.0, Transformers 5.27.1 and PEFT 0.22.0 (no open
+advisories on 14 Dec 2026), and those exceptions are removed from
+`security/exceptions.toml`.
 
 ## SBOMs
 

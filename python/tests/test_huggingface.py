@@ -62,8 +62,7 @@ def test_packages_are_content_addressed(repo, tmp_path):
     b = hf.import_model(str(repo))
     assert a.id == b.id and a.manifest["revision"].startswith("sha256:")
     assert [f["path"] for f in a.manifest["files"]] == sorted(
-        ["config.json", "model.safetensors", "special_tokens_map.json", "tokenizer.json",
-         "tokenizer_config.json", "vocab.txt"])
+        ["config.json", "model.safetensors", "tokenizer.json", "tokenizer_config.json"])
     # One changed byte in a weight shard is another package.
     other = tmp_path / "changed"
     shutil.copytree(repo, other)
@@ -79,7 +78,13 @@ def test_packages_are_content_addressed(repo, tmp_path):
 
 def test_tokenizer_changes_change_the_package(repo, tmp_path):
     a = hf.import_model(str(repo))
-    for f, edit in (("vocab.txt", lambda t: t + "extra\n"),
+    def add_a_word(t):
+        # Transformers 5 saves the vocabulary inside tokenizer.json (no vocab.txt).
+        d = json.loads(t)
+        d["model"]["vocab"]["extra"] = len(d["model"]["vocab"])
+        return json.dumps(d)
+
+    for f, edit in (("tokenizer.json", add_a_word),
                     ("tokenizer_config.json",
                      lambda t: json.dumps(dict(json.loads(t), model_max_length=7)))):
         other = tmp_path / f.replace(".", "-")
@@ -144,6 +149,12 @@ def test_package_settings_outside_the_allowlist_are_refused(repo, tmp_path):
         "tokenizer_config.json": [
             ("auto_map", {"AutoTokenizer": ["tok.Custom", None]}),
             ("tokenizer_class", "CustomTokenizer"),
+            # Only backend "tokenizers" is allowed (INV-480).
+            ("backend", "custom"),
+            ("backend", "sentencepiece"),
+            ("backend", "mistral_common"),
+            ("backend", None),
+            ("backend", 1),
             ("processor_class", "x.Processor"),
             # Keys naming a file: Transformers would open whatever path they name.
             ("tokenizer_file", "/etc/passwd"),
@@ -158,7 +169,7 @@ def test_package_settings_outside_the_allowlist_are_refused(repo, tmp_path):
     }
     for f, cases in edits.items():
         for key, value in cases:
-            d = tmp_path / f"{f}-{key}"
+            d = tmp_path / f"{f}-{key}-{abs(hash(json.dumps(value)))}"
             shutil.copytree(repo, d)
             cfg = json.loads((d / f).read_text())
             cfg[key] = value
@@ -176,7 +187,7 @@ def _with_config(repo, tmp_path, name, text):
 
 def test_configuration_files_and_oversized_configs_are_refused_before_any_parser(
         repo, tmp_path, monkeypatch):
-    """CVE-2025-3263: Transformers 4.46 matches every entry of a config.json `configuration_files`
+    """CVE-2025-3263: Transformers 4.46 matched every entry of a config.json `configuration_files`
     list with config\\.(.*)\\.json, which is quadratic in an entry that repeats `config.` and does
     not end in .json (measured: 70 KB about 3 s, 140 KB about 12 s, 280 KB about 53 s). Import
     refuses the list, a config.json over the cap and invalid JSON, with no Transformers loader
@@ -441,8 +452,10 @@ def text_batch(repo, n=12):
 
 
 @pytest.mark.parametrize("which,attention,path", [
-    ("bert", "eager", "vmap"), ("distilbert", "eager", "vmap"),
-    # SDPA attention does not vectorize under vmap: the reference path.
+    # Transformers 5 builds the attention mask with data-dependent control flow, which vmap
+    # rejects, for eager and SDPA alike: the reference path (owner ruling of 14 Dec 2026;
+    # KNOWN_LIMITATIONS.md).
+    ("bert", "eager", "reference"), ("distilbert", "eager", "reference"),
     ("bert", "sdpa", "reference"), ("distilbert", "sdpa", "reference")])
 def test_both_gradient_paths_match_the_reference(repo, distil, which, attention, path):
     from transformers import AutoModelForSequenceClassification

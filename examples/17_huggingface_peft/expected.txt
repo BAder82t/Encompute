@@ -8,7 +8,7 @@ hospital-a              4040 notes -> 4120 tokenized records -> 2000 patients
 Level                   example (DP-SGD, Poisson sampling 0.05)
 RESULT                  WITHIN BUDGET
 Framework               Transformers
-Per-patient gradients   ACTIVE (vectorized per-example gradients)
+Per-patient gradients   ACTIVE (one patient at a time)
 Round 20/20             COMPLETE
 TRUST REQUIREMENTS SATISFIED
 Privacy unit: patient. Each patient's gradient is clipped to 1.0 (DP-SGD, Poisson sampling 0.05), accounted with Rényi DP.
