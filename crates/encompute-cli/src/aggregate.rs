@@ -2200,8 +2200,7 @@ mod tests {
         flip.inner.borrow_mut().down = true;
         let f = store
             .save(&mut st, "the masked input was not sent")
-            .err()
-            .expect("fails");
+            .expect_err("fails");
         assert_eq!(f.stage, SaveStage::AnchorBehind);
         assert!(
             f.error.message.contains("state anchor unavailable"),
@@ -2261,25 +2260,27 @@ mod tests {
             .save(&mut st, "t")
             .unwrap_or_else(|f| panic!("{}", f.error));
         assert!(seen.get(), "the probe never ran");
-        // Negative control: the probe does see a mismatch when the anchor is
-        // advanced before the file is written (the reverse order).
+        // Negative control: a writer that advances the anchor before it writes
+        // the file (the reverse order) trips the same probe.
         let (p, m, _, _) = anchored_state("durable-rev");
-        let old = sha256(&std::fs::read(&p).unwrap());
-        let reverse = m.inner.borrow().rec.clone().unwrap().1;
-        assert_eq!(old, reverse.state_sha256);
-        let next = Mark {
-            generation: reverse.generation + 1,
-            state_sha256: "sha256:new".into(),
-            ..reverse
-        };
-        let probe_failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let on_disk = sha256(&std::fs::read(&p).unwrap());
-            assert_eq!(on_disk, next.state_sha256);
+        let path = p.clone();
+        m.inner.borrow_mut().probe = Some(Box::new(move |mark| {
+            let on_disk = sha256(&std::fs::read(&path).unwrap());
+            assert_eq!(
+                on_disk, mark.state_sha256,
+                "the anchor ran ahead of the file"
+            );
         }));
-        assert!(
-            probe_failed.is_err(),
-            "the probe cannot see the wrong order"
-        );
+        let cur = m.inner.borrow().rec.clone().unwrap();
+        let next = Mark {
+            generation: cur.1.generation + 1,
+            state_sha256: "sha256:not-yet-on-disk".into(),
+            ..cur.1
+        };
+        let tripped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = m.advance(&next, cur.0);
+        }));
+        assert!(tripped.is_err(), "the probe cannot see the wrong order");
     }
 
     #[test]
@@ -2292,7 +2293,7 @@ mod tests {
         other.extend_from_slice(b"\n");
         std::fs::write(&p, &other).unwrap();
         st.pending.push(charge("r2"));
-        let f = store.save(&mut st, "t").err().expect("refused");
+        let f = store.save(&mut st, "t").expect_err("refused");
         assert_eq!(f.stage, SaveStage::NotWritten);
         assert!(
             f.error.message.contains("changed on disk"),
@@ -2338,7 +2339,7 @@ mod tests {
         a.save(&mut sa, "t")
             .unwrap_or_else(|f| panic!("{}", f.error));
         sb.pending.push(charge("rb"));
-        let f = b.save(&mut sb, "t").err().expect("the loser stops");
+        let f = b.save(&mut sb, "t").expect_err("the loser stops");
         assert!(
             f.error.message.contains("another copy"),
             "{}",

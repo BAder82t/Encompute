@@ -485,6 +485,8 @@ pub(crate) mod testing {
     use std::cell::RefCell;
     use std::rc::Rc;
 
+    pub(crate) type Probe = Box<dyn Fn(&Mark)>;
+
     /// An in-memory anchor that can be made unreachable or to conflict.
     #[derive(Clone, Default)]
     pub(crate) struct MemAnchor {
@@ -496,7 +498,7 @@ pub(crate) mod testing {
         pub(crate) rec: Option<(u64, Mark)>,
         pub(crate) down: bool,
         /// Called with the mark at each advance (the durability probe).
-        pub(crate) probe: Option<Box<dyn Fn(&Mark)>>,
+        pub(crate) probe: Option<Probe>,
     }
 
     impl AnchorStore for MemAnchor {
