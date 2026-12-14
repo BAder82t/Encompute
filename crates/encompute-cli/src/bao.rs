@@ -497,6 +497,99 @@ mod tests {
             && t == TOKEN));
     }
 
+    /// A real OpenBao (the services CI job): `ENCOMPUTE_TEST_BAO_ADDR` and
+    /// `ENCOMPUTE_TEST_BAO_TOKEN`, skipped without them unless
+    /// `ENCOMPUTE_REQUIRE_SERVICES` is set.
+    fn openbao() -> Option<(String, String)> {
+        match (
+            std::env::var("ENCOMPUTE_TEST_BAO_ADDR"),
+            std::env::var("ENCOMPUTE_TEST_BAO_TOKEN"),
+        ) {
+            (Ok(a), Ok(t)) => Some((a, t)),
+            _ if std::env::var("ENCOMPUTE_REQUIRE_SERVICES").is_ok() => {
+                panic!("ENCOMPUTE_REQUIRE_SERVICES is set but ENCOMPUTE_TEST_BAO_ADDR is not")
+            }
+            _ => {
+                eprintln!("SKIPPED: set ENCOMPUTE_TEST_BAO_ADDR and ENCOMPUTE_TEST_BAO_TOKEN");
+                None
+            }
+        }
+    }
+
+    /// INV-427 negative, on OpenBao's own KV-v2 engine (the dev server's
+    /// `secret` mount): the first write is at cas 0 and a second one from
+    /// none conflicts; a stale cas conflicts and the current one succeeds
+    /// (the control); a soft-deleted key reads as none and a write from none
+    /// still conflicts, so a deleted anchor fails closed.
+    #[test]
+    fn kv_anchor_on_openbao() {
+        let Some((addr, token)) = openbao() else {
+            return;
+        };
+        let mut id = [0u8; 16];
+        getrandom::getrandom(&mut id).unwrap();
+        let identity: String = id.iter().map(|b| format!("{b:02x}")).collect();
+        let a = KvAnchor::new(
+            &addr,
+            Zeroizing::new(token.clone()),
+            None,
+            "secret",
+            "hospital-a",
+            &identity,
+        )
+        .unwrap();
+        let mark = |g: u64| Mark {
+            identity: identity.clone(),
+            ..mark(g)
+        };
+        let r = a.read().unwrap();
+        assert!(r.mark.is_none() && r.version == 0);
+        assert_eq!(a.advance(&mark(1), 0).unwrap(), 1);
+        assert!(matches!(
+            a.advance(&mark(1), 0),
+            Err(AdvanceError::Conflict)
+        ));
+        let r = a.read().unwrap();
+        assert_eq!(r.version, 1);
+        assert!(r.mark.unwrap() == mark(1));
+        assert!(matches!(
+            a.advance(&mark(2), 0),
+            Err(AdvanceError::Conflict)
+        ));
+        assert_eq!(a.advance(&mark(2), 1).unwrap(), 2);
+        assert!(matches!(
+            a.advance(&mark(3), 1),
+            Err(AdvanceError::Conflict)
+        ));
+        assert_eq!(a.read().unwrap().mark.unwrap().generation, 2);
+        // Soft-delete the latest version, as someone with delete rights could.
+        ureq::delete(&a.url())
+            .set("X-Vault-Token", &token)
+            .call()
+            .unwrap();
+        let r = a.read().unwrap();
+        assert!(r.mark.is_none() && r.version == 0);
+        assert!(matches!(
+            a.advance(&mark(3), 0),
+            Err(AdvanceError::Conflict)
+        ));
+        // A wrong token is unavailable, never a conflict or a mark.
+        let wrong = KvAnchor::new(
+            &addr,
+            Zeroizing::new("not-a-token".into()),
+            None,
+            "secret",
+            "hospital-a",
+            &identity,
+        )
+        .unwrap();
+        assert!(wrong.read().is_err());
+        assert!(matches!(
+            wrong.advance(&mark(3), 2),
+            Err(AdvanceError::Unavailable(_))
+        ));
+    }
+
     #[test]
     fn a_soft_deleted_key_reads_as_none_but_a_cas_0_write_conflicts() {
         let (port, kv) = serve_kv();

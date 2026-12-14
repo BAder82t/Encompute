@@ -280,6 +280,16 @@ jobs:
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: cargo clippy -p encompute-control -p encompute-keybroker -p encompute-verification --all-targets -- -D warnings
       - run: cargo test -p encompute-control -p encompute-keybroker -p encompute-verification
+      # The party-state anchor on OpenBao's KV-v2 engine (INV-426, INV-427):
+      # the client's compare-and-set rules, and the restore attack end to end.
+      # Each filter must run exactly one test.
+      - name: party-state anchor on OpenBao
+        run: |
+          set -o pipefail
+          cargo test -p encompute-cli --bin encompute -- --exact bao::tests::kv_anchor_on_openbao 2>&1 | tee anchor-kv.log
+          grep -q 'test result: ok. 1 passed' anchor-kv.log
+          cargo test -p encompute-cli --test aggregate_privacy -- --exact a_state_restored_with_its_ledgers_is_refused_by_its_openbao_anchor 2>&1 | tee anchor-e2e.log
+          grep -q 'test result: ok. 1 passed' anchor-e2e.log
 
   enterprise-e2e:
     name: enterprise golden path (production mode, OpenFHE)

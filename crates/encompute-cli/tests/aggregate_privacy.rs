@@ -1045,6 +1045,8 @@ struct Faults {
     /// Each party's proxy rule, in [`PARTIES`] order.
     rules: [Rule; 3],
     join_args: [Vec<String>; 3],
+    /// Environment variables for each party's join process only.
+    join_env: [Vec<(String, String)>; 3],
     serve_args: Vec<String>,
     serve_env: Vec<(String, String)>,
     stage_timeout: u64,
@@ -1058,6 +1060,7 @@ impl Faults {
         Self {
             rules: [forward_all(), forward_all(), forward_all()],
             join_args: Default::default(),
+            join_env: Default::default(),
             serve_args: vec![],
             serve_env: vec![],
             stage_timeout: 8,
@@ -1114,10 +1117,10 @@ impl Consortium {
         let mut joins: Vec<Child> = PARTIES
             .iter()
             .zip(&proxies)
-            .zip(&f.join_args)
-            .map(|((&x, px), extra)| {
+            .zip(f.join_args.iter().zip(&f.join_env))
+            .map(|((&x, px), (extra, env))| {
                 let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
-                self.join(x, px.port, &extra)
+                self.join_env(x, px.port, &extra, env)
             })
             .collect();
         during(&proxies, &mut joins);
@@ -1520,6 +1523,18 @@ impl Consortium {
         f
     }
 
+    /// Only hospital-a anchored, in OpenBao's KV-v2 engine (`bao-kv:secret`,
+    /// the dev server's mount) at `addr` with `token`.
+    fn a_anchored_on_openbao(&self, addr: &str, token: &str) -> Faults {
+        let mut f = Faults::none();
+        f.join_args[0] = vec!["--state-anchor".into(), "bao-kv:secret".into()];
+        f.join_env[0] = vec![
+            ("BAO_ADDR".into(), addr.into()),
+            ("BAO_TOKEN".into(), token.into()),
+        ];
+        f
+    }
+
     fn cli(&self, args: &[&str]) -> (i32, String, String) {
         encompute(args)
     }
@@ -1540,21 +1555,19 @@ impl Consortium {
 /// back to match owners it knows restored, with enough colluding parties).
 /// Returns hospital-a's releases and the round-3 run.
 fn restore_everything(anchored: bool) -> (u32, Run, Consortium) {
-    let c = Consortium::with_program(
-        if anchored {
-            "restore-anchored"
-        } else {
-            "restore-plain"
-        },
-        &program_quorum("1.2"),
-    );
-    let faults = |c: &Consortium| {
-        if anchored {
-            c.a_anchored()
-        } else {
-            Faults::none()
-        }
-    };
+    if anchored {
+        restore_everything_with("restore-anchored", |c| c.a_anchored())
+    } else {
+        restore_everything_with("restore-plain", |_| Faults::none())
+    }
+}
+
+/// [`restore_everything`], every round joined under `faults`.
+fn restore_everything_with(
+    name: &str,
+    faults: impl Fn(&Consortium) -> Faults,
+) -> (u32, Run, Consortium) {
+    let c = Consortium::with_program(name, &program_quorum("1.2"));
     let r1 = c.round_via(1, "L", &faults(&c), |_, _| {});
     assert!(r1.released && r1.joins[0].0, "{}", r1.log);
     let mut spent = a_released(&r1);
@@ -1601,6 +1614,41 @@ fn a_state_restored_with_its_ledgers_is_refused_by_its_anchor() {
     assert!(!r3.masked[0], "{}", r3.log);
     assert_within_budget(spent);
     // The refused join wrote nothing: the state is still the restored copy.
+    assert_eq!(c.pending("a"), 1, "{}", c.state("a"));
+}
+
+/// INV-426 on a real OpenBao (the services CI job, with
+/// `ENCOMPUTE_TEST_BAO_ADDR` and `ENCOMPUTE_TEST_BAO_TOKEN`; skipped without
+/// them unless `ENCOMPUTE_REQUIRE_SERVICES`): the restore attack with
+/// hospital-a's state anchored in KV-v2 (`bao-kv:secret`) is refused the same
+/// way, before a request is sent, and the spend stays within the budget.
+#[test]
+fn a_state_restored_with_its_ledgers_is_refused_by_its_openbao_anchor() {
+    let (addr, token) = match (
+        std::env::var("ENCOMPUTE_TEST_BAO_ADDR"),
+        std::env::var("ENCOMPUTE_TEST_BAO_TOKEN"),
+    ) {
+        (Ok(a), Ok(t)) => (a, t),
+        _ if std::env::var("ENCOMPUTE_REQUIRE_SERVICES").is_ok() => {
+            panic!("ENCOMPUTE_REQUIRE_SERVICES is set but ENCOMPUTE_TEST_BAO_ADDR is not")
+        }
+        _ => {
+            eprintln!("SKIPPED: set ENCOMPUTE_TEST_BAO_ADDR and ENCOMPUTE_TEST_BAO_TOKEN");
+            return;
+        }
+    };
+    let (spent, r3, c) = restore_everything_with("restore-openbao", |c| {
+        c.a_anchored_on_openbao(&addr, &token)
+    });
+    let (ok, out, err) = &r3.joins[0];
+    assert!(!ok, "{out}{err}\n{}", r3.log);
+    assert!(
+        err.contains("ENC2202") && err.contains("older copy"),
+        "{err}"
+    );
+    assert!(err.contains("Nothing was sent"), "{err}");
+    assert!(!r3.masked[0], "{}", r3.log);
+    assert_within_budget(spent);
     assert_eq!(c.pending("a"), 1, "{}", c.state("a"));
 }
 

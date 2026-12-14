@@ -1160,6 +1160,7 @@ pub const INVARIANTS: &[Invariant] = &[
         (Adversarial, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_state_restored_with_its_ledgers_is_refused_by_its_anchor"),
         (Adversarial, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_state_restored_with_its_ledgers_spends_budget_again_without_an_anchor"),
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_state_restored_with_its_ledgers_is_refused_by_its_anchor"),
+        (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_state_restored_with_its_ledgers_is_refused_by_its_openbao_anchor"),
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::another_partys_state_is_refused"),
     ]),
     inv!("INV-427", "secagg", "Every write of an anchored `--state` is durable before its anchor advances by compare-and-set, and the write of a round's charge advances the anchor before the masked input is sent. An anchor that cannot be read or advanced, or that another copy advanced, stops the join before its masked input. A crash at any point leaves a state equal to the anchor, or one write ahead and chained to it, and the next join accepts that state with every pending charge counted. A write over a file that changed since it was read writes nothing.", [
@@ -1167,6 +1168,7 @@ pub const INVARIANTS: &[Invariant] = &[
         (Negative, "test:crates/encompute-cli/src/aggregate.rs::a_write_over_a_changed_file_writes_nothing"),
         (Negative, "test:crates/encompute-cli/src/bao.rs::the_kv_anchor_creates_at_cas_0_and_a_second_cas_0_conflicts"),
         (Negative, "test:crates/encompute-cli/src/bao.rs::a_soft_deleted_key_reads_as_none_but_a_cas_0_write_conflicts"),
+        (Negative, "test:crates/encompute-cli/src/bao.rs::kv_anchor_on_openbao"),
         (Adversarial, "test:crates/encompute-cli/src/aggregate.rs::a_crash_at_each_point_recovers"),
         (Adversarial, "test:crates/encompute-cli/src/state_anchor.rs::the_file_anchor_compares_and_sets_under_its_lock"),
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::an_unreachable_anchor_sends_nothing"),
