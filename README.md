@@ -94,7 +94,7 @@ organization-controlled key brokers.
 > there is no `v0.4.*` tag or release). Its control-plane security work is
 > still in progress and it is not production-ready. It does not yet contain
 > the fixes that v0.3.3 and v0.3.5 made for the advisories above: build and
-> deploy v0.3.5, not `main`. The v0.3.3 fixes are being ported to `main`.
+> deploy v0.3.5, not `main`. Porting the v0.3.3 fixes to `main` is on hold.
 
 ## Who it is for
 
@@ -194,8 +194,16 @@ pip install "encompute==0.3.5"
 examples/00_hello_encrypted/run.sh
 ```
 
-Real output from the v0.3.3 wheel (sizes and timings vary from run to run; the
-last step, three refusals of unsafe actions, is left out here):
+Check the version first with `python3 --version`. If you have no other Python
+installed on Mac you will see that `python3` is Apple's Python 3.9. `pip` then
+just says "No matching distribution found for encompute==0.3.5". In this case
+we need to install a newer Python. We can do so for example by running
+`brew install python@3.13`. Then make the environment with it:
+`python3.13 -m venv .hello`.
+
+Real output from the v0.3.5 wheel on PyPI, run on an Apple silicon Mac (sizes
+and timings vary from run to run; the last step, three refusals of unsafe
+actions, is left out here):
 
 ```text
 == Score four private test results without revealing them ==
@@ -218,7 +226,7 @@ Step 3. Encrypt, compute while encrypted, decrypt
     and 18,882,955 bytes of evaluation keys (no secret key)
   the evaluator computed sigmoid(weights . panel + bias) on ciphertext
   it returned 526,087 bytes: one ciphertext only the clinic can open
-  the clinic decrypted it (timings in ms: keygen 460, encrypt 21, evaluate 94, decrypt 11)
+  the clinic decrypted it (timings in ms: keygen 543, encrypt 54, evaluate 200, decrypt 9)
 
 Step 4. Check the answer against plain Python
   plain result      0.77171

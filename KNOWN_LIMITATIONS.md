@@ -18,8 +18,8 @@ for what to report.
 >
 > `main` does not yet contain the fixes that v0.3.3 made for advisory
 > [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
-> (privacy-budget accounting and governance-state rollback protection), which
-> are being ported, or the fix that v0.3.5 made for advisory
+> (privacy-budget accounting and governance-state rollback protection), whose
+> port to `main` is on hold, or the fix that v0.3.5 made for advisory
 > [GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq)
 > (the privacy-budget check of `aggregate join`). Do not run `main` with real
 > data.
