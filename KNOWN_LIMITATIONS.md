@@ -23,7 +23,7 @@ Design notes, platform support and upgrade steps are in the docs:
 - Exact FHE is slow and its keys are large: [encrypted computation](#encrypted-computation).
 - PyTorch runs in plaintext inside the TEE: [Confidential AI](#confidential-ai).
 - No Encompute service terminates TLS: [scale and deployment](#scale-and-deployment).
-- The client's secret key is stored unencrypted: [security model](#security-model).
+- The client's secret key is unencrypted by default; a passphrase is optional (0.3.6): [security model](#security-model).
 
 ## Security advisories and residuals
 
@@ -170,9 +170,21 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   judge it against; evaluating validity at execution time is planned. An
   authorization without a purpose or policy applies to every purpose or
   policy, and authorizations name no project.
-- **The client's secret key is stored unencrypted.** `secret.key` is written
-  with file mode 0600 and no other protection. Protect it with disk
-  encryption, or keep the key directory in a key store.
+- **The client's secret key is unencrypted unless you ask for a passphrase.**
+  `secret.key` is written with file mode 0600. Since 0.3.6 you can encrypt it
+  at rest: `encompute keys generate --encrypt` for a new key, or
+  `encompute keys encrypt DIR` for an existing one (Argon2id and
+  ChaCha20-Poly1305). Unencrypted is still the default, and nothing changes
+  for a key you leave alone. The passphrase is read from a file
+  (`ENCOMPUTE_SECRET_KEY_PASSPHRASE_FILE`) or from
+  `ENCOMPUTE_SECRET_KEY_PASSPHRASE`, never from an argument. This protects the
+  file at rest: a stolen disk, a backup or a copied key directory. It does not
+  protect a running client. Anyone who can read the process's environment, the
+  passphrase file or the process's memory gets the key. A passphrase in the
+  environment is visible to the process owner and to root. A weak passphrase
+  can be guessed offline against a copy of the file, so use a long random
+  one. 0.3.5 and older cannot read the encrypted file. Without a passphrase, protect the key with disk
+  encryption or keep the key directory in a key store.
 - **No FHE key rotation and no threshold decryption.** One client holds each
   secret key.
 

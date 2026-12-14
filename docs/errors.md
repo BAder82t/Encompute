@@ -23,7 +23,7 @@ Python raises `encompute.EncomputeError` with `.code` and `.message`.
 | ENC1602 | envelope | Wrong kind, format, scheme or backend version | Match client and evaluator versions |
 | ENC1603 | envelope | Made for a different parameter set | Recompile or regenerate keys |
 | ENC1604 | envelope, evaluator | Made for a different program; or an uploaded program compiles to another ID than the job grant names | — |
-| ENC1605 | envelope | Different or unregistered key | Upload `eval.keys` |
+| ENC1605 | envelope, client | Different or unregistered key; or an encrypted `secret.key` that cannot be opened (no passphrase, a wrong one, an altered file, a passphrase file others can write to, an empty passphrase, or key-derivation parameters outside the bounds) | Upload `eval.keys`; or set `ENCOMPUTE_SECRET_KEY_PASSPHRASE_FILE` (or `ENCOMPUTE_SECRET_KEY_PASSPHRASE`) to the right passphrase |
 | ENC1606 | client | An execution receipt is malformed, has a bad signature, comes from an untrusted evaluator key, or does not match the program, plan, parameters, key, request or response | Do not use the result; check which evaluator you trust (`--trust-evaluator`) and that request and response were not altered |
 | ENC1701 | remote | Network or protocol failure between client and evaluator | — |
 | ENC1702 | client, audit | A semantic transcript is malformed, of an unknown version, or its hash does not match the exact plan or the verification metadata ("transcript commitment mismatch") | Recompile the artifact; do not trust a receipt whose transcript hash differs |
