@@ -107,6 +107,11 @@ scan "Python extension" "${EXT:-/nonexistent}" own
 for w in ${WHEEL:-} ${WHEELS:-}; do
   if [ ! -f "$w" ]; then fail "Python wheel" "no such file: $w"; continue; fi
   if unzip -l "$w" | grep -qiE 'tfhe|zama'; then fail "Python wheel" "TFHE-rs files in $w"; continue; fi
+  # The license, the licensing terms and the third-party notices must travel in
+  # the wheel (OpenFHE's BSD-2-Clause notice; libgomp in the Linux wheels).
+  if ! lic_out="$(python3 "$(dirname "$0")/release/add-wheel-licenses.py" --check "$w" 2>&1)"; then
+    fail "Python wheel" "license files: $(printf '%s' "$lic_out" | tr '\n' ' ')"; continue
+  fi
   wd="$(mktemp -d)"
   unzip -q "$w" -d "$wd"
   so="$(find "$wd" -name '_native*' \( -name '*.so' -o -name '*.pyd' -o -name '*.dylib' \) | head -n 1)"
@@ -114,6 +119,13 @@ for w in ${WHEEL:-} ${WHEELS:-}; do
   else fail "Python wheel" "no native extension in $w"; fi
   rm -rf "$wd"
 done
+# The negative control of the license-file check: a wheel without
+# THIRD_PARTY_NOTICES.md must fail it.
+if [ -n "${WHEEL:-}${WHEELS:-}" ]; then
+  if python3 "$(dirname "$0")/release/add-wheel-licenses.py" --self-test > /dev/null 2>&1; then
+    row "wheel license check, negative control" "PASS (a wheel without THIRD_PARTY_NOTICES.md fails)"
+  else fail "wheel license check, negative control" "the check accepts a wheel without THIRD_PARTY_NOTICES.md"; fi
+fi
 [ -n "${WHEEL:-}${WHEELS:-}" ] || row "Python wheel" "SKIPPED (set WHEEL=path to a built wheel)"
 
 # 4. Production containers (IMAGE=tag, or several in IMAGES="a b"): Python
