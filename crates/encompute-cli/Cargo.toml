@@ -18,6 +18,9 @@ encompute-protocol.workspace = true
 serde_json.workspace = true
 encompute-verification.workspace = true
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
+# The anchor client trusts a private CA (BAO_CACERT) as the root-key provider does on main.
+rustls = { version = "0.23", default-features = false, features = ["std", "ring", "tls12"] }
+webpki-roots = "0.26"
 clap = { version = "~4.5", features = ["derive"] }
 zeroize = "1.8"
 getrandom = "0.2"
@@ -30,6 +33,8 @@ jsonwebtoken = { version = "12", default-features = false, features = ["rust_cry
 encompute-evaluator.workspace = true
 encompute-control.workspace = true
 postgres = "0.19"
+# Throwaway certificates for the anchor client's TLS tests (ring, never aws-lc).
+rcgen = "0.14"
 
 [features]
 openfhe = ["encompute-runtime/openfhe"]
