@@ -1963,3 +1963,356 @@ fn pending_and_resolve_on_an_anchored_state() {
     assert!(p.state("b")["unresolved"].get("gradient-b").is_none());
     assert_eq!(p.pending("b"), 3);
 }
+
+// --- the coordinator's outbox ---------------------------------------------
+
+/// How a [`FakeControl`] answers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Plane {
+    /// Accepts every message.
+    Up,
+    /// Refuses every message (503).
+    Down,
+    /// Accepts the reservations only: it goes down after the release.
+    ReservesOnly,
+}
+
+#[derive(Default)]
+struct Received {
+    /// Messages applied, in order: (kind, message ID, event ID if any,
+    /// whether it was a reservation).
+    applied: Vec<(String, String, Option<String>, bool)>,
+    /// Messages recognised as already applied.
+    duplicates: usize,
+    /// Messages refused.
+    refused: usize,
+}
+
+/// A control plane that records signed messages the way the real one does:
+/// a message once by its ID and a privacy event once by its event ID (the
+/// signature is not checked here). The real receiver's dedup is tested in
+/// encompute-control; this one lets the CLI's traffic be counted.
+struct FakeControl {
+    port: u16,
+    mode: Arc<Mutex<Plane>>,
+    got: Arc<Mutex<Received>>,
+}
+
+impl FakeControl {
+    fn new(mode: Plane) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mode = Arc::new(Mutex::new(mode));
+        let got: Arc<Mutex<Received>> = Arc::default();
+        let (m, g) = (mode.clone(), got.clone());
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(c) = conn else { continue };
+                let (m, g) = (m.clone(), g.clone());
+                std::thread::spawn(move || fake_control_one(c, &m, &g));
+            }
+        });
+        Self { port, mode, got }
+    }
+
+    fn set(&self, mode: Plane) {
+        *self.mode.lock().unwrap() = mode;
+    }
+
+    fn kinds(&self) -> Vec<String> {
+        let g = self.got.lock().unwrap();
+        g.applied.iter().map(|a| a.0.clone()).collect()
+    }
+
+    /// Applied privacy events: (reservations, commits).
+    fn events(&self) -> (usize, usize) {
+        let g = self.got.lock().unwrap();
+        let ev = g.applied.iter().filter(|a| a.2.is_some());
+        let reserves = ev.clone().filter(|a| a.3).count();
+        (reserves, ev.count() - reserves)
+    }
+
+    fn completions(&self) -> usize {
+        self.kinds()
+            .iter()
+            .filter(|k| *k == "secagg.round.completed")
+            .count()
+    }
+
+    fn env(&self, c: &Consortium) -> Vec<(String, String)> {
+        std::fs::write(c.p("service.key"), [7u8; 32]).unwrap();
+        vec![
+            (
+                "ENCOMPUTE_CONTROL_URL".into(),
+                format!("http://127.0.0.1:{}", self.port),
+            ),
+            ("ENCOMPUTE_SERVICE_ID".into(), "coordinator".into()),
+            ("ENCOMPUTE_SERVICE_KEY_FILE".into(), c.p("service.key")),
+        ]
+    }
+
+    /// A round's faults: the coordinator reports to this control plane.
+    fn faults(&self, c: &Consortium) -> Faults {
+        let mut f = Faults::none();
+        f.serve_env = self.env(c);
+        for x in PARTIES {
+            f.serve_args
+                .extend(["--control-asset".into(), format!("gradient-{x}=ctl-{x}")]);
+        }
+        f
+    }
+
+    /// `encompute aggregate flush` against this control plane.
+    fn flush(&self, c: &Consortium, extra: &[&str]) -> (i32, String, String) {
+        let o = Command::new(env!("CARGO_BIN_EXE_encompute"))
+            .args(["aggregate", "flush", "--ledger", &c.p("L")])
+            .args(extra)
+            .envs(self.env(c))
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into(),
+            String::from_utf8_lossy(&o.stderr).into(),
+        )
+    }
+}
+
+fn fake_control_one(mut client: std::net::TcpStream, mode: &Mutex<Plane>, got: &Mutex<Received>) {
+    let mut req = vec![];
+    let mut buf = [0u8; 8192];
+    let head_end = loop {
+        if let Some(i) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        match client.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => req.extend_from_slice(&buf[..n]),
+        }
+    };
+    let head = String::from_utf8_lossy(&req[..head_end]).into_owned();
+    let len = head
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    while req.len() < head_end + len {
+        match client.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => req.extend_from_slice(&buf[..n]),
+        }
+    }
+    let m: serde_json::Value = serde_json::from_slice(&req[head_end..]).unwrap_or_default();
+    let kind = m["kind"].as_str().unwrap_or_default().to_owned();
+    let id = m["message_id"].as_str().unwrap_or_default().to_owned();
+    let event = &m["payload"]["event"];
+    let event_id = event["event_id"].as_str().map(str::to_owned);
+    let reserve = event["kind"] == "reserve";
+    let accept = match *mode.lock().unwrap() {
+        Plane::Up => true,
+        Plane::Down => false,
+        Plane::ReservesOnly => kind == "privacy.event" && reserve,
+    };
+    let mut g = got.lock().unwrap();
+    let (status, body) = if !accept {
+        g.refused += 1;
+        ("503 Service Unavailable", "{}".to_owned())
+    } else {
+        let again = g
+            .applied
+            .iter()
+            .any(|a| a.1 == id || (event_id.is_some() && a.2 == event_id && a.3 == reserve));
+        if again {
+            g.duplicates += 1;
+            ("200 OK", r#"{"duplicate":true}"#.to_owned())
+        } else {
+            g.applied.push((kind, id, event_id, reserve));
+            ("200 OK", r#"{"duplicate":false}"#.to_owned())
+        }
+    };
+    drop(g);
+    let _ = client.write_all(
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
+}
+
+fn outbox_entries(c: &Consortium) -> Vec<serde_json::Value> {
+    match std::fs::read(c.p("L/control-outbox.json")) {
+        Ok(b) => serde_json::from_slice::<serde_json::Value>(&b).unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .clone(),
+        Err(_) => vec![],
+    }
+}
+
+/// A round whose control plane goes down once the release is written: the
+/// round is released and succeeds, the commits and the completion are
+/// queued in the outbox (mode 0600, in order), and a negative control (the
+/// receiver) shows they had not arrived. `aggregate flush` then delivers
+/// them once, in order; running it again, or from a copy of the old file,
+/// delivers nothing twice.
+#[test]
+fn events_lost_when_the_control_plane_is_down_after_the_release_are_queued_and_flushed_once() {
+    let c = Consortium::with_program("outboxflush", &program_quorum("3.0"));
+    let plane = FakeControl::new(Plane::ReservesOnly);
+    let r = c.round_via(1, "L", &plane.faults(&c), |_, _| {});
+    assert!(
+        r.released && r.log.contains("AGGREGATION COMPLETE"),
+        "{}",
+        r.log
+    );
+    assert!(r.log.contains("queued in"), "{}", r.log);
+    // Negative control: the receiver has the reservations only. Without the
+    // outbox the commits and the completion would be gone for good.
+    assert_eq!(plane.events(), (3, 0));
+    assert_eq!(plane.completions(), 0);
+    let queued = outbox_entries(&c);
+    let kinds: Vec<&str> = queued.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "privacy.event",
+            "privacy.event",
+            "privacy.event",
+            "secagg.round.completed"
+        ]
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(c.p("L/control-outbox.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let saved = std::fs::read(c.p("L/control-outbox.json")).unwrap();
+    // Still down: flush delivers nothing, keeps everything and fails.
+    plane.set(Plane::Down);
+    let (code, out, err) = plane.flush(&c, &[]);
+    assert_ne!(code, 0, "{out}{err}");
+    assert_eq!(outbox_entries(&c).len(), 4);
+    // Back up: delivered in order, each removed once accepted.
+    plane.set(Plane::Up);
+    let (code, out, err) = plane.flush(&c, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("4 delivered, 0 still queued"), "{out}");
+    assert_eq!(plane.events(), (3, 3));
+    assert_eq!(plane.completions(), 1);
+    assert_eq!(
+        plane.kinds().last().map(String::as_str),
+        Some("secagg.round.completed")
+    );
+    assert!(outbox_entries(&c).is_empty());
+    // A second flush has nothing to send.
+    let (code, out, err) = plane.flush(&c, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    // A replay (an old copy of the file, as after a crash between the
+    // control plane accepting an entry and the file being rewritten) is
+    // recognised by the receiver: nothing is counted twice.
+    std::fs::write(c.p("L/control-outbox.json"), &saved).unwrap();
+    let (code, out, err) = plane.flush(&c, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(plane.events(), (3, 3));
+    assert_eq!(plane.completions(), 1);
+    assert_eq!(plane.got.lock().unwrap().duplicates, 4);
+}
+
+/// The next coordinator start delivers what the last round queued, before
+/// its own messages.
+#[test]
+fn the_next_coordinator_start_delivers_the_outbox_first() {
+    let c = Consortium::with_program("outboxstart", &program_quorum("3.0"));
+    let plane = FakeControl::new(Plane::ReservesOnly);
+    let r1 = c.round_via(1, "L", &plane.faults(&c), |_, _| {});
+    assert!(r1.released, "{}", r1.log);
+    assert_eq!(outbox_entries(&c).len(), 4);
+    plane.set(Plane::Up);
+    let r2 = c.round_via(2, "L", &plane.faults(&c), |_, _| {});
+    assert!(r2.released && !r2.log.contains("queued in"), "{}", r2.log);
+    assert!(outbox_entries(&c).is_empty());
+    assert_eq!(plane.events(), (6, 6));
+    assert_eq!(plane.completions(), 2);
+    // Round 1's three commits and completion come before round 2's first
+    // reservation.
+    let kinds = plane.kinds();
+    let order: Vec<(String, bool)> = plane
+        .got
+        .lock()
+        .unwrap()
+        .applied
+        .iter()
+        .map(|a| (a.0.clone(), a.3))
+        .collect();
+    assert_eq!(kinds.len(), 14);
+    assert_eq!(
+        order[3..7].iter().filter(|(_, r)| *r).count(),
+        0,
+        "{order:?}"
+    );
+    assert_eq!(order[6].0, "secagg.round.completed");
+}
+
+/// A reservation the control plane does not record still stops the release
+/// and queues nothing: the outbox never makes a gating message optional.
+#[test]
+fn a_refused_reservation_still_refuses_the_release_and_queues_nothing() {
+    let c = Consortium::with_program("outboxgate", &program_quorum("3.0"));
+    let plane = FakeControl::new(Plane::Down);
+    let r = c.round_via(1, "L", &plane.faults(&c), |_, _| {});
+    assert!(!r.released, "{}", r.log);
+    assert!(!r.log.contains("AGGREGATION COMPLETE"), "{}", r.log);
+    assert!(r.log.contains("did not record"), "{}", r.log);
+    assert!(!std::path::Path::new(&c.p("L/control-outbox.json")).exists());
+    assert_eq!(plane.events(), (0, 0));
+}
+
+/// A damaged outbox is reported by name, by the flush command and by a
+/// coordinator start (before it listens); it is never replaced or emptied.
+#[test]
+fn a_damaged_outbox_is_reported_and_left_as_it_was() {
+    let c = Consortium::with_program("outboxdamaged", &program_quorum("3.0"));
+    let plane = FakeControl::new(Plane::ReservesOnly);
+    let r = c.round_via(1, "L", &plane.faults(&c), |_, _| {});
+    assert!(r.released, "{}", r.log);
+    plane.set(Plane::Up);
+    let good = std::fs::read(c.p("L/control-outbox.json")).unwrap();
+    let damaged: Vec<Vec<u8>> = vec![
+        b"".to_vec(),
+        b"not json".to_vec(),
+        good[..good.len() / 2].to_vec(),
+        String::from_utf8(good.clone())
+            .unwrap()
+            .replacen("duration_ms", "duration_ns", 1)
+            .into_bytes(),
+    ];
+    for bytes in damaged {
+        std::fs::write(c.p("L/control-outbox.json"), &bytes).unwrap();
+        let (code, out, err) = plane.flush(&c, &[]);
+        assert_ne!(code, 0, "{out}{err}");
+        assert!(
+            err.contains("control-outbox.json") && err.contains("damaged"),
+            "{err}"
+        );
+        let f = plane.faults(&c);
+        let log = c
+            .try_serve(2, "L", 5, &f.serve_args, &f.serve_env)
+            .expect_err("a coordinator started with a damaged outbox");
+        assert!(log.contains("damaged"), "{log}");
+        assert_eq!(std::fs::read(c.p("L/control-outbox.json")).unwrap(), bytes);
+    }
+    // Nothing was delivered from the damaged files.
+    assert_eq!(plane.completions(), 0);
+    // The undamaged file still delivers.
+    std::fs::write(c.p("L/control-outbox.json"), &good).unwrap();
+    let (code, out, err) = plane.flush(&c, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(plane.completions(), 1);
+}

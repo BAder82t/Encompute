@@ -27,6 +27,9 @@ use crate::state_anchor::{
 };
 use crate::{load, short};
 
+mod outbox;
+use outbox::Outbox;
+
 fn io(p: &Path, e: std::io::Error) -> Error {
     Error::new(Code::Artifact, format!("{}: {e}", p.display()))
 }
@@ -710,9 +713,28 @@ pub enum AggregateCmd {
         /// Report this round to a control plane (ENCOMPUTE_CONTROL_URL,
         /// ENCOMPUTE_SERVICE_ID, ENCOMPUTE_SERVICE_KEY_FILE): its privacy
         /// events for these assets (`LEDGER_ASSET=CONTROL_ASSET_ID`,
-        /// repeatable) and its duration.
+        /// repeatable) and its duration. Messages the control plane does not
+        /// accept after the release (the commits and the round's completion)
+        /// wait in `control-outbox.json` in --ledger, and are delivered when
+        /// a coordinator starts and by `aggregate flush`.
         #[arg(long = "control-asset")]
         control_assets: Vec<String>,
+    },
+    /// Deliver the messages a coordinator queued while the control plane
+    /// was unreachable (ENCOMPUTE_CONTROL_URL, ENCOMPUTE_SERVICE_ID,
+    /// ENCOMPUTE_SERVICE_KEY_FILE), in order, removing each once the control
+    /// plane accepted it. Exits non-zero while any is left.
+    Flush {
+        /// The coordinator's privacy ledger directory (its outbox is
+        /// control-outbox.json there).
+        #[arg(long, required_unless_present = "outbox")]
+        ledger: Option<PathBuf>,
+        /// The outbox file, if it is not in --ledger.
+        #[arg(long)]
+        outbox: Option<PathBuf>,
+        /// List the queued messages and deliver nothing.
+        #[arg(long)]
+        list: bool,
     },
     /// Print the attestation policy a coordinator must satisfy: this plan,
     /// its confidentiality and privacy policies, on these images and TEEs.
@@ -936,6 +958,25 @@ pub fn aggregate(cmd: AggregateCmd) -> Result<ExitCode> {
                 }
                 Err(_) => None,
             };
+            let outbox = ledger.as_deref().map(Outbox::beside);
+            // Earlier rounds' queued messages go first. A damaged outbox
+            // stops the start (before any party contributes); an
+            // unreachable control plane does not: the round's own
+            // reservations then refuse its release.
+            if let (Some(ob), Some(_)) = (&outbox, &sender) {
+                let d = deliver_outbox(ob)?;
+                if d.sent > 0 || d.left > 0 {
+                    eprintln!(
+                        "outbox {}: {} delivered, {} still queued",
+                        ob.path().display(),
+                        d.sent,
+                        d.left
+                    );
+                }
+                if let Some(e) = d.stopped {
+                    eprintln!("outbox delivery stopped: {e}");
+                }
+            }
             let svc = CoordinatorService::new(coord, Duration::from_secs(stage_timeout))?;
             let server = encompute_verification::http::Server::http(&listen)
                 .map_err(|e| Error::new(Code::Remote, format!("{listen}: {e}")))?;
@@ -975,6 +1016,7 @@ pub fn aggregate(cmd: AggregateCmd) -> Result<ExitCode> {
                     &charged,
                     started.elapsed().as_millis() as u64,
                     sender,
+                    outbox.as_ref(),
                     write_output,
                 );
                 match sent {
@@ -1004,9 +1046,19 @@ pub fn aggregate(cmd: AggregateCmd) -> Result<ExitCode> {
             println!("{:<16}{}", "Receipt", receipt.display());
             if let Some(n) = reported {
                 println!(
-                    "{:<16}{n} privacy events reported to the control plane",
-                    "Control plane"
+                    "{:<16}{} privacy events reported to the control plane",
+                    "Control plane", n.sent
                 );
+                if n.queued > 0 {
+                    let ob = outbox.as_ref().expect("queued only with an outbox");
+                    println!(
+                        "{:<16}{} messages queued in {} (the control plane did not accept them; \
+                         `encompute aggregate flush` delivers them)",
+                        "Outbox",
+                        n.queued,
+                        ob.path().display()
+                    );
+                }
             }
             // Let participants collect the receipt before exiting.
             std::thread::sleep(Duration::from_secs(2));
@@ -1232,6 +1284,38 @@ pub fn aggregate(cmd: AggregateCmd) -> Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        AggregateCmd::Flush {
+            ledger,
+            outbox,
+            list,
+        } => {
+            let ob = match (outbox, ledger) {
+                (Some(f), _) => Outbox::at(f),
+                (None, Some(d)) => Outbox::beside(&d),
+                (None, None) => unreachable!("clap requires one"),
+            };
+            if list {
+                let entries = ob.read()?;
+                println!("{:<16}{}", "Outbox", ob.path().display());
+                println!("{:<16}{}", "Queued", entries.len());
+                for e in &entries {
+                    println!("  {} {} (round {})", short(&e.id), e.kind, short(&e.round));
+                }
+                return Ok(ExitCode::SUCCESS);
+            }
+            let d = deliver_outbox(&ob)?;
+            println!(
+                "{:<16}{} delivered, {} still queued ({})",
+                "Outbox",
+                d.sent,
+                d.left,
+                ob.path().display()
+            );
+            match d.stopped {
+                Some(e) => Err(e),
+                None => Ok(ExitCode::SUCCESS),
+            }
+        }
         AggregateCmd::Pending {
             state,
             state_anchor,
@@ -1370,7 +1454,7 @@ pub fn aggregate(cmd: AggregateCmd) -> Result<ExitCode> {
 
 /// A signed-message sender to the control plane for this round.
 fn control_sender(round_id: &str) -> Result<impl FnMut(&str, serde_json::Value) -> Result<()>> {
-    use encompute_verification::service::{seal, signed_call, Scope};
+    use encompute_verification::service::{seal_with_id, signed_call, Scope};
     let env = |k: &str| {
         std::env::var(k).map_err(|_| Error::new(Code::InsecureConfiguration, format!("set {k}")))
     };
@@ -1386,7 +1470,11 @@ fn control_sender(round_id: &str) -> Result<impl FnMut(&str, serde_json::Value) 
     let round_id = round_id.to_owned();
     Ok(
         move |kind: &str, payload: serde_json::Value| -> Result<()> {
-            let m = seal(
+            // The message ID follows from the round, kind and payload: a
+            // message sent again (a retry, or from the outbox later) has
+            // the same ID, and the control plane applies it once.
+            let id = outbox::message_id(&round_id, kind, &payload)?;
+            let m = seal_with_id(
                 &me,
                 kind,
                 &control,
@@ -1396,6 +1484,7 @@ fn control_sender(round_id: &str) -> Result<impl FnMut(&str, serde_json::Value) 
                 },
                 &payload,
                 24 * 3600,
+                Some(id),
             )?;
             let body = serde_json::to_value(&m).expect("serializable");
             signed_call(
@@ -1411,6 +1500,19 @@ fn control_sender(round_id: &str) -> Result<impl FnMut(&str, serde_json::Value) 
             .map(|_| ())
         },
     )
+}
+
+/// Delivers the outbox through the control plane named by the environment.
+fn deliver_outbox(ob: &Outbox) -> Result<outbox::Delivery> {
+    type Send = Box<dyn FnMut(&str, serde_json::Value) -> Result<()>>;
+    let mut senders: std::collections::BTreeMap<String, Send> = Default::default();
+    ob.deliver(|e| {
+        if !senders.contains_key(&e.round) {
+            senders.insert(e.round.clone(), Box::new(control_sender(&e.round)?));
+        }
+        let send = senders.get_mut(&e.round).expect("inserted");
+        send_retrying(send, &e.kind, e.payload.clone())
+    })
 }
 
 /// Tries a control-plane message a few times: privacy events are
@@ -1486,8 +1588,12 @@ fn control_mapping<'a>(
 ///
 /// If a reservation fails (after retries) nothing is written, and the
 /// noisy aggregate is dropped with the process. If a later message fails,
-/// the release exists but its spend is already recorded as reserved; the
-/// error says so, and resending is safe.
+/// the release exists but its spend is already recorded as reserved. With
+/// an `outbox`, that message and the ones after it are queued durably
+/// (before this returns) and delivered later, in order; the round succeeds.
+/// Without one, or if the outbox cannot be written, the error says so, and
+/// resending is safe.
+#[allow(clippy::too_many_arguments)]
 fn release_after_reserve(
     round_id: &str,
     ledger: Option<&Path>,
@@ -1495,8 +1601,9 @@ fn release_after_reserve(
     charged: &[&str],
     duration_ms: u64,
     mut send: impl FnMut(&str, serde_json::Value) -> Result<()>,
+    outbox: Option<&Outbox>,
     write_output: impl FnOnce() -> Result<()>,
-) -> Result<usize> {
+) -> Result<Reported> {
     use encompute_runtime::dp::PrivacyEvent;
     let map = control_mapping(control_assets, charged)?;
     let (mut reserves, mut commits) = (vec![], vec![]);
@@ -1590,16 +1697,67 @@ fn release_after_reserve(
             ),
         )
     };
-    for m in commits {
-        send_retrying(&mut send, "privacy.event", m).map_err(pending)?;
+    let commits_len = commits.len();
+    let after: Vec<(&str, serde_json::Value)> = commits
+        .into_iter()
+        .map(|m| ("privacy.event", m))
+        .chain([(
+            "secagg.round.completed",
+            serde_json::json!({"duration_ms": duration_ms}),
+        )])
+        .collect();
+    // Reservations were recorded above; commits count as they are.
+    let mut sent = sent - commits_len;
+    let mut queued = 0;
+    for (i, (kind, payload)) in after.iter().enumerate() {
+        match send_retrying(&mut send, kind, payload.clone()) {
+            Ok(()) => {
+                if *kind == "privacy.event" {
+                    sent += 1;
+                }
+            }
+            Err(e) => {
+                // This message and every one after it wait in the outbox:
+                // none is lost, and none overtakes another.
+                let Some(ob) = outbox else {
+                    return Err(pending(e));
+                };
+                let rest = &after[i..];
+                match ob.append(round_id, rest) {
+                    Ok(_) => {
+                        queued = rest.len();
+                        eprintln!(
+                            "the control plane did not accept the round's completion ({}); {} \
+                             messages are queued in {}",
+                            e.message,
+                            queued,
+                            ob.path().display()
+                        );
+                        break;
+                    }
+                    Err(oe) => {
+                        return Err(pending(Error::new(
+                            e.code,
+                            format!(
+                                "{}; and they could not be queued either: {}",
+                                e.message, oe.message
+                            ),
+                        )))
+                    }
+                }
+            }
+        }
     }
-    send_retrying(
-        &mut send,
-        "secagg.round.completed",
-        serde_json::json!({"duration_ms": duration_ms}),
-    )
-    .map_err(pending)?;
-    Ok(sent)
+    Ok(Reported { sent, queued })
+}
+
+/// What a round reported to the control plane.
+#[derive(Debug)]
+struct Reported {
+    /// Privacy events the control plane recorded.
+    sent: usize,
+    /// Messages waiting in the outbox.
+    queued: usize,
 }
 
 #[cfg(test)]
@@ -1686,17 +1844,18 @@ mod tests {
                 recorded.borrow_mut().push((kind.to_owned(), p));
                 Ok(())
             };
-            let r = release_after_reserve(ROUND, Some(&dir), &assets, &CHARGED, 7, send, || {
-                // The release: every reservation is already recorded.
-                let rec = recorded.borrow();
-                let reserved = rec.iter().filter(|(_, p)| is_reserve(p)).count();
-                assert_eq!(
-                    reserved, 2,
-                    "released before the reservations were recorded"
-                );
-                *released.borrow_mut() = true;
-                Ok(())
-            });
+            let r =
+                release_after_reserve(ROUND, Some(&dir), &assets, &CHARGED, 7, send, None, || {
+                    // The release: every reservation is already recorded.
+                    let rec = recorded.borrow();
+                    let reserved = rec.iter().filter(|(_, p)| is_reserve(p)).count();
+                    assert_eq!(
+                        reserved, 2,
+                        "released before the reservations were recorded"
+                    );
+                    *released.borrow_mut() = true;
+                    Ok(())
+                });
             assert!(r.is_err(), "failure at message {fail_at} was not reported");
             let released = *released.borrow();
             assert_eq!(released, fail_at >= 2, "fail at {fail_at}");
@@ -1715,14 +1874,98 @@ mod tests {
             Ok(())
         };
         let released = RefCell::new(false);
-        let sent = release_after_reserve(ROUND, Some(&dir), &assets, &CHARGED, 7, send, || {
-            *released.borrow_mut() = true;
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(sent, 4);
+        let sent =
+            release_after_reserve(ROUND, Some(&dir), &assets, &CHARGED, 7, send, None, || {
+                *released.borrow_mut() = true;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!((sent.sent, sent.queued), (4, 0));
         assert!(*released.borrow());
         assert_eq!(recorded.borrow().len(), 5);
+    }
+
+    /// A message that fails after the release is queued, with every one
+    /// after it, in order; a reservation that fails queues nothing and
+    /// releases nothing; an outbox that cannot be written is an error.
+    #[test]
+    fn a_failure_after_the_release_queues_the_rest_in_order() {
+        let dir = released_ledgers("outbox");
+        let assets = ["gradient-a=ds-a".to_owned(), "gradient-b=ds-b".to_owned()];
+        // Messages in order: 2 reservations, 2 commits, the completion.
+        for fail_at in 0..5 {
+            let ob_dir = std::env::temp_dir().join(format!(
+                "encompute-cli-outbox-unit-{fail_at}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&ob_dir);
+            let ob = Outbox::beside(&ob_dir);
+            let recorded = RefCell::new(vec![]);
+            let released = RefCell::new(false);
+            let send = |kind: &str, p: serde_json::Value| -> Result<()> {
+                if recorded.borrow().len() == fail_at {
+                    return Err(Error::new(Code::Remote, "control plane down"));
+                }
+                recorded.borrow_mut().push((kind.to_owned(), p));
+                Ok(())
+            };
+            let r = release_after_reserve(
+                ROUND,
+                Some(&dir),
+                &assets,
+                &CHARGED,
+                7,
+                send,
+                Some(&ob),
+                || {
+                    *released.borrow_mut() = true;
+                    Ok(())
+                },
+            );
+            let queued = ob.read().unwrap();
+            if fail_at < 2 {
+                // A reservation failed: fail closed, nothing queued.
+                assert!(r.is_err() && !*released.borrow(), "fail at {fail_at}");
+                assert!(queued.is_empty());
+            } else {
+                let r = r.unwrap();
+                assert!(*released.borrow());
+                assert_eq!(r.queued, 5 - fail_at, "fail at {fail_at}");
+                assert_eq!(queued.len(), r.queued);
+                // What was not sent is queued, in the order it would have
+                // been sent, and the completion is last.
+                assert_eq!(queued.last().unwrap().kind, "secagg.round.completed");
+                assert_eq!(r.sent, fail_at.min(4));
+                assert_eq!(
+                    queued.iter().filter(|e| e.kind == "privacy.event").count(),
+                    4 - fail_at.min(4)
+                );
+            }
+        }
+        // An outbox that cannot be written does not hide the failure.
+        let blocked =
+            std::env::temp_dir().join(format!("encompute-cli-blocked-{}", std::process::id()));
+        std::fs::write(&blocked, b"a file, not a directory").unwrap();
+        let ob = Outbox::beside(&blocked);
+        let send = |kind: &str, _: serde_json::Value| -> Result<()> {
+            if kind == "secagg.round.completed" {
+                return Err(Error::new(Code::Remote, "control plane down"));
+            }
+            Ok(())
+        };
+        let e = release_after_reserve(
+            ROUND,
+            Some(&dir),
+            &assets,
+            &CHARGED,
+            7,
+            send,
+            Some(&ob),
+            || Ok(()),
+        )
+        .map(|_| ())
+        .unwrap_err();
+        assert!(e.message.contains("could not be queued"), "{}", e.message);
     }
 
     /// Review finding SA-1 (ENC-SF-2026-048): with a control plane, a budgeted asset whose
@@ -1753,6 +1996,7 @@ mod tests {
                     *sent.borrow_mut() += 1;
                     Ok(())
                 },
+                None,
                 || {
                     *released.borrow_mut() = true;
                     Ok(())
@@ -1777,6 +2021,7 @@ mod tests {
                 &CHARGED,
                 7,
                 |_: &str, _: serde_json::Value| Ok(()),
+                None,
                 || {
                     *released.borrow_mut() = true;
                     Ok(())
@@ -1792,6 +2037,7 @@ mod tests {
             &CHARGED,
             7,
             |_: &str, _: serde_json::Value| Ok(()),
+            None,
             || panic!("released without a reservation"),
         );
         assert!(r.is_err());
