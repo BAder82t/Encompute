@@ -12,8 +12,9 @@
 //! The file is one JSON document, replaced atomically (a temporary file in
 //! the same directory, fsynced, renamed, the directory fsynced; mode 0600),
 //! under an exclusive lock (`<file>.lock`), so a coordinator and a flush
-//! never write at once. An entry leaves the file only after the control plane
-//! accepted it. A file that cannot be read or does not parse is an error
+//! never write at once. The lock is never held during a send: a release
+//! that queues its messages never waits on the network. An entry leaves the
+//! file only after the control plane accepted it. A file that cannot be read or does not parse is an error
 //! that names it; it is never replaced, truncated or skipped.
 //!
 //! Delivery is idempotent: an entry's ID is derived from its round, kind and
@@ -34,7 +35,7 @@ use encompute_verification::service::sha256_hex;
 use encompute_verification::ServiceSigner;
 use serde::{Deserialize, Serialize};
 
-use super::{io, sibling, write_atomic};
+use super::{io, sibling, write_atomic, write_atomic_staged, WriteFail};
 
 /// The outbox beside a ledger directory.
 pub const FILE_NAME: &str = "control-outbox.json";
@@ -264,7 +265,26 @@ impl Outbox {
             added += 1;
         }
         if added > 0 {
-            self.write_unlocked(entries)?;
+            let doc = Document {
+                version: VERSION,
+                entries,
+            };
+            let mut bytes = serde_json::to_vec_pretty(&doc).expect("serializable");
+            bytes.push(b'\n');
+            write_atomic_staged(&self.path, &bytes).map_err(|f| match f {
+                WriteFail::Before(e) => e,
+                // In the file, but a power loss may undo it: not queued as
+                // far as the caller can rely on.
+                WriteFail::Replaced(e) => Error::new(
+                    e.code,
+                    format!(
+                        "they are in {}, but may not survive a power loss ({}); the next start \
+                         or `encompute aggregate flush` delivers them",
+                        self.path.display(),
+                        e.message
+                    ),
+                ),
+            })?;
         }
         Ok(added)
     }
@@ -273,6 +293,11 @@ impl Outbox {
     /// only after `send` accepted it. Stops at the first refusal, so later
     /// entries never overtake it; that entry and the rest stay queued. A
     /// damaged file is an error and nothing is sent.
+    ///
+    /// The head is read under the lock and sent without it (review finding
+    /// N2: a slow control plane must not hold up a release that queues).
+    /// Two deliverers may then send the same head; the receiver applies it
+    /// once, and the next entry is sent only after the head left the file.
     pub fn deliver(&self, mut send: impl FnMut(&Entry) -> Result<()>) -> Result<Delivery> {
         if !self.path.exists() {
             return Ok(Delivery {
@@ -281,26 +306,38 @@ impl Outbox {
                 stopped: None,
             });
         }
-        let _lock = self.lock()?;
-        let mut entries = self.read_unlocked()?;
         let mut sent = 0;
-        let mut stopped = None;
-        while let Some(first) = entries.first() {
-            if let Err(e) = send(first) {
-                stopped = Some(e);
-                break;
+        loop {
+            let head = {
+                let _lock = self.lock()?;
+                self.read_unlocked()?.into_iter().next()
+            };
+            let Some(first) = head else {
+                return Ok(Delivery {
+                    sent,
+                    left: 0,
+                    stopped: None,
+                });
+            };
+            if let Err(e) = send(&first) {
+                let _lock = self.lock()?;
+                return Ok(Delivery {
+                    sent,
+                    left: self.read_unlocked()?.len(),
+                    stopped: Some(e),
+                });
             }
-            entries.remove(0);
             sent += 1;
             // Durable before the next send: a crash repeats at most the
-            // one entry in flight, which the receiver applies once.
-            self.write_unlocked(entries.clone())?;
+            // one entry in flight, which the receiver applies once. Another
+            // deliverer may have removed it already.
+            let _lock = self.lock()?;
+            let mut entries = self.read_unlocked()?;
+            if let Some(i) = entries.iter().position(|e| e.id == first.id) {
+                entries.remove(i);
+                self.write_unlocked(entries)?;
+            }
         }
-        Ok(Delivery {
-            sent,
-            left: entries.len(),
-            stopped,
-        })
     }
 
     /// Removes the entry with this ID without sending it, and returns it:
@@ -489,6 +526,67 @@ mod tests {
             .unwrap();
         assert_eq!((r.sent, r.left), (2, 0));
         assert_eq!(seen, ["privacy.event", "secagg.round.completed"]);
+        assert!(ob.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_send_in_flight_does_not_hold_the_outbox() {
+        // Review finding N2: a flush waiting on a slow control plane must not
+        // make a release's append wait (it would give up after 30 s, with
+        // the round's budget reserved and nothing released).
+        let d = dir("inflight");
+        outbox(&d).append("r1", &items()[..1]).unwrap();
+        let (sending, wait) = std::sync::mpsc::channel();
+        let (appended, done) = std::sync::mpsc::channel();
+        let dd = d.clone();
+        let flush = std::thread::spawn(move || {
+            let mut first = true;
+            outbox(&dd)
+                .deliver(|_| {
+                    if std::mem::take(&mut first) {
+                        sending.send(()).unwrap();
+                        // Held in the send until the append is through.
+                        done.recv_timeout(Duration::from_secs(20))
+                            .expect("the append waited for the send");
+                    }
+                    Ok(())
+                })
+                .unwrap()
+        });
+        wait.recv().unwrap();
+        let t = std::time::Instant::now();
+        assert_eq!(outbox(&d).append("r2", &items()[1..]).unwrap(), 2);
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        appended.send(()).unwrap();
+        let r = flush.join().unwrap();
+        // The in-flight entry left once; the two queued meanwhile followed it.
+        assert_eq!((r.sent, r.left), (3, 0));
+        assert!(outbox(&d).read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_head_another_deliverer_removed_is_not_removed_twice() {
+        let d = dir("twice");
+        let ob = outbox(&d);
+        ob.append("r1", &items()).unwrap();
+        let mut seen = vec![];
+        let r = ob
+            .deliver(|e| {
+                // Another deliverer sends and removes the head meanwhile.
+                if seen.is_empty() {
+                    let other = outbox(&d);
+                    let mut es = other.read().unwrap();
+                    assert_eq!(es[0].id, e.id);
+                    other.discard(&es.remove(0).id).unwrap();
+                }
+                seen.push(e.payload.clone());
+                Ok(())
+            })
+            .unwrap();
+        // Nothing was skipped: the second and third were each sent once.
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[1]["asset"], "b");
+        assert_eq!(r.left, 0);
         assert!(ob.read().unwrap().is_empty());
     }
 

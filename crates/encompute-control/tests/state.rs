@@ -377,55 +377,82 @@ fn a_message_id_claimed_by_another_sender_does_not_stand_in_for_a_privacy_event(
     );
     let ev: encompute_privacy::PrivacyEvent =
         serde_json::from_value(reserve("round-9-release", 200)).unwrap();
-    let id = "msg_0123456789abcdef0123456789abcdef".to_owned();
-    let seal =
-        |s: &encompute_verification::ServiceSigner, kind: &str, payload: serde_json::Value| {
-            serde_json::to_value(
-                encompute_verification::service::seal_with_id(
-                    s,
-                    kind,
-                    "control-plane",
-                    encompute_verification::service::Scope {
-                        round: Some("round-9".into()),
-                        ..Default::default()
-                    },
-                    &payload,
-                    300,
-                    Some(id.clone()),
-                )
-                .unwrap(),
+    let seal = |s: &encompute_verification::ServiceSigner,
+                id: &str,
+                kind: &str,
+                payload: serde_json::Value| {
+        serde_json::to_value(
+            encompute_verification::service::seal_with_id(
+                s,
+                kind,
+                "control-plane",
+                encompute_verification::service::Scope {
+                    round: Some("round-9".into()),
+                    ..Default::default()
+                },
+                &payload,
+                300,
+                Some(id.to_owned()),
             )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let commit: encompute_privacy::PrivacyEvent =
+        serde_json::from_value(json!({"kind": "commit", "event_id": "round-9-release",
+                                      "output_commitment": "c".repeat(64)}))
+        .unwrap();
+    let entries = || {
+        t.ok(&w.a_auditor, "GET", &format!("/v1/privacy/{d}"), None)["entries"]
+            .as_u64()
             .unwrap()
-        };
-    // The other account claims the ID first with a message any account may send.
-    let claimed = t.ok(
-        &As::Service(other.clone()),
-        "POST",
-        "/v1/messages",
-        Some(seal(
-            &other,
-            "secagg.round.completed",
-            json!({"duration_ms": 1}),
-        )),
-    );
-    assert_eq!(claimed["recorded"], true);
-    // The coordinator's reservation under that ID is applied, not skipped.
-    let event = seal(&sa, "privacy.event", json!({"asset": d, "event": ev}));
-    let r = t.ok(
-        &As::Service(sa.clone()),
-        "POST",
-        "/v1/messages",
-        Some(event.clone()),
-    );
-    assert_eq!(r["duplicate"], false, "{r}");
-    let v = t.ok(&w.a_auditor, "GET", &format!("/v1/privacy/{d}"), None);
-    assert_eq!(v["entries"], 1, "{v}");
-    // Re-sent after the asset was revoked: still the one entry, a duplicate.
+    };
+    let mut sent = vec![];
+    // For the reservation and then its commit: the other account claims the
+    // ID first with a message any account may send; the coordinator's event
+    // under that ID is applied, not answered as a duplicate.
+    for (n, (id, e)) in [
+        ("msg_0123456789abcdef0123456789abcdef", &ev),
+        ("msg_fedcba9876543210fedcba9876543210", &commit),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let claimed = t.ok(
+            &As::Service(other.clone()),
+            "POST",
+            "/v1/messages",
+            Some(seal(
+                &other,
+                id,
+                "secagg.round.completed",
+                json!({"duration_ms": 1}),
+            )),
+        );
+        assert_eq!(claimed["recorded"], true);
+        let event = seal(&sa, id, "privacy.event", json!({"asset": d, "event": e}));
+        let r = t.ok(
+            &As::Service(sa.clone()),
+            "POST",
+            "/v1/messages",
+            Some(event.clone()),
+        );
+        assert_eq!(r["duplicate"], false, "{r}");
+        assert_eq!(entries(), n as u64 + 1);
+        sent.push(event);
+    }
+    // Re-sent after the asset was revoked: each a duplicate, nothing added.
     t.ok(&w.a_owner, "POST", &format!("/v1/assets/{d}/revoke"), None);
-    let again = t.ok(&As::Service(sa), "POST", "/v1/messages", Some(event));
-    assert_eq!(again["duplicate"], true, "{again}");
-    let v = t.ok(&w.a_auditor, "GET", &format!("/v1/privacy/{d}"), None);
-    assert_eq!(v["entries"], 1, "{v}");
+    for event in sent {
+        let again = t.ok(
+            &As::Service(sa.clone()),
+            "POST",
+            "/v1/messages",
+            Some(event),
+        );
+        assert_eq!(again["duplicate"], true, "{again}");
+    }
+    assert_eq!(entries(), 2);
 }
 
 #[test]

@@ -132,10 +132,14 @@ pub fn split(url: &str) -> Result<(String, PgTls)> {
         Some("require") => SslMode::Require,
         Some("verify-ca") => SslMode::VerifyCa,
         Some("verify-full") => SslMode::VerifyFull,
-        Some(other) => {
-            return Err(bad(format!(
-                "sslmode={other}: use disable, prefer, require, verify-ca or verify-full"
-            )))
+        // The value is not echoed: with an unencoded `?` in the password it
+        // can be a piece of the connection string.
+        Some(_) => {
+            return Err(bad(
+                "sslmode has a value this build does not know: use disable, prefer, require, \
+                 verify-ca or verify-full (and percent-encode reserved characters such as ? # @ / \
+                 in the password)",
+            ))
         }
     };
     let t = PgTls {
@@ -165,16 +169,53 @@ pub fn split(url: &str) -> Result<(String, PgTls)> {
 /// The two parsers can read one string differently (a `?` inside the
 /// password, a percent-encoded key, a trailing backslash). The driver's own
 /// default is `prefer`; any other mode in what is left over is a setting
-/// this module did not see, and `Db::connect` would overwrite it. Refuse,
-/// naming no part of the string.
+/// this module did not see, and `Db::connect` would overwrite it. A hidden
+/// `prefer` parses like no setting at all, so the key itself is looked for
+/// too (percent-decoded, any case). Refuse, naming no part of the string.
 fn driver_saw_no_sslmode(rest: &str) -> Result<()> {
-    match rest.parse::<postgres::Config>() {
-        Ok(c) if c.get_ssl_mode() != postgres::config::SslMode::Prefer => Err(bad(
+    let hidden = || {
+        bad(
             "the connection string sets an sslmode that could not be read reliably; \
              percent-encode reserved characters such as ? # @ / in the password",
-        )),
+        )
+    };
+    if names_key(&pct_decode_lossy(rest).to_ascii_lowercase(), "sslmode") {
+        return Err(hidden());
+    }
+    match rest.parse::<postgres::Config>() {
+        Ok(c) if c.get_ssl_mode() != postgres::config::SslMode::Prefer => Err(hidden()),
         _ => Ok(()),
     }
+}
+
+/// Whether `s` holds `key` followed (after any spaces) by `=`.
+fn names_key(s: &str, key: &str) -> bool {
+    s.match_indices(key)
+        .any(|(i, _)| s[i + key.len()..].trim_start().starts_with('='))
+}
+
+/// Percent-decodes `s`, keeping a `%` that starts no valid escape.
+fn pct_decode_lossy(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = (b[i] == b'%')
+            .then(|| s.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(v) => {
+                out.push(v);
+                i += 3;
+            }
+            None => {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 fn plain() -> PgTls {
@@ -376,6 +417,11 @@ mod tests {
             "postgres://u:Ab?9x@db/enc?sslmode=require&sslrootcert=/ca.pem",
             "postgres://u:p@db/enc?ssl%6Dode=require",
             "host=db sslmode=require password=abc\\",
+            // A hidden `prefer` reads like no setting, then becomes
+            // plaintext: refused too.
+            "postgres://u:p@db/enc?ssl%6Dode=prefer",
+            "postgres://u:Ab?9x@db/enc?sslmode=prefer",
+            "postgres://u:p@db/enc?ssl%6dode%20=prefer",
         ] {
             let e = split(u).expect_err(u);
             assert_eq!(e.code, Code::InsecureConfiguration, "{u}");
@@ -384,6 +430,24 @@ mod tests {
                 assert!(!m.contains(secret), "{u}: {m}");
             }
         }
+    }
+
+    #[test]
+    fn an_unknown_sslmode_value_is_not_echoed() {
+        // The scanner reads `x@db/enc` as the value: it is not repeated.
+        let e = split("postgres://u:Ab?sslmode=x@db/enc").expect_err("refused");
+        assert_eq!(e.code, Code::InsecureConfiguration);
+        for part in ["x@db", "db/enc", "Ab"] {
+            assert!(!e.message.contains(part), "{}", e.message);
+        }
+    }
+
+    #[test]
+    fn the_word_sslmode_alone_is_not_a_setting() {
+        // Only `sslmode` followed by `=` is looked for in what is left.
+        let (rest, t) = split("postgres://u:mysslmodepw@db/enc").expect("accepted");
+        assert_eq!(rest, "postgres://u:mysslmodepw@db/enc");
+        assert_eq!(t.mode, SslMode::Disable);
     }
 
     #[test]

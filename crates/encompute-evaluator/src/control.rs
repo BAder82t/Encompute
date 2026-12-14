@@ -242,6 +242,16 @@ impl ControlLink {
         grant_header: Option<&str>,
         program_id: Option<&str>,
     ) -> Result<JobGrant> {
+        self.authorize_upload_at(grant_header, program_id, now())
+    }
+
+    /// [`ControlLink::authorize_upload`] at time `t`.
+    fn authorize_upload_at(
+        &self,
+        grant_header: Option<&str>,
+        program_id: Option<&str>,
+        t: u64,
+    ) -> Result<JobGrant> {
         let h = grant_header.ok_or_else(|| {
             Error::new(
                 Code::ServiceAuthentication,
@@ -253,7 +263,7 @@ impl ControlLink {
             &self.control_key,
             self.me.id(),
             program_id.unwrap_or(&g.program_id),
-            now(),
+            t,
         )?;
         Ok(g)
     }
@@ -270,8 +280,10 @@ impl ControlLink {
         kind: UploadKind,
         program_id: Option<&str>,
     ) -> Result<UploadPermit<'_>> {
-        let g = self.authorize_upload(grant_header, program_id)?;
+        // One reading of the clock for the grant and its slot (review finding
+        // N5): a grant checked in its last second is remembered in it.
         let t = now();
+        let g = self.authorize_upload_at(grant_header, program_id, t)?;
         let mut uploads = self.uploads.lock().unwrap_or_else(|p| p.into_inner());
         // A grant is valid through its expiry second (`JobGrant::verify`),
         // so its spent uploads are remembered through it too (review

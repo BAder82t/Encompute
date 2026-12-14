@@ -1205,7 +1205,7 @@ pub const INVARIANTS: &[Invariant] = &[
         (EndToEnd, "test:crates/encompute-evaluator/tests/uploads.rs::with_a_control_plane_programs_and_keys_are_not_advertised"),
         (Adversarial, "test:crates/encompute-evaluator/tests/uploads.rs::a_spent_grant_stays_spent_through_its_last_second"),
     ]),
-    inv!("INV-441", "evaluator", "The evaluator's program table is bounded (ENCOMPUTE_MAX_PROGRAMS, default 256; ENCOMPUTE_PROGRAM_IDLE_SECS, default 24 hours): the least recently used or idle program is evicted, and an evicted program's ID fails closed with the existing not-loaded error (it never runs as another program) until its client uploads it again. Worker processes drop what the gateway evicts, by count or idle time: a free worker at once, a busy one before its next operation, so an eviction never waits for a running job; a program uploaded again after it idled out is never dropped from them. A job's program is looked up before the job runs, so a program evicted while its job runs does not discard the finished result.", [
+    inv!("INV-441", "evaluator", "The evaluator's program table is bounded (ENCOMPUTE_MAX_PROGRAMS, default 256; ENCOMPUTE_PROGRAM_IDLE_SECS, default 24 hours): the least recently used or idle program is evicted, and an evicted program's ID fails closed with the existing not-loaded error (it never runs as another program) until its client uploads it again. Worker processes drop what the gateway evicts, by count or idle time: a free worker at once, a busy one before its next operation, so an eviction never waits for a running job; a program uploaded again after it idled out, or while it idles out, is never dropped from them.", [
         (Positive, "test:crates/encompute-evaluator/tests/program_table.rs::the_count_bound_evicts_the_least_recently_used_program"),
         (Positive, "test:crates/encompute-evaluator/tests/program_table.rs::an_idle_program_is_dropped_after_the_age_bound"),
         (Negative, "test:crates/encompute-evaluator/tests/program_table.rs::the_default_bounds_are_finite"),
@@ -1214,6 +1214,7 @@ pub const INVARIANTS: &[Invariant] = &[
         (EndToEnd, "test:crates/encompute-evaluator/tests/program_table.rs::the_pool_drops_idle_programs_from_its_workers"),
         (Adversarial, "test:crates/encompute-evaluator/tests/program_table.rs::an_idle_program_uploaded_again_runs_on_the_pool"),
         (Adversarial, "test:crates/encompute-evaluator/tests/program_table.rs::an_eviction_does_not_wait_for_a_busy_worker"),
+        (Adversarial, "test:crates/encompute-evaluator/tests/program_table.rs::an_idle_program_is_not_dropped_from_a_worker_its_upload_already_reached"),
     ]),
     inv!("INV-450", "config", "Production mode accepts a secret from a plain environment variable but prints one start-up warning naming the variable (never its value) that says to use NAME_FILE and that 0.4 will refuse it; when NAME_FILE and NAME are both set, the file wins and the warning says the plain variable is ignored. Development mode prints no such warning. A key broker using an OpenBao root key warns the same way about a plain BAO_TOKEN or VAULT_TOKEN.", [
         (Positive, "test:crates/encompute-control/src/config.rs::a_file_wins_over_a_plain_variable"),
@@ -1303,10 +1304,9 @@ pub const INVARIANTS: &[Invariant] = &[
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_refused_reservation_still_refuses_the_release_and_queues_nothing"),
         (Adversarial, "test:crates/encompute-cli/src/aggregate/outbox.rs::a_foreign_entry_or_one_of_another_kind_is_refused"),
     ]),
-    inv!("INV-467", "secagg", "The control plane applies a privacy event that arrives as a message by its ledger event ID, never by the message ID alone: a message another service account sent first under the same message ID does not stand in for the event (the event is still checked against the budget and recorded), a re-sent event is answered as recorded once, and an event recorded before its asset was revoked is still answered as recorded when it is re-sent.", [
+    inv!("INV-467", "secagg", "The control plane applies a privacy event (a reservation or its commit) that arrives as a message by its ledger event ID, never by the message ID alone: a message another service account sent first under the same message ID does not stand in for the event (the event is still checked against the budget and recorded), a re-sent event is answered as recorded once, and an event recorded before its asset was revoked is still answered as recorded when it is re-sent.", [
         (Positive, "test:crates/encompute-control/tests/state.rs::secagg_privacy_events_arrive_once_through_messages"),
-        (Negative, "test:crates/encompute-control/tests/state.rs::a_message_id_claimed_by_another_sender_does_not_stand_in_for_a_privacy_event"),
         (Adversarial, "test:crates/encompute-control/tests/state.rs::a_message_id_claimed_by_another_sender_does_not_stand_in_for_a_privacy_event"),
-        (EndToEnd, "test:crates/encompute-control/tests/state.rs::a_message_id_claimed_by_another_sender_does_not_stand_in_for_a_privacy_event"),
+        (Negative, "test:crates/encompute-cli/src/aggregate/outbox.rs::ids_are_keyed_by_the_coordinators_service_key"),
     ]),
 ];

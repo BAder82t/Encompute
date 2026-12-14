@@ -317,7 +317,12 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   control plane refuses for good holds back every later one until it is
   removed with `aggregate flush --discard ID`. Each entry is bound to the
   coordinator's service key; removing or reordering whole entries is not
-  detected. A
+  detected. Under another service key the outbox reads as damaged, and no
+  coordinator starts on that `--ledger`: run `encompute aggregate flush`
+  until it is empty before changing the key. A coordinator that stops after
+  it queued a round's messages and before the release (or whose release
+  write fails) still has them delivered: the spend counts as committed, and
+  the control plane records a round that released nothing. A
   coordinator without `--ledger` has no outbox and, as before, reports the
   failure. A reservation is still sent first and is never queued: if the
   control plane does not record it, nothing is released. Queued messages

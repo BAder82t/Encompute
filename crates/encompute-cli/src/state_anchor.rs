@@ -99,13 +99,12 @@ struct FileRecord {
 
 impl FileAnchor {
     pub(crate) fn new(path: &Path, state: &Path) -> Result<Self> {
-        let dir = |p: &Path| {
-            let d = p.parent().filter(|d| !d.as_os_str().is_empty());
-            d.map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-        };
-        let (a, b) = (dir(path), dir(state));
+        // Recorded in --state as where it was bound: one spelling for one
+        // file, whatever the working directory (`mark`, `./mark`, `/d/mark`).
+        let path = &absolute(path);
+        let (a, b) = (parent_dir(path), parent_dir(state));
         let canon = |d: &Path| d.canonicalize().unwrap_or_else(|_| d.to_path_buf());
-        if canon(&a) == canon(&b) {
+        if canon(a) == canon(b) {
             return Err(config(format!(
                 "--state-anchor file:{} is in the directory of --state: a restore of the \
                  directory would restore both. Put the anchor on another volume",
@@ -115,7 +114,7 @@ impl FileAnchor {
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;
-            if let (Ok(x), Ok(y)) = (std::fs::metadata(&a), std::fs::metadata(&b)) {
+            if let (Ok(x), Ok(y)) = (std::fs::metadata(a), std::fs::metadata(b)) {
                 if x.dev() == y.dev() {
                     eprintln!(
                         "warning: the file anchor {} is on the same device as --state: a \
@@ -232,12 +231,28 @@ impl AnchorStore for FileAnchor {
 /// write does).
 fn sync_dir(p: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
-    if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
-        std::fs::File::open(dir).and_then(|d| d.sync_all())?;
-    }
+    std::fs::File::open(parent_dir(p)).and_then(|d| d.sync_all())?;
     #[cfg(not(unix))]
     let _ = p;
     Ok(())
+}
+
+/// The directory that holds `p`: `.` for a bare file name.
+pub(crate) fn parent_dir(p: &Path) -> &Path {
+    p.parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// `p` from the working directory, without `.` components (`..` is kept:
+/// resolving it lexically could name another file through a symlink).
+fn absolute(p: &Path) -> PathBuf {
+    let p = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        std::env::current_dir().map_or_else(|_| p.to_path_buf(), |d| d.join(p))
+    };
+    p.components().collect()
 }
 
 // --- the spec -----------------------------------------------------------------
@@ -361,8 +376,10 @@ pub(crate) fn decide(
             Err(refuse(format!(
                 "--state was bound at {} (generation 1), but the anchor configured now is {at}, \
                  and it holds no mark: another anchor is configured, or the anchor was deleted: \
-                 nothing was sent",
-                a.at
+                 nothing was sent. If {at} is the anchor that bind meant (the first join stopped \
+                 before it reached the anchor), configure it as {} again, or set .anchor.where in \
+                 --state to {at} (see \"Editing an anchored --state\" in the guide)",
+                a.at, a.at
             )))
         } else {
             Err(refuse(format!(
@@ -415,6 +432,10 @@ pub(crate) enum SaveStage {
     NotWritten,
     /// The file is durable; the anchor was not advanced.
     AnchorBehind,
+    /// The file was replaced, but its directory could not be synced (so
+    /// the replace may not survive a power loss); the anchor was not
+    /// advanced.
+    Replaced,
 }
 
 pub(crate) struct SaveFailure {
@@ -626,6 +647,15 @@ mod tests {
             "{}",
             e.message
         );
+        // ... and says how to go on when it is the same anchor under another
+        // name (a corrected BAO_ADDR after a first bind that never reached it).
+        assert!(
+            e.message.contains("configure it as file:/old/mark again")
+                && e.message
+                    .contains("set .anchor.where in --state to memory:test"),
+            "{}",
+            e.message
+        );
         let refused = |r: Result<Opened>, needle: &str| {
             let e = r.unwrap_err();
             assert_eq!(e.code.as_str(), "ENC2202", "{}", e.message);
@@ -719,6 +749,33 @@ mod tests {
         for i in 0..5 {
             assert_eq!(one.advance(&mark(i + 1, "sha256:x"), i).unwrap(), i + 1);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_anchor_has_one_spelling_and_syncs_its_directory() {
+        let dir = std::env::temp_dir().join(format!("enc-anchor-spell-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = std::env::temp_dir()
+            .join(format!("enc-anchor-spell-s-{}", std::process::id()))
+            .join("a.state");
+        let at = |p: &Path| FileAnchor::new(p, &state).unwrap().describe();
+        assert_eq!(at(&dir.join("./mark")), at(&dir.join("mark")));
+        assert_eq!(
+            at(&dir.join("mark")),
+            format!("file:{}", dir.join("mark").display())
+        );
+        // A bare name is recorded from the working directory.
+        let cwd = std::env::current_dir().unwrap();
+        assert_eq!(
+            at(Path::new("mark")),
+            format!("file:{}", cwd.join("mark").display())
+        );
+        assert_eq!(at(Path::new("./mark")), at(Path::new("mark")));
+        // A bare name's directory is `.`, and it is synced (not skipped).
+        assert_eq!(parent_dir(Path::new("mark")), Path::new("."));
+        assert_eq!(parent_dir(&dir.join("mark")), dir.as_path());
+        sync_dir(Path::new("mark")).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -432,6 +432,15 @@ before it sends anything (ENC2202).
   file, keep it one write ahead and chained: add 1 to `.anchor.generation` and
   set `.anchor.previous` to `sha256:` followed by the `sha256sum` of the file
   before the edit; the next join accepts it and advances the anchor.
+- A first join that stopped before it reached the anchor leaves `--state` at
+  generation 1 and the anchor empty. That state opens only against the anchor
+  named in its `.anchor.where` (a file anchor is recorded by its full path).
+  If you corrected the anchor's address since, the join is refused: configure
+  the anchor as before, or set `.anchor.where` to the new location. That one
+  edit is enough here.
+- A file anchor needs a filesystem that can sync a directory. On a network or
+  FUSE mount that refuses this, every join stops before anything is sent: put
+  the anchor on another volume, or use an OpenBao anchor.
 
 ## Differential privacy
 

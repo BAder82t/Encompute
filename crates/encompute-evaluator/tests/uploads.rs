@@ -422,17 +422,33 @@ fn a_spent_grant_stays_spent_through_its_last_second() {
     let f = fixture();
     let control = ServiceSigner::from_seed("control-plane", &[5; 32]).unwrap();
     let url = controlled(&control);
-    let last = encompute_verification::service::now() + 1;
-    let g = grant_until(&control, "job_e", "evaluator-1", &f.ids.program_id, last);
-    assert_eq!(post(&url, "/v1/programs", f.eir.as_bytes(), Some(&g)), 200);
-    while encompute_verification::service::now() < last {
-        std::thread::sleep(std::time::Duration::from_millis(20));
+    let now = encompute_verification::service::now;
+    // Only an answer given within the last second counts: one that lands
+    // after it is refused as expired, with or without the fix (review
+    // finding N6). Such an attempt is repeated with a new grant.
+    for attempt in 0..5 {
+        let last = now() + 1;
+        let job = format!("job_e{attempt}");
+        let g = grant_until(&control, &job, "evaluator-1", &f.ids.program_id, last);
+        let first = post(&url, "/v1/programs", f.eir.as_bytes(), Some(&g));
+        if now() > last {
+            continue;
+        }
+        assert_eq!(first, 200);
+        while now() < last {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let again = post(&url, "/v1/programs", f.eir.as_bytes(), Some(&g));
+        if now() > last {
+            continue;
+        }
+        assert_eq!(
+            again, 409,
+            "a spent grant was not refused as spent in its last second"
+        );
+        return;
     }
-    let again = post(&url, "/v1/programs", f.eir.as_bytes(), Some(&g));
-    assert_ne!(
-        again, 200,
-        "a spent grant was admitted again in its last second"
-    );
+    panic!("no attempt answered within the grant's last second");
 }
 
 /// A refused upload leaves the grant unspent (INV-440): the client can fix

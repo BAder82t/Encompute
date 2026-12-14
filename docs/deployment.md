@@ -317,7 +317,10 @@ after. Every new protection below is opt-in, except the start-up warnings.
    next `aggregate serve` start, or with `encompute aggregate flush --ledger
    DIR` (`--list` shows what waits, `--discard ID` removes one the control
    plane refuses for good); `flush` needs `ENCOMPUTE_SERVICE_ID` and
-   `ENCOMPUTE_SERVICE_KEY_FILE`.
+   `ENCOMPUTE_SERVICE_KEY_FILE`. Entries are bound to the key that queued
+   them: run `flush` until the outbox is empty before you change the
+   coordinator's service key, or the outbox reads as damaged under the new
+   key and the coordinator does not start.
 
 ## Upgrading from 0.3.4 to 0.3.5
 

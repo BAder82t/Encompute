@@ -277,6 +277,30 @@ fn an_eviction_does_not_wait_for_a_busy_worker() {
     assert_eq!(pool.workers_holding(&a.pid), 0);
 }
 
+/// Review finding N1: a program that idles out while another upload of it
+/// waits for a busy worker is not dropped from the free worker that upload
+/// already loaded it into. The gateway lists it, and every worker holds it.
+#[test]
+fn an_idle_program_is_not_dropped_from_a_worker_its_upload_already_reached() {
+    let a = prog(0.5);
+    let pool =
+        std::sync::Arc::new(Pool::start_with_limits(Backends::MOCK, exe(), 2, idle(300)).unwrap());
+    pool.add_program(&a.eir).unwrap();
+    let busy = pool.occupy_worker(1);
+    let p = pool.clone();
+    let eir = a.eir.clone();
+    // Loads it into worker 0, then waits for worker 1.
+    let upload = std::thread::spawn(move || p.add_program(&eir).map(|_| ()));
+    std::thread::sleep(Duration::from_millis(500));
+    // Idle now: this listing sweeps it and drops what it can from free
+    // workers (worker 0).
+    assert!(ids(&*pool).is_empty());
+    drop(busy);
+    upload.join().unwrap().unwrap();
+    assert_eq!(ids(&*pool), vec![a.pid.clone()]);
+    assert_eq!(pool.workers_holding(&a.pid), 2);
+}
+
 /// A program that idled past the bound and is uploaded again, with no
 /// listing in between, runs: the gateway never tells the workers to drop the
 /// program it has just loaded again.

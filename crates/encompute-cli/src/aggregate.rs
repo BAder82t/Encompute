@@ -22,8 +22,8 @@ use encompute_runtime::secagg::{
 
 use crate::attest::TrustArgs;
 use crate::state_anchor::{
-    open_binding, sha256, AnchorRecord, AnchorStore, Binding, Opened, SaveFailure, SaveStage, Seen,
-    Spec, FENCE,
+    open_binding, parent_dir, sha256, AnchorRecord, AnchorStore, Binding, Opened, SaveFailure,
+    SaveStage, Seen, Spec, FENCE,
 };
 use crate::{load, short};
 
@@ -416,8 +416,9 @@ fn write_atomic_staged(p: &Path, bytes: &[u8]) -> std::result::Result<(), WriteF
             })
             .map_err(|e| WriteFail::Before(io(&tmp, e)))?;
         std::fs::rename(&tmp, p).map_err(|e| WriteFail::Before(io(p, e)))?;
-        if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
-            #[cfg(unix)]
+        #[cfg(unix)]
+        {
+            let dir = parent_dir(p);
             std::fs::File::open(dir)
                 .and_then(|d| d.sync_all())
                 .map_err(|e| {
@@ -606,7 +607,7 @@ impl StateStore {
             return write_atomic_staged(&self.path, &st.to_bytes()).map_err(|f| match f {
                 WriteFail::Before(error) => not_written(error),
                 WriteFail::Replaced(error) => SaveFailure {
-                    stage: SaveStage::AnchorBehind,
+                    stage: SaveStage::Replaced,
                     error,
                 },
             });
@@ -635,7 +636,7 @@ impl StateStore {
         write_atomic_staged(&self.path, &bytes).map_err(|f| match f {
             WriteFail::Before(error) => not_written(error),
             WriteFail::Replaced(error) => SaveFailure {
-                stage: SaveStage::AnchorBehind,
+                stage: SaveStage::Replaced,
                 error,
             },
         })?;
@@ -1329,8 +1330,15 @@ pub fn aggregate(cmd: AggregateCmd) -> Result<ExitCode> {
                 if let Err(r) = &recorded {
                     eprintln!("{r}");
                 }
-                return Err(match f.stage {
+                let error = match f.stage {
                     SaveStage::AnchorBehind => f.error,
+                    SaveStage::Replaced => Error::new(
+                        f.error.code,
+                        format!(
+                            "the round was released and recorded in --state, but: {}",
+                            f.error.message
+                        ),
+                    ),
                     SaveStage::NotWritten => Error::new(
                         f.error.code,
                         format!(
@@ -1338,7 +1346,17 @@ pub fn aggregate(cmd: AggregateCmd) -> Result<ExitCode> {
                             f.error.message
                         ),
                     ),
-                });
+                };
+                // Released and recorded: the receipt still belongs to the
+                // user, whatever stayed behind.
+                if f.stage != SaveStage::NotWritten && recorded.is_ok() {
+                    println!("CONTRIBUTION ACCEPTED (only the aggregate is released)");
+                    print_manifest(&r);
+                    if let Some(line) = &spent {
+                        println!("{line}");
+                    }
+                }
+                return Err(error);
             }
             recorded?;
             println!("CONTRIBUTION ACCEPTED (only the aggregate is released)");
@@ -1830,8 +1848,8 @@ fn release_after_reserve(
         Error::new(
             e.code,
             format!(
-                "the round's messages could not be queued, so the aggregate was not released \
-                 (its reservations are recorded at the control plane): {}",
+                "the round's messages could not be queued durably, so the aggregate was not \
+                 released (its reservations are recorded at the control plane): {}",
                 e.message
             ),
         )
@@ -1852,15 +1870,27 @@ fn release_after_reserve(
         }
         send_retrying(&mut send, &e.kind, e.payload.clone())
     });
-    let (done, why) = match delivered {
-        Ok(d) => (d.sent, d.stopped),
-        Err(e) => (0, Some(e)),
+    let why = match delivered {
+        Ok(d) => d.stopped,
+        Err(e) => Some(e),
     };
-    sent += after[..done.min(after.len())]
-        .iter()
-        .filter(|(kind, _)| *kind == "privacy.event")
-        .count();
-    let queued = after.len().saturating_sub(done);
+    // Counted from the file (review finding N8): a concurrent flush may
+    // have delivered some of this round's messages.
+    let left: Option<std::collections::BTreeSet<String>> = ob
+        .read()
+        .ok()
+        .map(|es| es.into_iter().map(|e| e.id).collect());
+    let me = ob.signer();
+    let mut queued = 0;
+    for (kind, payload) in &after {
+        let id = outbox::message_id(&me, round_id, kind, payload)?;
+        // Unreadable now: count it as still queued.
+        if left.as_ref().is_none_or(|l| l.contains(&id)) {
+            queued += 1;
+        } else if *kind == "privacy.event" {
+            sent += 1;
+        }
+    }
     if let Some(e) = why {
         eprintln!(
             "the control plane did not accept the round's messages ({}); {} messages are queued \
@@ -2100,7 +2130,11 @@ mod tests {
         )
         .map(|_| ())
         .unwrap_err();
-        assert!(e.message.contains("could not be queued"), "{}", e.message);
+        assert!(
+            e.message.contains("could not be queued durably"),
+            "{}",
+            e.message
+        );
         // Written ahead: what cannot be queued is not released (OB-F2).
         assert!(!*released.borrow());
     }
@@ -2627,6 +2661,34 @@ mod tests {
         let back = JoinState::read(&d.join("a.state")).unwrap();
         assert_eq!(back.pending.len(), 1);
         assert_eq!(back.anchor.unwrap().generation, 2);
+    }
+
+    /// A directory that can be written into but not opened: the rename
+    /// succeeds and the directory sync fails.
+    #[cfg(unix)]
+    #[test]
+    fn a_replace_whose_directory_cannot_be_synced_is_its_own_stage() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = dir("unsynced");
+        let p = d.join("a.state");
+        let (mut store, mut st) = StateStore::open(&p, None, "hospital-a", "aa").unwrap();
+        st.record_sequence("spec", 1);
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let f = store.save(&mut st, "t").expect_err("the sync fails");
+        let staged = write_atomic_staged(&d.join("b"), b"x");
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(f.stage, SaveStage::Replaced, "{}", f.error.message);
+        assert!(
+            f.error
+                .message
+                .contains("was replaced, but its directory could not be synced"),
+            "{}",
+            f.error.message
+        );
+        assert!(matches!(staged, Err(WriteFail::Replaced(_))));
+        // The replace itself happened: the round is in the file.
+        assert_eq!(JoinState::read(&p).unwrap().last_sequence("spec"), Some(1));
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

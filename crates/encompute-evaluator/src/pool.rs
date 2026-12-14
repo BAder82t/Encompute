@@ -212,9 +212,16 @@ pub struct Pool {
     /// Per worker: programs the gateway evicted that the worker may still
     /// hold. A free worker drops them at once; a busy one before its next
     /// operation, under its own slot, so nothing waits for a running job
-    /// (review finding OB-F4). Lock order: a worker's slot, then `programs`,
-    /// then a `pending` set; `pending` is never held while taking another.
+    /// (review finding OB-F4). Lock order: a worker's slot, then
+    /// `uploading`, then `programs`, then a `pending` set; `uploading` and
+    /// `pending` are never held while taking another.
     pending: Vec<Mutex<BTreeSet<String>>>,
+    /// Programs being uploaded now. A drop queued for one of them is skipped:
+    /// the upload may have loaded it into a free worker already, before it
+    /// enters `programs` (review finding N1). An upload enters `programs`
+    /// before it leaves this set, so a drop that checks this set and then
+    /// `programs` never misses it.
+    uploading: Mutex<BTreeSet<String>>,
     /// Held while an upload changes the workers' programs: uploads go one
     /// at a time. Taken before any worker slot.
     membership: Mutex<()>,
@@ -247,6 +254,7 @@ impl Pool {
             freed: Condvar::new(),
             programs: Mutex::new(ProgramTable::new(limits)),
             pending: (0..n.max(1)).map(|_| Mutex::new(BTreeSet::new())).collect(),
+            uploading: Mutex::new(BTreeSet::new()),
             membership: Mutex::new(()),
             keys: crate::keycache::KeyCache::new(crate::keycache::max_bytes_from_env()),
         };
@@ -420,7 +428,9 @@ impl Pool {
     fn apply_drops(&self, i: usize, w: &mut Worker) -> Result<()> {
         let gone = std::mem::take(&mut *self.pending[i].lock().unwrap());
         for pid in gone {
-            if self.programs.lock().unwrap().contains(&pid) {
+            // In this order (see `uploading`).
+            let uploading = self.uploading.lock().unwrap().contains(&pid);
+            if uploading || self.programs.lock().unwrap().contains(&pid) {
                 continue;
             }
             if let Err(e) = w.call(REMOVE_PROGRAM, pid.as_bytes()) {
@@ -470,11 +480,18 @@ impl Engine for Pool {
         // before it loads the program, so an earlier eviction of the same
         // program never lands after it.
         let _changing = self.membership.lock().unwrap();
-        let v = self.broadcast(ADD_PROGRAM, eir.as_bytes())?;
-        let info: ProgramInfo =
-            serde_json::from_slice(&v).map_err(|e| Error::new(Code::Backend, e.to_string()))?;
-        let evicted =
-            self.table(|t, now| t.insert(&info.program_id, now, || (info.clone(), eir.to_owned())));
+        let pid = crate::session::program_id(&encompute_ir::parse(eir)?);
+        self.uploading.lock().unwrap().insert(pid.clone());
+        let loaded = self.broadcast(ADD_PROGRAM, eir.as_bytes()).and_then(|v| {
+            let info: ProgramInfo =
+                serde_json::from_slice(&v).map_err(|e| Error::new(Code::Backend, e.to_string()))?;
+            let evicted = self
+                .table(|t, now| t.insert(&info.program_id, now, || (info.clone(), eir.to_owned())));
+            Ok((info, evicted))
+        });
+        // Only now, after `programs` holds it (or the upload failed).
+        self.uploading.lock().unwrap().remove(&pid);
+        let (info, evicted) = loaded?;
         self.queue_drops(evicted);
         self.drop_from_workers();
         Ok(info)
