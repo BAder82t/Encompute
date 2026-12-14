@@ -407,16 +407,18 @@ section 12.
   signature, or revoking a single authorization) also refuses, so anyone
   whose bundle is passed in can stop the run until it is resolved; the
   trust report itself still honours only the owner's revocation.
-- **The training image ships PyTorch 2.3.1 and Transformers 4.46.3, which
-  have open CVEs.** `main` still pins them
-  (`deploy/confidential-space-training/requirements.txt`); the upgrade has
-  not been made. The release's vulnerability gate scans the TEE images
-  like every other image; these findings pass only through exceptions for
-  the exact advisory, package and installed version, each with the
-  analysis that the code is unreachable, the controls that keep it so, an
-  upstream tracking link and an expiry (`security/exceptions.toml`). They
-  were checked again on 2026-12-11 and expire on 2027-03-29, which forces
-  the upgrade before that date.
+- **Private training of Hugging Face models uses the slower reference
+  gradient path on Transformers 5.** DP-SGD computes per-example gradients
+  with `torch.func.vmap` when a model supports it and otherwise one
+  autograd call per record (the reference path, which gives the same
+  gradients). Transformers 5 builds the attention mask with data-dependent
+  control flow, which `vmap` rejects, for both the `eager` and `sdpa`
+  attention implementations, so BERT and DistilBERT packages take the
+  reference path. Results and privacy accounting are unchanged (clipping
+  bounds every unit on either path); training is slower, and the worker
+  reports the path it used. Moving the training image to PyTorch 2.15.0,
+  Transformers 5.27.1 and PEFT 0.22.0 removed the open advisories on those
+  packages and their exceptions in `security/exceptions.toml`.
 
 The plan validator's partial independence is in
 [docs/assurance.md](docs/assurance.md), "Known gaps".

@@ -97,8 +97,12 @@ try:
                                       spec["base_model"]["weights_digest"]))
 
     def other_tokenizer():
-        d = copy_repo("vocab", lambda d: (d / "vocab.txt").write_text(
-            (d / "vocab.txt").read_text() + "injected\n"))
+        def add_a_word(d):  # Transformers 5 keeps the vocabulary in tokenizer.json
+            t = json.loads((d / "tokenizer.json").read_text())
+            t["model"]["vocab"]["injected"] = len(t["model"]["vocab"])
+            (d / "tokenizer.json").write_text(json.dumps(t))
+
+        d = copy_repo("vocab", add_a_word)
         tok = hf.import_model(str(d)).tokenizer()
         s = json.loads(SPEC)
         s["datasets"][0]["preprocessing"]["tokenizer_digest"] = tok.digest

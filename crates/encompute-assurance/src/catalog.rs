@@ -547,6 +547,12 @@ pub const INVARIANTS: &[Invariant] = &[
         (Adversarial, "script:examples/17_huggingface_peft/attack.py"),
         (EndToEnd, "test:python/tests/test_huggingface.py::test_exported_adapters_load_with_standard_peft"),
     ]),
+    inv!("INV-480", "huggingface", "A tokenizer_config.json may set backend only to the string \"tokenizers\" (what Transformers 5 writes); any other value (custom, sentencepiece, mistral_common, a non-string) is refused with ENC2504 at import, and every other setting outside the allowlist stays refused.", [
+        (Positive, "test:crates/encompute-training/tests/training.rs::package_configurations_hold_only_known_settings"),
+        (Negative, "test:crates/encompute-training/tests/training.rs::package_configurations_hold_only_known_settings"),
+        (Adversarial, "test:python/tests/test_huggingface.py::test_package_settings_outside_the_allowlist_are_refused"),
+        (EndToEnd, "test:python/tests/test_huggingface.py::test_package_settings_outside_the_allowlist_are_refused"),
+    ]),
     inv!("INV-140", "huggingface", "Tokenization and chunking cannot change the declared privacy grouping: every chunk keeps its record's unit, and a regrouped or ungrouped dataset is refused.", [
         (Positive, "test:python/tests/test_huggingface.py::test_tokenization_keeps_each_patients_records_together"),
         (Negative, "test:python/tests/test_huggingface.py::test_workers_refuse_regrouped_or_ungrouped_text"),

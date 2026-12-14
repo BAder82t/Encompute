@@ -82,7 +82,7 @@ maturin develop --release --features openfhe
 | Capability | Status | Details |
 |---|---|---|
 | PyTorch LoRA fine-tuning (`method="lora"`) | **Supported subset** | Models built from a factory the worker image ships (`encompute.torch.models:tiny_classifier`, or a Hugging Face package's own `config.json`), through `encompute.torch.wrap_model`, never from a pickle. Other factories are refused before anything is imported (in a training spec: ENC2501). Attested workers, secure aggregation of LoRA updates, DP, sealed adapters and checkpoints, crash-safe rounds. PyTorch runs in plaintext inside the attested workload. Measured only on CPU with small models (see [performance.md](performance.md)). |
-| Hugging Face Transformers + PEFT (`method="peft-lora"`) | **Supported subset** | Sequence classification only. Architectures: **BERT** and **DistilBERT** (tested end to end). Safetensors weights, immutable revisions, no remote code. `transformers>=4.46,<5`, `peft>=0.12,<1`; CI tests 4.46 and 0.12. |
+| Hugging Face Transformers + PEFT (`method="peft-lora"`) | **Supported subset** | Sequence classification only. Architectures: **BERT** and **DistilBERT** (tested end to end). Safetensors weights, immutable revisions, no remote code. `transformers>=5.27,<6`, `peft>=0.22,<1`; CI tests Transformers 5.27.1 and PEFT 0.22.0. |
 | Hugging Face: RoBERTa | **Experimental** | Accepted by the package check, but not tested end to end. |
 | Hugging Face: any other architecture or task | **Unsupported** | Refused on import (ENC2504, MODEL PACKAGE REFUSED). This includes decoder-only language models (GPT, Llama, Mistral), generation, token classification and vision models. |
 | Attested inference with an adapter | **Supported** | `FineTuneResult.infer`. |

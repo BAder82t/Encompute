@@ -165,11 +165,14 @@ pub fn check_file(path: &str) -> Result<()> {
 /// every real configuration and bounds the work any parser does on one.
 pub const MAX_CONFIG_BYTES: usize = 1 << 20;
 
-/// The key Transformers (4.46) follows from `config.json` to pick another
-/// configuration file: it matches every entry of the list with the regular
-/// expression `config\.(.*)\.json`, whose cost is quadratic in the length
-/// of an entry that repeats `config.` and does not end in `.json`
-/// (CVE-2025-3263). `save_pretrained` never writes it.
+/// The key older Transformers releases (4.46 and others before the upstream
+/// fix) follow from `config.json` to pick another configuration file: they
+/// match every entry of the list with the regular expression
+/// `config\.(.*)\.json`, whose cost is quadratic in the length of an entry
+/// that repeats `config.` and does not end in `.json` (CVE-2025-3263). The
+/// stack now in use is Transformers 5; Encompute refuses the key all the
+/// same, as it is a path to another file and `save_pretrained` never writes
+/// it.
 const CONFIGURATION_FILES: &str = "configuration_files";
 
 /// Whether `v` has [`CONFIGURATION_FILES`] as an object key at any depth.
@@ -257,12 +260,16 @@ pub fn check_config(config: &serde_json::Value) -> Result<String> {
 /// package's own file and opens whatever path it names, so a package could
 /// point tokenization at a file outside itself. `save_pretrained` never
 /// writes them.
+///
+/// `backend` is allowed only with the value `"tokenizers"` (what Transformers
+/// 5 writes); [`check_tokenizer_config`] refuses any other value.
 pub const TOKENIZER_CONFIG_KEYS: &[&str] = &[
     "add_bos_token",
     "add_eos_token",
     "add_prefix_space",
     "added_tokens_decoder",
     "additional_special_tokens",
+    "backend",
     "bos_token",
     "clean_up_tokenization_spaces",
     "cls_token",
@@ -301,7 +308,8 @@ pub const TOKENIZER_CLASSES: &[&str] = &[
 
 /// Refuses a `tokenizer_config.json` with a key outside
 /// [`TOKENIZER_CONFIG_KEYS`] (`auto_map`, custom classes, processors) or a
-/// tokenizer class outside [`TOKENIZER_CLASSES`].
+/// tokenizer class outside [`TOKENIZER_CLASSES`], or a `backend` other than
+/// the string `"tokenizers"`.
 pub fn check_tokenizer_config(config: &serde_json::Value) -> Result<()> {
     let o = config
         .as_object()
@@ -312,6 +320,15 @@ pub fn check_tokenizer_config(config: &serde_json::Value) -> Result<()> {
                 "tokenizer_config.json sets {k}, which a package may not (custom tokenizer code \
                  or an unknown setting)"
             )));
+        }
+    }
+    match o.get("backend") {
+        None => {}
+        Some(serde_json::Value::String(b)) if b == "tokenizers" => {}
+        Some(b) => {
+            return Err(bad(format!(
+                "tokenizer_config.json sets backend {b}, not \"tokenizers\""
+            )))
         }
     }
     match o.get("tokenizer_class") {

@@ -319,7 +319,8 @@ def from_config(config: str, num_labels: int, task: str = TASK) -> torch.nn.Modu
     """Builds a Transformers-native model from a package's ``config.json``
     (its exact text, which the training spec binds by digest), with no
     weights and no remote code: the factory workers rebuild the base model
-    with. Eager attention, so per-example gradients can vectorize."""
+    with. Eager attention, the same as the import. (On Transformers 5 neither eager nor SDPA
+    attention vectorizes under vmap, so DP-SGD takes the reference gradient path.)"""
     from transformers import AutoModelForSequenceClassification
     from transformers.models.auto.configuration_auto import CONFIG_MAPPING
     if task != TASK:
@@ -432,9 +433,9 @@ def write_tiny_model(path: str, model_type: str = "bert", seed: int = 0,
     p = Path(path)
     p.mkdir(parents=True, exist_ok=True)
     vocab = ["[PAD]", "[UNK]", "[CLS]", "[SEP]", "[MASK]"] + list(WORDS)
-    (p / "vocab.txt").write_text("\n".join(vocab) + "\n")
-    tok = BertTokenizerFast(vocab_file=str(p / "vocab.txt"), do_lower_case=True)
-    (p / "vocab.txt").unlink()
+    # Transformers 5 takes the vocabulary as `vocab` (a dict) and ignores `vocab_file`: with it
+    # every word became [UNK], and saves it inside tokenizer.json (no vocab.txt).
+    tok = BertTokenizerFast(vocab={w: i for i, w in enumerate(vocab)}, do_lower_case=True)
     tok.save_pretrained(str(p))
     torch.manual_seed(seed)
     if model_type == "bert":
