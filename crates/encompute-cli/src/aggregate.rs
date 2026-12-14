@@ -774,6 +774,39 @@ pub enum AggregateCmd {
         #[command(flatten)]
         trust: TrustArgs,
     },
+    /// Show what `--state` counts: the pending charges (one per round whose
+    /// input this party sent) and the assets left unresolved. Read-only.
+    Pending {
+        #[arg(long)]
+        state: PathBuf,
+        /// Check the state against its anchor (see `aggregate join`).
+        #[arg(long)]
+        state_anchor: Option<String>,
+        /// Print JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record that you checked an unresolved asset's ledger with the
+    /// coordinator's operator, so later rounds charging it can be joined.
+    /// The round's charge stays counted in `--state`. On an anchored state
+    /// this is a chained write that advances the anchor. Run it with no join
+    /// running.
+    Resolve {
+        #[arg(long)]
+        state: PathBuf,
+        /// The unresolved asset (see `aggregate pending`).
+        #[arg(long)]
+        asset: String,
+        #[arg(long)]
+        party: String,
+        #[arg(long)]
+        key: PathBuf,
+        #[arg(long)]
+        state_anchor: Option<String>,
+        /// Seconds to wait for a join with the same --state to finish.
+        #[arg(long, default_value_t = 600)]
+        lock_timeout: u64,
+    },
     /// Check an aggregation receipt (and the aggregate, if you hold it).
     Verify {
         receipt: PathBuf,
@@ -1197,6 +1230,101 @@ pub fn aggregate(cmd: AggregateCmd) -> Result<ExitCode> {
             if let Some(line) = spent {
                 println!("{line}");
             }
+            Ok(ExitCode::SUCCESS)
+        }
+        AggregateCmd::Pending {
+            state,
+            state_anchor,
+            json,
+        } => {
+            if !state.exists() {
+                return Err(io(
+                    &state,
+                    std::io::Error::new(std::io::ErrorKind::NotFound, "no such state file"),
+                ));
+            }
+            let (st, hash) = JoinState::read_hashed(&state)?;
+            let spec = Spec::from_flag_or_env(state_anchor.as_deref())?;
+            let freshness = match (&st.anchor, &spec) {
+                (Some(a), Some(spec)) => {
+                    let store = spec.open(&a.party, &a.identity, &state)?;
+                    let seen = Seen {
+                        hash: hash.as_deref(),
+                        anchor: Some(a),
+                    };
+                    open_binding(store, &a.party, &a.identity, &seen)?;
+                    format!("generation {}, checked against its anchor", a.generation)
+                }
+                (Some(a), None) => format!(
+                    "generation {}, NOT checked against its anchor (pass --state-anchor)",
+                    a.generation
+                ),
+                (None, _) => "not anchored".to_owned(),
+            };
+            if json {
+                let v = serde_json::json!({
+                    "anchor": freshness,
+                    "pending": st.pending,
+                    "unresolved": st.unresolved,
+                });
+                println!("{}", serde_json::to_string_pretty(&v).expect("JSON"));
+            } else {
+                println!("{:<16}{freshness}", "State");
+                println!("{:<16}{}", "Pending", st.pending.len());
+                for c in &st.pending {
+                    println!(
+                        "  round {} charges asset {} (event {})",
+                        short(&c.round_id),
+                        c.asset_id,
+                        short(&c.event_id)
+                    );
+                }
+                println!("{:<16}{}", "Unresolved", st.unresolved.len());
+                for (asset, why) in &st.unresolved {
+                    println!("  {asset}: {why}");
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        AggregateCmd::Resolve {
+            state,
+            asset,
+            party,
+            key,
+            state_anchor,
+            lock_timeout,
+        } => {
+            let party = PartyId::new(&party)?;
+            if !key.exists() {
+                return Err(io(
+                    &key,
+                    std::io::Error::new(std::io::ErrorKind::NotFound, "no such key file"),
+                ));
+            }
+            let identity_hex = identity_of(&party, &key_file(&key)?).public_key;
+            let spec = Spec::from_flag_or_env(state_anchor.as_deref())?;
+            let lock = JoinState::lock(&state, Duration::from_secs(lock_timeout), true)?;
+            let anchor_store = spec
+                .as_ref()
+                .map(|s| s.open(party.as_str(), &identity_hex, &state))
+                .transpose()?;
+            let (mut store, mut st) =
+                StateStore::open(&state, anchor_store, party.as_str(), &identity_hex)?;
+            let Some(why) = st.unresolved.remove(&asset) else {
+                return Err(Error::new(
+                    Code::PrivacyLedger,
+                    format!("asset {asset} is not unresolved in this --state: nothing changed"),
+                ));
+            };
+            store
+                .save(&mut st, "nothing was changed")
+                .map_err(|f| f.error)?;
+            drop(lock);
+            println!("RESOLVED {asset} (was: {why})");
+            println!(
+                "{} charge(s) stay counted in --state; `aggregate pending` lists them",
+                st.pending.len()
+            );
             Ok(ExitCode::SUCCESS)
         }
         AggregateCmd::Verify {

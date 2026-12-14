@@ -480,10 +480,6 @@ impl Consortium {
         out
     }
 
-    fn spawn(&self, args: &[String]) -> Child {
-        self.spawn_env(args, &[])
-    }
-
     fn spawn_env(&self, args: &[String], env: &[(String, String)]) -> Child {
         Command::new(env!("CARGO_BIN_EXE_encompute"))
             .args(args)
@@ -570,6 +566,11 @@ impl Consortium {
     }
 
     fn join(&self, x: &str, port: u16, extra: &[&str]) -> Child {
+        self.join_env(x, port, extra, &[])
+    }
+
+    /// [`Self::join`], with environment variables for that process only.
+    fn join_env(&self, x: &str, port: u16, extra: &[&str], env: &[(String, String)]) -> Child {
         let mut args = vec![
             "aggregate".into(),
             "join".into(),
@@ -591,7 +592,7 @@ impl Consortium {
             args.extend(["--timeout".into(), "60".into()]);
         }
         args.extend(extra.iter().map(|a| a.to_string()));
-        self.spawn(&args)
+        self.spawn_env(&args, env)
     }
 
     /// Round `seq` on `ledger`, every party joining once: the joins'
@@ -1484,4 +1485,433 @@ fn a_state_restored_from_an_older_copy_is_covered_by_the_ledger_kept() {
     assert_coordinator_refused(&r3);
     spent += a_released(&r3);
     assert_within_budget(spent);
+}
+
+// --- the party-state freshness anchor (INV-426, INV-427, INV-428) -----------------
+
+impl Consortium {
+    /// Where party `x`'s file anchor lives: another directory than its state.
+    fn anchor_file(&self, x: &str) -> String {
+        std::fs::create_dir_all(self.dir.join("anchors")).unwrap();
+        self.p(&format!("anchors/{x}.mark"))
+    }
+
+    /// `--state-anchor` for party `x`.
+    fn anchor_args(&self, x: &str) -> Vec<String> {
+        vec![
+            "--state-anchor".into(),
+            format!("file:{}", self.anchor_file(x)),
+        ]
+    }
+
+    /// Every party anchored.
+    fn all_anchored(&self) -> Faults {
+        let mut f = Faults::none();
+        for (i, x) in PARTIES.iter().enumerate() {
+            f.join_args[i] = self.anchor_args(x);
+        }
+        f
+    }
+
+    /// Only hospital-a anchored.
+    fn a_anchored(&self) -> Faults {
+        let mut f = Faults::none();
+        f.join_args[0] = self.anchor_args("a");
+        f
+    }
+
+    fn cli(&self, args: &[&str]) -> (i32, String, String) {
+        encompute(args)
+    }
+
+    fn copy_dir(&self, from: &str, to: &str) {
+        let _ = std::fs::remove_dir_all(self.p(to));
+        std::fs::create_dir_all(self.p(to)).unwrap();
+        for e in std::fs::read_dir(self.p(from)).unwrap() {
+            let e = e.unwrap();
+            std::fs::copy(e.path(), self.dir.join(to).join(e.file_name())).unwrap();
+        }
+    }
+}
+
+/// The adversary of the design's section 1: after round 1 every party's
+/// state and the coordinator's ledgers are saved; round 2 runs; the states
+/// and the ledgers are restored to the saved point (a coordinator rolling
+/// back to match owners it knows restored, with enough colluding parties).
+/// Returns hospital-a's releases and the round-3 run.
+fn restore_everything(anchored: bool) -> (u32, Run, Consortium) {
+    let c = Consortium::with_program(
+        if anchored {
+            "restore-anchored"
+        } else {
+            "restore-plain"
+        },
+        &program_quorum("1.2"),
+    );
+    let faults = |c: &Consortium| {
+        if anchored {
+            c.a_anchored()
+        } else {
+            Faults::none()
+        }
+    };
+    let r1 = c.round_via(1, "L", &faults(&c), |_, _| {});
+    assert!(r1.released && r1.joins[0].0, "{}", r1.log);
+    let mut spent = a_released(&r1);
+    for x in PARTIES {
+        std::fs::copy(c.p(&format!("{x}.state")), c.p(&format!("{x}.state.saved"))).unwrap();
+    }
+    c.copy_dir("L", "L.saved");
+    let r2 = c.round_via(2, "L", &faults(&c), |_, _| {});
+    assert!(r2.released && r2.joins[0].0, "{}", r2.log);
+    spent += a_released(&r2);
+    for x in PARTIES {
+        std::fs::copy(c.p(&format!("{x}.state.saved")), c.p(&format!("{x}.state"))).unwrap();
+    }
+    std::fs::remove_dir_all(c.p("L")).unwrap();
+    c.copy_dir("L.saved", "L");
+    let r3 = c.round_via(3, "L", &faults(&c), |_, _| {});
+    spent += a_released(&r3);
+    (spent, r3, c)
+}
+
+/// INV-426, adversarial and end to end. Without an anchor, the restored
+/// states and ledgers put hospital-a's input into three releases on a budget
+/// of two (the residual of 0.3.5): the control that shows the attack is real.
+#[test]
+fn a_state_restored_with_its_ledgers_spends_budget_again_without_an_anchor() {
+    let (spent, r3, _c) = restore_everything(false);
+    assert!(r3.released && r3.joins[0].0, "{}", r3.log);
+    assert!(spent > A_AFFORDS, "the attack no longer shows: {spent}");
+}
+
+/// INV-426. The same script with hospital-a's state anchored: hospital-a is
+/// refused (ENC2202) before it sends a request, and its spend stays within
+/// its budget.
+#[test]
+fn a_state_restored_with_its_ledgers_is_refused_by_its_anchor() {
+    let (spent, r3, c) = restore_everything(true);
+    let (ok, out, err) = &r3.joins[0];
+    assert!(!ok, "{out}{err}\n{}", r3.log);
+    assert!(
+        err.contains("ENC2202") && err.contains("older copy"),
+        "{err}"
+    );
+    assert!(err.contains("Nothing was sent"), "{err}");
+    assert!(!r3.masked[0], "{}", r3.log);
+    assert_within_budget(spent);
+    // The refused join wrote nothing: the state is still the restored copy.
+    assert_eq!(c.pending("a"), 1, "{}", c.state("a"));
+}
+
+/// INV-426 negative: another party's state over hospital-a's is refused; a's
+/// own state at the same generation is accepted (the control).
+#[test]
+fn another_partys_state_is_refused() {
+    let c = Consortium::with_program("otherparty", &program_quorum("3.0"));
+    // Every party anchored, so b.state is an anchored state of hospital-b.
+    let r1 = c.round_via(1, "L", &c.all_anchored(), |_, _| {});
+    assert!(r1.released && r1.joins.iter().all(|j| j.0), "{}", r1.log);
+    std::fs::copy(c.p("a.state"), c.p("a.state.mine")).unwrap();
+    std::fs::copy(c.p("b.state"), c.p("a.state")).unwrap();
+    let r2 = c.round_via(2, "L", &c.all_anchored(), |_, _| {});
+    let (ok, out, err) = &r2.joins[0];
+    assert!(!ok && err.contains("ENC2202"), "{out}{err}");
+    assert!(err.contains("belongs to hospital-b"), "{err}");
+    assert!(!r2.masked[0], "{}", r2.log);
+    // Control: its own state at that generation is accepted.
+    std::fs::copy(c.p("a.state.mine"), c.p("a.state")).unwrap();
+    let r3 = c.round_via(3, "L", &c.all_anchored(), |_, _| {});
+    assert!(r3.joins[0].0 && r3.masked[0], "{}", r3.log);
+}
+
+/// INV-428 negative: an anchored state is refused without its anchor, with an
+/// empty one, and with another party's; with its own it is accepted.
+#[test]
+fn an_anchored_state_needs_its_anchor() {
+    let c = Consortium::with_program("needsanchor", &program_quorum("3.0"));
+    let r1 = c.round_via(1, "L", &c.a_anchored(), |_, _| {});
+    assert!(r1.released && r1.joins[0].0, "{}", r1.log);
+    // No flag.
+    let r2 = c.round_via(2, "L", &Faults::none(), |_, _| {});
+    let (ok, _, err) = &r2.joins[0];
+    assert!(!ok && err.contains("pass --state-anchor"), "{err}");
+    assert!(!r2.masked[0]);
+    // An empty anchor (another file); and hospital-b's anchor.
+    let mut f = Faults::none();
+    f.join_args[0] = vec![
+        "--state-anchor".into(),
+        format!("file:{}", c.anchor_file("empty")),
+    ];
+    let r3 = c.round_via(3, "L", &f, |_, _| {});
+    let (ok, _, err) = &r3.joins[0];
+    assert!(!ok && err.contains("no anchor"), "{err}");
+    let mut f = Faults::none();
+    f.join_args[0] = c.anchor_args("b");
+    let r4 = c.round_via(4, "L", &f, |_, _| {});
+    let (ok, _, err) = &r4.joins[0];
+    assert!(!ok && err.contains("ENC2202"), "{err}");
+    assert!(!r4.masked[0]);
+    // Control: its own anchor, by the flag and by the environment variable.
+    let r5 = c.round_via(5, "L", &c.a_anchored(), |_, _| {});
+    assert!(r5.joins[0].0 && r5.masked[0], "{}", r5.log);
+    // And by ENCOMPUTE_STATE_ANCHOR, set for that process only.
+    let (coord, port, _) = c.serve(6, "L");
+    let env = [(
+        "ENCOMPUTE_STATE_ANCHOR".to_owned(),
+        format!("file:{}", c.anchor_file("a")),
+    )];
+    let joins: Vec<Child> = PARTIES
+        .iter()
+        .map(|&x| {
+            let e: &[(String, String)] = if x == "a" { &env } else { &[] };
+            c.join_env(x, port, &[], e)
+        })
+        .collect();
+    let joins: Vec<_> = joins
+        .into_iter()
+        .map(|j| finish(j, Duration::from_secs(120)))
+        .collect();
+    let _ = finish(coord, Duration::from_secs(120));
+    assert!(joins[0].0, "{joins:?}");
+}
+
+/// INV-427 negative and end to end. An anchor that cannot be read sends
+/// nothing; an anchor that cannot be advanced at the charge (write 2) leaves
+/// the masked input unsent and the charge counted, and the next join, with
+/// the anchor back, accepts the state one write ahead. Control: a reachable
+/// anchor forwards the masked input.
+#[test]
+fn an_unreachable_anchor_sends_nothing() {
+    let c = Consortium::with_program("unreachable", &program_quorum("1.2"));
+    let r1 = c.round_via(1, "L", &c.a_anchored(), |_, _| {});
+    assert!(r1.released && r1.joins[0].0 && r1.masked[0], "{}", r1.log);
+    let mut spent = a_released(&r1);
+    // At opening: the anchor path is a directory (unreadable as a file).
+    let mark = c.anchor_file("a");
+    let saved = std::fs::read(&mark).unwrap();
+    std::fs::remove_file(&mark).unwrap();
+    std::fs::create_dir(&mark).unwrap();
+    let r2 = c.round_via(2, "L", &c.a_anchored(), |px, _| {
+        let _ = px;
+    });
+    let (ok, _, err) = &r2.joins[0];
+    assert!(!ok && err.contains("ENC2202"), "{err}");
+    assert!(err.contains("state anchor unavailable"), "{err}");
+    assert!(err.contains("nothing was sent"), "{err}");
+    spent += a_released(&r2);
+    std::fs::remove_dir(&mark).unwrap();
+    std::fs::write(&mark, &saved).unwrap();
+    // At write 2: the anchor's temporary file is taken once the inbox is seen.
+    let go = Arc::new(AtomicBool::new(false));
+    let g = go.clone();
+    let hold: Rule = Arc::new(move |l: &str| {
+        if l.starts_with("GET /v1/inbox/") && !g.load(Ordering::SeqCst) {
+            Act::Hold
+        } else {
+            Act::Forward
+        }
+    });
+    let mut f = c.a_anchored();
+    f.rules[0] = hold;
+    let tmp = format!("{mark}.tmp");
+    let r3 = c.round_via(3, "L", &f, |px, _| {
+        wait_until("hospital-a waiting for its inbox", || {
+            px[0].saw("GET /v1/inbox/")
+        });
+        std::fs::create_dir(&tmp).unwrap();
+        go.store(true, Ordering::SeqCst);
+    });
+    std::fs::remove_dir(&tmp).unwrap();
+    let (ok, _, err) = &r3.joins[0];
+    assert!(!ok && err.contains("state anchor unavailable"), "{err}");
+    assert!(err.contains("masked input was not sent"), "{err}");
+    assert!(
+        !r3.masked[0],
+        "the input left without its anchor\n{}",
+        r3.log
+    );
+    spent += a_released(&r3);
+    // The charge is in the file (one write ahead of the anchor).
+    assert_eq!(c.pending("a"), 2, "{}", c.state("a"));
+    // The anchor is back: the next join accepts the state one write ahead
+    // (no "older copy"), counts the charge the file holds, and is refused for
+    // the budget, which affords two rounds.
+    let r4 = c.round_via(4, "L", &c.a_anchored(), |_, _| {});
+    spent += a_released(&r4);
+    assert_a_refused(&r4, Some("counting 1 round(s)"));
+    assert!(!r4.joins[0].2.contains("older copy"), "{}", r4.log);
+    assert_within_budget(spent);
+}
+
+/// INV-427 end to end. hospital-a's join is killed after its masked input
+/// passed; the next join, anchored, is accepted (no false refusal) and both
+/// rounds are counted.
+#[test]
+fn a_killed_join_recovers_with_its_charge_counted() {
+    let c = Consortium::with_program("killedanchored", &program_quorum("1.2"));
+    let r1 = c.round_via(1, "L", &c.a_anchored(), |_, _| {});
+    assert!(r1.released && r1.joins[0].0, "{}", r1.log);
+    let mut f = c.a_anchored();
+    f.rules[0] = on("GET /v1/survivors", Act::Hold);
+    f.move_aside = true;
+    let r2 = c.round_via(2, "L", &f, |px, joins| {
+        wait_until("hospital-a's round-2 input", || {
+            px[0].passed("POST /v1/masked")
+        });
+        joins[0].kill().unwrap();
+    });
+    assert!(r2.released && r2.masked[0], "{}", r2.log);
+    assert_eq!(c.pending("a"), 2, "{}", c.state("a"));
+    for x in ["b", "c"] {
+        c.resolve(x);
+    }
+    // Round 3: accepted by the anchor (state and anchor agree after the kill)
+    // and refused for the budget it already spent (ENC2201, counting 1).
+    let r3 = c.round_via(3, "L", &c.a_anchored(), |_, _| {});
+    let (ok, _, err) = &r3.joins[0];
+    assert!(!ok && err.contains("ENC2201"), "{err}");
+    assert!(!err.contains("older copy"), "a false refusal: {err}");
+}
+
+/// INV-428 end to end: the first anchored join binds a state that 0.3.5 wrote
+/// and keeps every pending charge; the same state without the flag stays
+/// format 1.
+#[test]
+fn a_0_3_5_state_binds_and_keeps_its_charges() {
+    let c = Consortium::with_program("bind", &program_quorum("3.0"));
+    let r1 = c.honest(1);
+    assert!(r1.released && r1.joins[0].0, "{}", r1.log);
+    let before = std::fs::read(c.p("a.state")).unwrap();
+    let st = c.state("a");
+    assert!(
+        st.get("format").is_none() && st.get("anchor").is_none(),
+        "{st}"
+    );
+    assert_eq!(c.pending("a"), 1);
+    let r2 = c.round_via(2, "L", &c.a_anchored(), |_, _| {});
+    assert!(r2.released && r2.joins[0].0, "{}", r2.log);
+    let st = c.state("a");
+    assert_eq!(st["format"], 2, "{st}");
+    assert!(st["sequence"].is_string(), "{st}");
+    assert_eq!(c.pending("a"), 2, "a charge was lost in the bind");
+    assert!(
+        r2.joins[0].2.contains("state anchor created"),
+        "{:?}",
+        r2.joins[0]
+    );
+    // The first anchored write chained to the bytes 0.3.5 wrote.
+    assert_ne!(std::fs::read(c.p("a.state")).unwrap(), before);
+    // Control: unanchored, the same flow stays format 1.
+    let d = Consortium::with_program("bindplain", &program_quorum("3.0"));
+    for seq in [1, 2] {
+        let r = d.honest(seq);
+        assert!(r.released && r.joins[0].0, "{}", r.log);
+    }
+    assert!(d.state("a").get("format").is_none(), "{}", d.state("a"));
+}
+
+/// A2: `aggregate pending` and `aggregate resolve`, on an anchored state. A
+/// receipt from another ledger leaves every asset unresolved; `pending`
+/// lists them without writing; `resolve` is a chained write that advances
+/// the anchor, and the next round is joined. Negative controls: an asset that
+/// is not unresolved, a stale anchored state, and an unresolved asset still
+/// blocking until resolved.
+#[test]
+fn pending_and_resolve_on_an_anchored_state() {
+    let c = Consortium::new("resolve", "3.0");
+    let all = |c: &Consortium| c.all_anchored();
+    for seq in [1, 2] {
+        let r = c.round_via(seq, "L", &all(&c), |_, _| {});
+        assert!(r.released && r.joins.iter().all(|j| j.0), "{}", r.log);
+    }
+    let mut f = all(&c);
+    f.move_aside = true;
+    let r3 = c.round_via(3, "L", &f, |_, _| {});
+    assert!(r3.joins.iter().all(|j| !j.0), "{}", r3.log);
+    let st = c.state("a");
+    assert!(st["unresolved"]["gradient-a"].is_string(), "{st}");
+    let a_state = c.p("a.state");
+    // `pending` reads, lists, and writes nothing.
+    let before = std::fs::read(&a_state).unwrap();
+    let (code, out, err) = c.cli(&[
+        "aggregate",
+        "pending",
+        "--state",
+        &a_state,
+        "--state-anchor",
+        &format!("file:{}", c.anchor_file("a")),
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("Pending") && out.contains("3"), "{out}");
+    assert!(
+        out.contains("gradient-a") && out.contains("checked against its anchor"),
+        "{out}"
+    );
+    assert_eq!(std::fs::read(&a_state).unwrap(), before);
+    // Negative: an asset that is not unresolved (every receipt asset is, here).
+    let key = c.p("a.key");
+    let anchor = format!("file:{}", c.anchor_file("a"));
+    let resolve = |asset: &str| {
+        c.cli(&[
+            "aggregate",
+            "resolve",
+            "--state",
+            &a_state,
+            "--asset",
+            asset,
+            "--party",
+            "hospital-a",
+            "--key",
+            &key,
+            "--state-anchor",
+            &anchor,
+        ])
+    };
+    let (code, _, err) = resolve("gradient-z");
+    assert_ne!(code, 0);
+    assert!(err.contains("not unresolved"), "{err}");
+    assert_eq!(std::fs::read(&a_state).unwrap(), before);
+    // Resolve it: a chained write, the anchor advances, the charges stay.
+    let gen_before = c.state("a")["anchor"]["generation"].as_u64().unwrap();
+    let (code, out, err) = resolve("gradient-a");
+    assert_eq!(code, 0, "{out}{err}");
+    let st = c.state("a");
+    assert!(st["unresolved"].get("gradient-a").is_none(), "{st}");
+    assert!(
+        st["unresolved"].get("gradient-b").is_some(),
+        "only a was resolved: {st}"
+    );
+    assert_eq!(st["anchor"]["generation"].as_u64().unwrap(), gen_before + 1);
+    assert_eq!(c.pending("a"), 3, "{st}");
+    // The anchor moved with it: the pre-resolve file is now an older copy.
+    std::fs::write(&a_state, &before).unwrap();
+    let (code, _, err) = resolve("gradient-a");
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("ENC2202") && err.contains("older copy"),
+        "{err}"
+    );
+    // Unanchored states resolve too (no anchor, a plain write).
+    let p = Consortium::new("resolveplain", "3.0");
+    for seq in [1, 2] {
+        assert!(p.round(seq, "L").2);
+    }
+    let r = release_on_a_ledger_moved_aside(&p, 3);
+    assert!(r.iter().all(|j| !j.0));
+    let (code, out, err) = p.cli(&[
+        "aggregate",
+        "resolve",
+        "--state",
+        &p.p("b.state"),
+        "--asset",
+        "gradient-b",
+        "--party",
+        "hospital-b",
+        "--key",
+        &p.p("b.key"),
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(p.state("b")["unresolved"].get("gradient-b").is_none());
+    assert_eq!(p.pending("b"), 3);
 }
