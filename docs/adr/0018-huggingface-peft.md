@@ -116,6 +116,6 @@ adapters. Encompute must train those without weakening any guarantee:
   weights are not.
 - CI uses a tiny model written locally, with no network. Real Hub models
   import the same way.
-- A dependency set, `encompute[huggingface]`. CI pins Transformers 4.46
-  and PEFT 0.12.
+- A dependency set, `encompute[huggingface]`. CI pins PyTorch 2.15,
+  Transformers 5.27 and PEFT 0.22.
 - Assurance: INV-136 to INV-142, `examples/17_huggingface_peft`.

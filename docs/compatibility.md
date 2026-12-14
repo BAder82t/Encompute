@@ -175,8 +175,8 @@ Clients and evaluators must run the same Encompute minor release.
 | Hugging Face model packages (`enchf1:`) | `PACKAGE_VERSION = 1` (`crates/encompute-training/src/hf.rs`). Another version: ENC2504. The package also binds the major.minor versions of Transformers, PEFT and PyTorch: other library versions are refused with ENC2504. |
 | Migration | `encompute migrate` identifies checkpoints, sealed assets and adapter records and reports their version; it upgrades none of them yet. A migration step is still needed for checkpoints, sealed-asset headers, the adapter layout, tensor files and model packages. The adapter weights inside must be carried over unchanged, and the migration must check the privacy ledgers so a resumed run can never roll back spent budget. Adapter records and worker evidence are signed and stay readable instead. |
 
-A Hugging Face package pinned to Transformers 4.46 is refused by a worker
-running Transformers 4.47. That is deliberate: library code is part of
+A Hugging Face package pinned to Transformers 5.27 is refused by a worker
+running Transformers 5.28. That is deliberate: library code is part of
 what the owners approved. To move to a new library version, re-import the
 model (a new package, a new spec). Existing adapters keep their lineage.
 

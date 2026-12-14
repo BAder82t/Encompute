@@ -575,9 +575,9 @@ fn hf_package() -> HfModelPackage {
         tokenizer_digest: String::new(),
         files,
         libraries: LibraryVersions {
-            transformers: "4.46".into(),
-            peft: "0.12".into(),
-            torch: "2.3".into(),
+            transformers: "5.27".into(),
+            peft: "0.22".into(),
+            torch: "2.15".into(),
         },
         license: Some("apache-2.0".into()),
     };
@@ -605,7 +605,7 @@ fn hf_spec() -> TrainingSpec {
         task_type: "SEQ_CLS".into(),
         init_lora_weights: "true".into(),
         adapter_name: "default".into(),
-        library: "0.12".into(),
+        library: "0.22".into(),
     });
     let tok = hf_package().tokenizer_digest;
     for d in &mut s.datasets {
