@@ -368,14 +368,36 @@ impl JoinState {
 
     /// Replaces `p` atomically: a temporary file (mode 0600) in the same
     /// directory, fsynced, renamed over `p`, and the directory fsynced.
+    #[cfg(test)]
     fn write(&self, p: &Path) -> Result<()> {
         write_atomic(p, &self.to_bytes())
+    }
+}
+
+/// How `write_atomic_staged` failed.
+enum WriteFail {
+    /// The file was not replaced.
+    Before(Error),
+    /// The file was replaced; only the sync of its directory failed.
+    Replaced(Error),
+}
+
+impl WriteFail {
+    fn into_error(self) -> Error {
+        match self {
+            Self::Before(e) | Self::Replaced(e) => e,
+        }
     }
 }
 
 /// Replaces `p` with `bytes`: a temporary file, fsynced, renamed, and the
 /// directory fsynced.
 fn write_atomic(p: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic_staged(p, bytes).map_err(WriteFail::into_error)
+}
+
+/// As [`write_atomic`], saying whether the file was replaced when it fails.
+fn write_atomic_staged(p: &Path, bytes: &[u8]) -> std::result::Result<(), WriteFail> {
     use std::io::Write;
     {
         let tmp = sibling(p, "tmp");
@@ -392,13 +414,22 @@ fn write_atomic(p: &Path, bytes: &[u8]) -> Result<()> {
                 f.write_all(bytes)?;
                 f.sync_all()
             })
-            .map_err(|e| io(&tmp, e))?;
-        std::fs::rename(&tmp, p).map_err(|e| io(p, e))?;
+            .map_err(|e| WriteFail::Before(io(&tmp, e)))?;
+        std::fs::rename(&tmp, p).map_err(|e| WriteFail::Before(io(p, e)))?;
         if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
             #[cfg(unix)]
             std::fs::File::open(dir)
                 .and_then(|d| d.sync_all())
-                .map_err(|e| io(dir, e))?;
+                .map_err(|e| {
+                    let err = io(dir, e);
+                    WriteFail::Replaced(Error::new(
+                        err.code,
+                        format!(
+                            "--state was replaced, but its directory could not be synced: {}",
+                            err.message
+                        ),
+                    ))
+                })?;
         }
         Ok(())
     }
@@ -526,11 +557,22 @@ impl StateStore {
             Opened::Accept => {}
             Opened::Advance => {
                 let a = st.anchor.as_ref().expect("an anchored state");
+                let first = b.generation == 0;
                 b.advance(
                     a.generation,
                     hash.as_deref().unwrap_or_default(),
                     "nothing was sent",
                 )?;
+                if first {
+                    // An interrupted first bind: the anchor holds no mark yet.
+                    eprintln!(
+                        "state anchor created at {} from --state as found ({}): check that this \
+                         is your latest --state (generation {})",
+                        b.at(),
+                        hash.as_deref().unwrap_or("no file"),
+                        a.generation
+                    );
+                }
             }
             Opened::FirstBind => {
                 b.held = hash.clone();
@@ -560,7 +602,13 @@ impl StateStore {
             error,
         };
         let Some(b) = self.bind.as_mut() else {
-            return st.write(&self.path).map_err(not_written);
+            return write_atomic_staged(&self.path, &st.to_bytes()).map_err(|f| match f {
+                WriteFail::Before(error) => not_written(error),
+                WriteFail::Replaced(error) => SaveFailure {
+                    stage: SaveStage::AnchorBehind,
+                    error,
+                },
+            });
         };
         let now = match std::fs::read(&self.path) {
             Ok(bytes) => Some(sha256(&bytes)),
@@ -583,7 +631,13 @@ impl StateStore {
             at: b.at(),
         });
         let bytes = st.to_bytes();
-        write_atomic(&self.path, &bytes).map_err(not_written)?;
+        write_atomic_staged(&self.path, &bytes).map_err(|f| match f {
+            WriteFail::Before(error) => not_written(error),
+            WriteFail::Replaced(error) => SaveFailure {
+                stage: SaveStage::AnchorBehind,
+                error,
+            },
+        })?;
         b.advance(generation, &sha256(&bytes), tail)
             .map_err(|error| SaveFailure {
                 stage: SaveStage::AnchorBehind,
@@ -1387,7 +1441,21 @@ pub fn aggregate(cmd: AggregateCmd) -> Result<ExitCode> {
             }
             let identity_hex = identity_of(&party, &key_file(&key)?).public_key;
             let spec = Spec::from_flag_or_env(state_anchor.as_deref())?;
+            // Nothing is written (no state, no anchor) on a path that will
+            // refuse: a missing --state, or an asset that is not unresolved.
+            if !state.exists() {
+                return Err(io(
+                    &state,
+                    std::io::Error::new(std::io::ErrorKind::NotFound, "no such state file"),
+                ));
+            }
             let lock = JoinState::lock(&state, Duration::from_secs(lock_timeout), true)?;
+            if !JoinState::read(&state)?.unresolved.contains_key(&asset) {
+                return Err(Error::new(
+                    Code::PrivacyLedger,
+                    format!("asset {asset} is not unresolved in this --state: nothing changed"),
+                ));
+            }
             let anchor_store = spec
                 .as_ref()
                 .map(|s| s.open(party.as_str(), &identity_hex, &state))
@@ -2405,9 +2473,28 @@ mod tests {
         let mut st = JoinState::default();
         st.record_sequence("spec", 2);
         st.pending.push(charge("r1"));
-        // Unanchored: the derived serializer's bytes, as 0.3.5 wrote them.
+        // Unanchored: the bytes 0.3.5 writes for this state (its derived
+        // serializer: `sequence`, `checkpoints`, then the flat fields).
         let v1 = st.to_bytes();
-        assert_eq!(v1, serde_json::to_vec_pretty(&st).unwrap());
+        let fixed = r#"{
+  "sequence": null,
+  "checkpoints": {},
+  "sequences": {
+    "spec": 2
+  },
+  "pending": [
+    {
+      "round_id": "r1",
+      "asset_id": "gradient-a",
+      "privacy_policy_id": "bb",
+      "event_id": "e-r1",
+      "sensitivity": 1,
+      "sigma2": 4,
+      "sampling_rate": null
+    }
+  ]
+}"#;
+        assert_eq!(String::from_utf8(v1.clone()).unwrap(), fixed);
         assert!(!String::from_utf8_lossy(&v1).contains("format"));
         serde_json::from_slice::<Legacy035>(&v1).expect("0.3.5 reads a format 1 state");
         // Anchored: the same reader refuses it, before it could join.

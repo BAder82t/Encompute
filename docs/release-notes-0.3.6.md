@@ -175,8 +175,9 @@ These limits remain, and are listed in
   without it; changes by whoever administers the anchor or can write
   `--state` (a state one write ahead and chained to the anchor). The first
   anchored join trusts the state it finds and prints its SHA-256: check that
-  it is your latest `--state`. A party that discards its `--state` starts
-  over.
+  it is your latest `--state`. With the anchor, a missing or discarded
+  `--state` is refused until the anchor's custodian resets the anchor; without
+  the anchor it starts over.
 - **Upload grants are not bound to a client.** After an evaluator restart a
   spent grant can be used again until it expires (at most an hour). 0.4
   changes the protocol.

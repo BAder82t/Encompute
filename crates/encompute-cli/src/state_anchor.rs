@@ -41,7 +41,9 @@ pub(crate) struct AnchorRecord {
     pub(crate) generation: u64,
     /// `sha256:` and the hash of the file this one replaced (none: no file).
     pub(crate) previous: Option<String>,
-    /// Informational; never checked.
+    /// Where the anchor was when this state was written. Checked in one case
+    /// only: a generation 1 state with no mark in the anchor (an interrupted
+    /// first bind) is accepted only if this is the anchor now configured.
     #[serde(rename = "where")]
     pub(crate) at: String,
 }
@@ -215,6 +217,7 @@ impl AnchorStore for FileAnchor {
                 o.open(&tmp)
                     .and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all()))
                     .and_then(|()| std::fs::rename(&tmp, &self.path))
+                    .and_then(|()| sync_dir(&self.path))
                     .map_err(|e| {
                         AdvanceError::Unavailable(format!("{}: {e}", self.path.display()))
                     })?;
@@ -223,6 +226,18 @@ impl AnchorStore for FileAnchor {
             .map_err(AdvanceError::Unavailable)?;
         r
     }
+}
+
+/// Makes the rename of `p` durable: fsyncs its directory (as the state's own
+/// write does).
+fn sync_dir(p: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Some(dir) = p.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::File::open(dir).and_then(|d| d.sync_all())?;
+    }
+    #[cfg(not(unix))]
+    let _ = p;
+    Ok(())
 }
 
 // --- the spec -----------------------------------------------------------------
@@ -340,8 +355,15 @@ pub(crate) fn decide(
     }
     let h = s.hash.unwrap_or_default();
     let Some(m) = mark else {
-        return if a.generation == 1 {
+        return if a.generation == 1 && a.at == at {
             Ok(Opened::Advance)
+        } else if a.generation == 1 {
+            Err(refuse(format!(
+                "--state was bound at {} (generation 1), but the anchor configured now is {at}, \
+                 and it holds no mark: another anchor is configured, or the anchor was deleted: \
+                 nothing was sent",
+                a.at
+            )))
         } else {
             Err(refuse(format!(
                 "--state is anchored (generation {}), but there is no anchor at {at}: it was \
@@ -590,6 +612,19 @@ mod tests {
         assert_eq!(
             d(Some("sha256:h1"), Some(&rec(1, None)), None).unwrap(),
             Opened::Advance
+        );
+        // ... but only against the anchor it was bound at: another location is
+        // refused, naming both.
+        let mut elsewhere = rec(1, None);
+        elsewhere.at = "file:/old/mark".into();
+        let e = d(Some("sha256:h1"), Some(&elsewhere), None).unwrap_err();
+        assert_eq!(e.code.as_str(), "ENC2202", "{}", e.message);
+        assert!(
+            e.message.contains("file:/old/mark")
+                && e.message.contains("memory:test")
+                && e.message.contains("nothing was sent"),
+            "{}",
+            e.message
         );
         let refused = |r: Result<Opened>, needle: &str| {
             let e = r.unwrap_err();

@@ -411,7 +411,9 @@ before it sends anything (ENC2202).
   to before the anchor was turned on and used without it; whoever administers
   the anchor lowering or deleting it; whoever can write `--state` building a
   state one write ahead and chained to the anchor. The party's operator is
-  trusted: a fresh `--state` always starts over.
+  trusted. With the anchor, a missing or discarded `--state` is refused until the
+  anchor's custodian resets the anchor; without the anchor, a fresh `--state`
+  starts over.
 - Recovery. Restore the copy of `--state` whose SHA-256 the message names.
   Never delete the anchor. Resetting it is the custodian's decision (it is in
   the Vault audit log) and loses the charges since the copy you restore.

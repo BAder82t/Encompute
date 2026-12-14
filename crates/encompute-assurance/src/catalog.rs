@@ -1151,7 +1151,7 @@ pub const INVARIANTS: &[Invariant] = &[
         (Negative, "script:scripts/third_party_notices.py"),
         (EndToEnd, "script:scripts/third_party_notices.py"),
     ]),
-    inv!("INV-426", "secagg", "An anchored `--state` is never used older than its anchor. Before a join contacts the coordinator it refuses (ENC2202) a state older than the anchor, a state at the anchor's generation with another SHA-256 (a fork or an edit), a state more than one write ahead or one ahead but not chained to the anchor's state, a missing or unanchored state where an anchor exists, a state bound to another party or identity key, and a state used without its anchor or against an empty or another party's anchor. Without `--state-anchor` the residual stays: a restore of the state and the ledgers to the same point is not detected (KNOWN_LIMITATIONS.md; GHSA-j974-rrjp-mqwq).", [
+    inv!("INV-426", "secagg", "An anchored `--state` is never used older than its anchor. Before a join contacts the coordinator it refuses (ENC2202) a state older than the anchor, a state at the anchor's generation with another SHA-256 (a fork or an edit), a state more than one write ahead or one ahead but not chained to the anchor's state, a missing or unanchored state where an anchor exists, a state bound to another party or identity key, and a state used without its anchor or against another party's anchor, or against an empty or other anchor than the one it was bound at (the one exception: a generation 1 state, from the window between the first write of the state and of the anchor, is accepted against an empty anchor only if that anchor is the location the state records). Without `--state-anchor` the residual stays: a restore of the state and the ledgers to the same point is not detected (KNOWN_LIMITATIONS.md; GHSA-j974-rrjp-mqwq).", [
         (Positive, "test:crates/encompute-cli/src/aggregate.rs::an_anchored_state_needs_its_anchor_and_a_0_3_5_state_binds_keeping_its_charges"),
         (Positive, "test:crates/encompute-cli/src/state_anchor.rs::open_rules"),
         (Negative, "test:crates/encompute-cli/src/state_anchor.rs::open_rules"),
@@ -1163,7 +1163,7 @@ pub const INVARIANTS: &[Invariant] = &[
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::a_state_restored_with_its_ledgers_is_refused_by_its_openbao_anchor"),
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::another_partys_state_is_refused"),
     ]),
-    inv!("INV-427", "secagg", "Every write of an anchored `--state` is durable before its anchor advances by compare-and-set, and the write of a round's charge advances the anchor before the masked input is sent. An anchor that cannot be read or advanced, or that another copy advanced, stops the join before its masked input. A crash at any point leaves a state equal to the anchor, or one write ahead and chained to it, and the next join accepts that state with every pending charge counted. A write over a file that changed since it was read writes nothing.", [
+    inv!("INV-427", "secagg", "Every write of an anchored `--state` is durable (the file anchor's directory is synced too) before its anchor advances by compare-and-set, and the write of a round's charge advances the anchor before the masked input is sent. An anchor that cannot be read or advanced, or that another copy advanced, stops the join before its masked input. A crash at any point leaves a state equal to the anchor, or one write ahead and chained to it, and the next join accepts that state with every pending charge counted. A write over a file that changed since it was read writes nothing.", [
         (Positive, "test:crates/encompute-cli/src/aggregate.rs::the_file_is_durable_before_the_anchor_advances"),
         (Negative, "test:crates/encompute-cli/src/aggregate.rs::a_write_over_a_changed_file_writes_nothing"),
         (Negative, "test:crates/encompute-cli/src/bao.rs::the_kv_anchor_creates_at_cas_0_and_a_second_cas_0_conflicts"),
@@ -1189,10 +1189,12 @@ pub const INVARIANTS: &[Invariant] = &[
         (Adversarial, "test:crates/encompute-cli/src/bao.rs::a_refusal_is_unavailable_not_a_conflict_and_a_redirect_is_not_followed"),
         (Adversarial, "test:crates/encompute-cli/src/bao.rs::a_private_ca_and_a_client_certificate_are_honoured_and_never_fall_back"),
     ]),
-    inv!("INV-430", "secagg", "`encompute aggregate pending` only reads `--state`. `encompute aggregate resolve` clears only the named unresolved asset and never a pending charge; on an anchored state it is a chained write that advances the anchor, and on a state older than its anchor it is refused.", [
+    inv!("INV-430", "secagg", "`encompute aggregate pending` only reads `--state`. `encompute aggregate resolve` clears only the named unresolved asset and never a pending charge; on an anchored state it is a chained write that advances the anchor, and on a state older than its anchor it is refused. It refuses a missing `--state` and an asset that is not unresolved before it opens the anchor: nothing is written, no state is created, and no anchor is bound.", [
         (Positive, "test:crates/encompute-cli/tests/aggregate_privacy.rs::pending_and_resolve_on_an_anchored_state"),
         (Negative, "test:crates/encompute-cli/tests/aggregate_privacy.rs::pending_and_resolve_on_an_anchored_state"),
+        (Negative, "test:crates/encompute-cli/tests/aggregate_privacy.rs::resolve_that_will_refuse_writes_no_state_and_no_anchor"),
         (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::pending_and_resolve_on_an_anchored_state"),
+        (EndToEnd, "test:crates/encompute-cli/tests/aggregate_privacy.rs::resolve_that_will_refuse_writes_no_state_and_no_anchor"),
     ]),
     // Evaluator limits (0.3.6).
     inv!("INV-440", "evaluator", "With a control plane, the evaluator admits one program upload and one key upload per upload grant (the job's grant): a refused or failed upload leaves the grant unspent, a spent grant is refused with a conflict until it expires, concurrent uploads with one grant admit exactly one, and listing and key lookups do not spend it. Spent grants are remembered in memory on one node: an evaluator restart forgets them, so a grant can be spent again after a restart until it expires.", [
