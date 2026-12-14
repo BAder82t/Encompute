@@ -182,7 +182,8 @@ versions in the same page.
 - `encompute-0.3.6-cp311-abi3-manylinux_2_38_x86_64.whl` (Linux x86_64,
   built on Ubuntu 24.04; it needs glibc 2.38 or later).
 
-These names follow the release workflow, which is unchanged since 0.3.4.
+These names follow the release workflow, which builds the wheels as 0.3.5
+did and then adds the licence files to each wheel.
 The wheels on PyPI are listed in the [README](../README.md#install).
 
 ## Verifying
