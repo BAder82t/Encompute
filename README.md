@@ -194,8 +194,9 @@ pip install "encompute==0.3.5"
 examples/00_hello_encrypted/run.sh
 ```
 
-Real output from the v0.3.3 wheel (sizes and timings vary from run to run; the
-last step, three refusals of unsafe actions, is left out here):
+Real output from the v0.3.5 wheel on PyPI, run on an Apple silicon Mac (sizes
+and timings vary from run to run; the last step, three refusals of unsafe
+actions, is left out here):
 
 ```text
 == Score four private test results without revealing them ==
@@ -218,7 +219,7 @@ Step 3. Encrypt, compute while encrypted, decrypt
     and 18,882,955 bytes of evaluation keys (no secret key)
   the evaluator computed sigmoid(weights . panel + bias) on ciphertext
   it returned 526,087 bytes: one ciphertext only the clinic can open
-  the clinic decrypted it (timings in ms: keygen 460, encrypt 21, evaluate 94, decrypt 11)
+  the clinic decrypted it (timings in ms: keygen 543, encrypt 54, evaluate 200, decrypt 9)
 
 Step 4. Check the answer against plain Python
   plain result      0.77171
