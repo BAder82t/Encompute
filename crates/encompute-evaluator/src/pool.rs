@@ -200,6 +200,14 @@ pub struct Pool {
     /// Replayed into restarted workers. Bounded (INV-441): an evicted
     /// program is dropped from every worker and not replayed.
     programs: Mutex<ProgramTable<(ProgramInfo, String)>>,
+    /// Programs the gateway evicted that workers may still hold, until
+    /// [`Pool::drop_from_workers`] tells them.
+    dropped: Mutex<Vec<String>>,
+    /// Held while the workers' programs change (an upload, or dropping what
+    /// the gateway evicted), so a drop never lands after the same program
+    /// was uploaded again. Taken before any worker; `programs` and `dropped`
+    /// are taken last and alone.
+    membership: Mutex<()>,
     /// Registered key envelopes, replayed into restarted workers. Bounded
     /// like the workers' caches: a key evicted here is uploaded again.
     keys: crate::keycache::KeyCache<(String, Vec<u8>)>,
@@ -228,6 +236,8 @@ impl Pool {
             free: Mutex::new((0..n.max(1)).collect()),
             freed: Condvar::new(),
             programs: Mutex::new(ProgramTable::new(limits)),
+            dropped: Mutex::new(Vec::new()),
+            membership: Mutex::new(()),
             keys: crate::keycache::KeyCache::new(crate::keycache::max_bytes_from_env()),
         };
         for w in &pool.workers {
@@ -246,6 +256,15 @@ impl Pool {
             .iter()
             .map(|w| w.lock().unwrap().as_ref().map(|w| w.child.id()))
             .collect()
+    }
+
+    /// How many workers hold the program (for tests): a worker without it
+    /// answers a key lookup with the not-loaded error.
+    #[doc(hidden)]
+    pub fn workers_holding(&self, pid: &str) -> usize {
+        (0..self.workers.len())
+            .filter(|&i| self.call_on(i, HAS_KEY, &with_pid(pid, b"-")).is_ok())
+            .count()
     }
 
     fn spawn(&self) -> Result<Worker> {
@@ -268,14 +287,14 @@ impl Pool {
             stdin,
             stdout,
         };
-        let eirs: Vec<String> = self
-            .programs
-            .lock()
-            .unwrap()
-            .values(Instant::now())
-            .into_iter()
-            .map(|(_, eir)| eir.clone())
-            .collect();
+        // Called with this worker's slot held: what the sweep drops is only
+        // queued here, and sent to the other workers later.
+        let eirs: Vec<String> = self.table(|t, now| {
+            t.values(now)
+                .into_iter()
+                .map(|(_, eir)| eir.clone())
+                .collect()
+        });
         for eir in eirs {
             w.call(ADD_PROGRAM, eir.as_bytes())?;
         }
@@ -324,15 +343,58 @@ impl Pool {
         Ok(first.unwrap_or_default())
     }
 
+    /// Runs `f` on the gateway's program table after dropping the programs
+    /// idle too long; those are queued for the workers
+    /// ([`Pool::drop_from_workers`]).
+    fn table<R>(
+        &self,
+        f: impl FnOnce(&mut ProgramTable<(ProgramInfo, String)>, Instant) -> R,
+    ) -> R {
+        let now = Instant::now();
+        let mut t = self.programs.lock().unwrap();
+        let gone = t.sweep(now);
+        if !gone.is_empty() {
+            self.dropped.lock().unwrap().extend(gone);
+        }
+        f(&mut t, now)
+    }
+
+    /// Tells every worker to drop the programs the gateway evicted, so
+    /// worker memory stays within the gateway's bound (INV-441).
+    fn drop_from_workers(&self) {
+        if self.dropped.lock().unwrap().is_empty() {
+            return;
+        }
+        let _changing = self.membership.lock().unwrap();
+        self.drop_evicted();
+    }
+
+    /// [`Pool::drop_from_workers`] with `membership` held. A program
+    /// uploaded again since it was evicted is kept. Best effort per worker:
+    /// the gateway refuses an evicted program whatever a worker still holds,
+    /// and a restarted worker gets only what the gateway holds.
+    fn drop_evicted(&self) {
+        let gone = std::mem::take(&mut *self.dropped.lock().unwrap());
+        for pid in gone {
+            if self.programs.lock().unwrap().contains(&pid) {
+                continue;
+            }
+            for i in 0..self.workers.len() {
+                let _ = self.call_on(i, REMOVE_PROGRAM, pid.as_bytes());
+            }
+        }
+    }
+
     /// Counts a use of the program; fails closed when it is not (or no
     /// longer) loaded.
     fn touch(&self, pid: &str) -> Result<()> {
-        self.programs
-            .lock()
-            .unwrap()
-            .get(pid, Instant::now())
-            .map(|_| ())
-            .ok_or_else(unknown_program)
+        let held = self.table(|t, now| t.get(pid, now).is_some());
+        self.drop_from_workers();
+        if held {
+            Ok(())
+        } else {
+            Err(unknown_program())
+        }
     }
 
     fn acquire(&self) -> usize {
@@ -357,33 +419,23 @@ impl Engine for Pool {
     }
 
     fn add_program(&self, eir: &str) -> Result<ProgramInfo> {
+        // One change to the workers' programs at a time: dropping an evicted
+        // program never lands after it was uploaded again.
+        let _changing = self.membership.lock().unwrap();
         let v = self.broadcast(ADD_PROGRAM, eir.as_bytes())?;
         let info: ProgramInfo =
             serde_json::from_slice(&v).map_err(|e| Error::new(Code::Backend, e.to_string()))?;
         let evicted =
-            self.programs
-                .lock()
-                .unwrap()
-                .insert(&info.program_id, Instant::now(), || {
-                    (info.clone(), eir.to_owned())
-                });
-        // Best effort: the gateway refuses an evicted program whatever a
-        // worker still holds.
-        for pid in evicted {
-            let _ = self.broadcast(REMOVE_PROGRAM, pid.as_bytes());
-        }
+            self.table(|t, now| t.insert(&info.program_id, now, || (info.clone(), eir.to_owned())));
+        self.dropped.lock().unwrap().extend(evicted);
+        self.drop_evicted();
         Ok(info)
     }
 
     fn programs(&self) -> Vec<ProgramInfo> {
-        let mut v: Vec<_> = self
-            .programs
-            .lock()
-            .unwrap()
-            .values(Instant::now())
-            .into_iter()
-            .map(|(p, _)| p.clone())
-            .collect();
+        let mut v: Vec<_> =
+            self.table(|t, now| t.values(now).into_iter().map(|(p, _)| p.clone()).collect());
+        self.drop_from_workers();
         v.sort_by(|a, b| a.program_id.cmp(&b.program_id));
         v
     }

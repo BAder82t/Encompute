@@ -216,4 +216,49 @@ fn the_pool_evicts_from_its_workers() {
         );
     }
     assert_eq!(pool.program_stats().evictions, 1);
+    assert_eq!(pool.workers_holding(&a.pid), 0);
+    assert_eq!(pool.workers_holding(&b.pid), 2);
+}
+
+fn idle(ms: u64) -> ProgramLimits {
+    ProgramLimits {
+        max_programs: 8,
+        max_idle: Some(Duration::from_millis(ms)),
+    }
+}
+
+/// A program the gateway drops for idling is dropped from the workers too,
+/// so worker memory stays within the gateway's bound.
+#[test]
+fn the_pool_drops_idle_programs_from_its_workers() {
+    let a = prog(0.5);
+    let pool = Pool::start_with_limits(Backends::MOCK, exe(), 2, idle(300)).unwrap();
+    pool.add_program(&a.eir).unwrap();
+    assert_eq!(pool.workers_holding(&a.pid), 2);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(ids(&pool).is_empty());
+    assert_eq!(pool.workers_holding(&a.pid), 0);
+    assert_eq!(
+        pool.execute(&a.pid, &a.request).unwrap_err().code,
+        Code::WrongProgram
+    );
+}
+
+/// A program that idled past the bound and is uploaded again, with no
+/// listing in between, runs: the gateway never tells the workers to drop the
+/// program it has just loaded again.
+#[test]
+fn an_idle_program_uploaded_again_runs_on_the_pool() {
+    let a = prog(0.5);
+    let pool = Pool::start_with_limits(Backends::MOCK, exe(), 2, idle(300)).unwrap();
+    pool.add_program(&a.eir).unwrap();
+    pool.register_keys(&a.pid, &a.keys).unwrap();
+    pool.execute(&a.pid, &a.request).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    pool.add_program(&a.eir).unwrap();
+    assert_eq!(pool.workers_holding(&a.pid), 2);
+    pool.register_keys(&a.pid, &a.keys).unwrap();
+    for _ in 0..4 {
+        pool.execute(&a.pid, &a.request).unwrap();
+    }
 }

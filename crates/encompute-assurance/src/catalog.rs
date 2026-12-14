@@ -1159,11 +1159,13 @@ pub const INVARIANTS: &[Invariant] = &[
         (Adversarial, "test:crates/encompute-evaluator/tests/uploads.rs::one_grant_admits_one_of_many_concurrent_uploads"),
         (EndToEnd, "test:crates/encompute-evaluator/tests/uploads.rs::with_a_control_plane_programs_and_keys_are_not_advertised"),
     ]),
-    inv!("INV-441", "evaluator", "The evaluator's program table is bounded (ENCOMPUTE_MAX_PROGRAMS, default 256; ENCOMPUTE_PROGRAM_IDLE_SECS, default 24 hours): the least recently used or idle program is evicted, and an evicted program's ID fails closed with the existing not-loaded error (it never runs as another program) until its client uploads it again. Worker processes drop what the gateway evicts.", [
+    inv!("INV-441", "evaluator", "The evaluator's program table is bounded (ENCOMPUTE_MAX_PROGRAMS, default 256; ENCOMPUTE_PROGRAM_IDLE_SECS, default 24 hours): the least recently used or idle program is evicted, and an evicted program's ID fails closed with the existing not-loaded error (it never runs as another program) until its client uploads it again. Worker processes drop what the gateway evicts, by count or idle time, and a program uploaded again after it idled out is never dropped from them.", [
         (Positive, "test:crates/encompute-evaluator/tests/program_table.rs::the_count_bound_evicts_the_least_recently_used_program"),
         (Positive, "test:crates/encompute-evaluator/tests/program_table.rs::an_idle_program_is_dropped_after_the_age_bound"),
         (Negative, "test:crates/encompute-evaluator/tests/program_table.rs::the_default_bounds_are_finite"),
         (Adversarial, "test:crates/encompute-evaluator/tests/program_table.rs::an_evicted_program_fails_closed_and_runs_nothing_else"),
         (EndToEnd, "test:crates/encompute-evaluator/tests/program_table.rs::the_pool_evicts_from_its_workers"),
+        (EndToEnd, "test:crates/encompute-evaluator/tests/program_table.rs::the_pool_drops_idle_programs_from_its_workers"),
+        (Adversarial, "test:crates/encompute-evaluator/tests/program_table.rs::an_idle_program_uploaded_again_runs_on_the_pool"),
     ]),
 ];

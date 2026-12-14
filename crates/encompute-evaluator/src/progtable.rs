@@ -143,6 +143,9 @@ impl<T> ProgramTable<T> {
     /// the IDs dropped, never `id` itself.
     pub fn insert(&mut self, id: &str, now: Instant, make: impl FnOnce() -> T) -> Vec<String> {
         let mut gone = self.sweep(now);
+        // A program idle past the bound and inserted again comes back: it is
+        // not reported as dropped.
+        gone.retain(|g| g != id);
         if self.get(id, now).is_some() {
             return gone;
         }
@@ -168,6 +171,12 @@ impl<T> ProgramTable<T> {
             gone.push(k);
         }
         gone
+    }
+
+    /// Whether the program is held, without counting as use or dropping
+    /// idle ones.
+    pub fn contains(&self, id: &str) -> bool {
+        self.entries.contains_key(id)
     }
 
     /// Removes a program without counting an eviction (told by a gateway).
@@ -247,6 +256,18 @@ mod tests {
         assert!(t.get("a", t0 + Duration::from_secs(11)).is_some());
         // Past the bound `get` itself refuses.
         assert!(t.get("a", t0 + Duration::from_secs(30)).is_none());
+    }
+
+    #[test]
+    fn an_idle_program_inserted_again_is_not_reported_evicted() {
+        let t0 = Instant::now();
+        let mut t = table(8, Some(10));
+        t.insert("a", t0, || 1);
+        t.insert("b", t0, || 2);
+        // Both are idle past the bound: `b` is dropped, `a` comes back.
+        let gone = t.insert("a", t0 + Duration::from_secs(11), || 3);
+        assert_eq!(gone, vec!["b".to_string()]);
+        assert_eq!(t.get("a", t0 + Duration::from_secs(11)), Some(&3));
     }
 
     #[test]
