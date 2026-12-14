@@ -244,6 +244,39 @@ fn the_pool_drops_idle_programs_from_its_workers() {
     );
 }
 
+/// An eviction never waits for a running job (review finding OB-F4): with
+/// one worker busy, a job of an evicted program is refused and the listing
+/// answers at once; the free worker drops the program now, the busy one
+/// before its next operation.
+#[test]
+fn an_eviction_does_not_wait_for_a_busy_worker() {
+    let a = prog(0.5);
+    let pool =
+        std::sync::Arc::new(Pool::start_with_limits(Backends::MOCK, exe(), 2, idle(300)).unwrap());
+    pool.add_program(&a.eir).unwrap();
+    pool.register_keys(&a.pid, &a.keys).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let busy = pool.occupy_worker(0);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let p = pool.clone();
+    let (pid, request) = (a.pid.clone(), a.request.clone());
+    std::thread::spawn(move || {
+        let refused = p.execute(&pid, &request).map(|_| ()).unwrap_err().code;
+        tx.send((refused, ids(&*p))).unwrap();
+    });
+    let (refused, listed) = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the eviction waited for the busy worker");
+    assert_eq!(refused, Code::WrongProgram);
+    assert!(listed.is_empty());
+    drop(busy);
+    // Worker 1 dropped it already; worker 0 still holds it, until its next
+    // operation (or the next free-worker pass) drops it.
+    assert_eq!(pool.workers_holding(&a.pid), 1);
+    assert!(ids(&*pool).is_empty());
+    assert_eq!(pool.workers_holding(&a.pid), 0);
+}
+
 /// A program that idled past the bound and is uploaded again, with no
 /// listing in between, runs: the gateway never tells the workers to drop the
 /// program it has just loaded again.

@@ -105,6 +105,17 @@ fn grant_for_job(
     program_id: &str,
 ) -> String {
     let now = encompute_verification::service::now();
+    grant_until(control, job_id, evaluator, program_id, now + 600)
+}
+
+fn grant_until(
+    control: &ServiceSigner,
+    job_id: &str,
+    evaluator: &str,
+    program_id: &str,
+    expires_at: u64,
+) -> String {
+    let now = encompute_verification::service::now();
     let mut g = JobGrant {
         version: JOB_GRANT_VERSION,
         job_id: job_id.into(),
@@ -117,7 +128,7 @@ fn grant_for_job(
         backend: "mock".into(),
         profile: "p".into(),
         issued_at: now,
-        expires_at: now + 600,
+        expires_at,
         issuer: "control-plane".into(),
         issuer_public_key: control.public_key_hex(),
         signature: String::new(),
@@ -401,6 +412,27 @@ fn a_spent_upload_grant_is_refused() {
         200
     );
     assert_eq!(post(&url, &keys, &f.keys, Some(&two)), 200);
+}
+
+/// A grant is valid through its expiry second, and its spent uploads are
+/// remembered through it too (review finding OB-F6): a spent grant used in
+/// its last second is never admitted again.
+#[test]
+fn a_spent_grant_stays_spent_through_its_last_second() {
+    let f = fixture();
+    let control = ServiceSigner::from_seed("control-plane", &[5; 32]).unwrap();
+    let url = controlled(&control);
+    let last = encompute_verification::service::now() + 1;
+    let g = grant_until(&control, "job_e", "evaluator-1", &f.ids.program_id, last);
+    assert_eq!(post(&url, "/v1/programs", f.eir.as_bytes(), Some(&g)), 200);
+    while encompute_verification::service::now() < last {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let again = post(&url, "/v1/programs", f.eir.as_bytes(), Some(&g));
+    assert_ne!(
+        again, 200,
+        "a spent grant was admitted again in its last second"
+    );
 }
 
 /// A refused upload leaves the grant unspent (INV-440): the client can fix

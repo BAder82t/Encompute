@@ -310,10 +310,14 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   spent) fails closed and is submitted again. The bound counts programs,
   not their size.
 - **The CLI's SecAgg coordinator keeps an outbox only for what follows a
-  release.** From 0.3.6, if the control plane does not accept a commit or
-  the round's completion after the aggregate is released, the coordinator
-  queues it in `control-outbox.json` in its `--ledger` directory and
-  delivers it at the next start or with `encompute aggregate flush`. A
+  release.** From 0.3.6 the coordinator writes the commits and the round's
+  completion to `control-outbox.json` in its `--ledger` directory before
+  the release, delivers them, and keeps what the control plane does not
+  accept for the next start or `encompute aggregate flush`. A message the
+  control plane refuses for good holds back every later one until it is
+  removed with `aggregate flush --discard ID`. Each entry is bound to the
+  coordinator's service key; removing or reordering whole entries is not
+  detected. A
   coordinator without `--ledger` has no outbox and, as before, reports the
   failure. A reservation is still sent first and is never queued: if the
   control plane does not record it, nothing is released. Queued messages

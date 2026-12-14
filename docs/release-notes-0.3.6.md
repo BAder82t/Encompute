@@ -44,13 +44,20 @@ the security fixes of the 0.3 line.
   PARTY --key KEY` clears only that asset's unresolved entry, after the owner
   checked the ledger with the coordinator's operator, and keeps the pending
   charges. In 0.3.5 the entry had to be edited by hand.
-- **SecAgg coordinator outbox.** Control-plane messages after a release
-  (privacy commits, round completion) that cannot be delivered are kept in
-  `control-outbox.json` in the coordinator's `--ledger` directory. They are
-  delivered at the next `aggregate serve` start, or with `encompute
-  aggregate flush --ledger DIR` (`--list` shows what waits). A reservation
-  that gates a release stays synchronous and fails closed. Message IDs are
-  stable, so a resend is counted once.
+- **SecAgg coordinator outbox.** The control-plane messages that follow a
+  release (privacy commits, the round's completion) are written to
+  `control-outbox.json` in the coordinator's `--ledger` directory before the
+  release, then delivered; what is not delivered stays there, so a
+  coordinator that stops or a control plane that is down loses none. If they
+  cannot be written, nothing is released. They are delivered at the next
+  `aggregate serve` start, or with `encompute aggregate flush --ledger DIR`
+  (`--list` shows what waits; `--discard ID` removes one the control plane
+  refuses for good). `flush` needs the coordinator's service key
+  (`ENCOMPUTE_SERVICE_ID`, `ENCOMPUTE_SERVICE_KEY_FILE`). A reservation that
+  gates a release stays synchronous and fails closed. Message IDs are derived
+  under the coordinator's service key, so a resend is counted once and no
+  other sender can compute an ID in advance; the control plane applies a
+  privacy event through its ledger whatever its message ID.
 - **Evaluator.** A job's grant admits one program upload and one key upload:
   a spent grant gets 409 Conflict, and a refused upload leaves it unspent.
   The program table is bounded by `ENCOMPUTE_MAX_PROGRAMS` (default 256) and
@@ -189,7 +196,8 @@ These limits remain, and are listed in
   protect a running client, and a weak passphrase can be guessed offline.
 - **The coordinator outbox covers only messages after a release,** and needs
   `--ledger`. Queued messages of an earlier round may arrive after a later
-  round's messages.
+  round's messages. The file's entries are each bound to the service key,
+  but removing or reordering whole entries is not detected.
 - The residual limits of 0.3.3 to 0.3.5 still apply (see the
   [0.3.5 notes](release-notes-0.3.5.md)).
 

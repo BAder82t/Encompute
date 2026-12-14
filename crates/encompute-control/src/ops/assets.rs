@@ -868,9 +868,6 @@ impl Control {
                 }
             }
             let a = asset_row(t, asset)?.ok_or_else(|| not_found("asset", asset))?;
-            if a.status == "revoked" {
-                return Err(conflict(format!("asset {asset} is revoked")));
-            }
             let view = load_ledger(t, asset)?.ok_or_else(|| not_found("privacy ledger for asset", asset))?;
             // The database must still extend the anchored ledger: one rolled
             // back, reset or rewritten while the service runs is refused now,
@@ -900,6 +897,11 @@ impl Control {
                     return Ok((json!({"seq": e.seq, "hash": e.hash, "duplicate": true}), org, view.checkpoint()?));
                 }
                 return Err(conflict(format!("event {} was recorded with other contents", event.event_id())));
+            }
+            // After the duplicate check: an event recorded before the asset
+            // was revoked is still answered as recorded when it is re-sent.
+            if a.status == "revoked" {
+                return Err(conflict(format!("asset {asset} is revoked")));
             }
             // Frozen in the database or in the anchor: the anchor's freeze
             // holds whatever the database says.

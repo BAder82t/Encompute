@@ -7,7 +7,7 @@
 //! `status u8 (0 ok, 1 error) | len u64 LE | payload`. Payloads naming a
 //! program are `program_id '\n' rest`; error payloads are `code '\n' message`.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -189,6 +189,15 @@ impl Drop for Worker {
     }
 }
 
+/// A worker held as a running job holds it ([`Pool::occupy_worker`]).
+#[doc(hidden)]
+pub struct Occupied<'a>(#[allow(dead_code)] std::sync::MutexGuard<'a, Option<Worker>>);
+
+/// A worker that died (its I/O failed or it exited): it is restarted.
+fn fatal(e: &Error) -> bool {
+    e.message.starts_with("worker I/O") || e.message == "worker exited"
+}
+
 /// A pool of worker processes behind one [`Engine`].
 pub struct Pool {
     backends: Backends,
@@ -200,13 +209,14 @@ pub struct Pool {
     /// Replayed into restarted workers. Bounded (INV-441): an evicted
     /// program is dropped from every worker and not replayed.
     programs: Mutex<ProgramTable<(ProgramInfo, String)>>,
-    /// Programs the gateway evicted that workers may still hold, until
-    /// [`Pool::drop_from_workers`] tells them.
-    dropped: Mutex<Vec<String>>,
-    /// Held while the workers' programs change (an upload, or dropping what
-    /// the gateway evicted), so a drop never lands after the same program
-    /// was uploaded again. Taken before any worker; `programs` and `dropped`
-    /// are taken last and alone.
+    /// Per worker: programs the gateway evicted that the worker may still
+    /// hold. A free worker drops them at once; a busy one before its next
+    /// operation, under its own slot, so nothing waits for a running job
+    /// (review finding OB-F4). Lock order: a worker's slot, then `programs`,
+    /// then a `pending` set; `pending` is never held while taking another.
+    pending: Vec<Mutex<BTreeSet<String>>>,
+    /// Held while an upload changes the workers' programs: uploads go one
+    /// at a time. Taken before any worker slot.
     membership: Mutex<()>,
     /// Registered key envelopes, replayed into restarted workers. Bounded
     /// like the workers' caches: a key evicted here is uploaded again.
@@ -236,7 +246,7 @@ impl Pool {
             free: Mutex::new((0..n.max(1)).collect()),
             freed: Condvar::new(),
             programs: Mutex::new(ProgramTable::new(limits)),
-            dropped: Mutex::new(Vec::new()),
+            pending: (0..n.max(1)).map(|_| Mutex::new(BTreeSet::new())).collect(),
             membership: Mutex::new(()),
             keys: crate::keycache::KeyCache::new(crate::keycache::max_bytes_from_env()),
         };
@@ -258,13 +268,27 @@ impl Pool {
             .collect()
     }
 
-    /// How many workers hold the program (for tests): a worker without it
-    /// answers a key lookup with the not-loaded error.
+    /// How many workers hold the program now (for tests), drops still
+    /// pending included: a worker without it answers a key lookup with the
+    /// not-loaded error.
     #[doc(hidden)]
     pub fn workers_holding(&self, pid: &str) -> usize {
-        (0..self.workers.len())
-            .filter(|&i| self.call_on(i, HAS_KEY, &with_pid(pid, b"-")).is_ok())
+        self.workers
+            .iter()
+            .filter(|w| {
+                w.lock()
+                    .unwrap()
+                    .as_mut()
+                    .is_some_and(|w| w.call(HAS_KEY, &with_pid(pid, b"-")).is_ok())
+            })
             .count()
+    }
+
+    /// Holds worker `i` as a running job does, until the guard is dropped
+    /// (for tests).
+    #[doc(hidden)]
+    pub fn occupy_worker(&self, i: usize) -> Occupied<'_> {
+        Occupied(self.workers[i].lock().unwrap())
     }
 
     fn spawn(&self) -> Result<Worker> {
@@ -305,7 +329,7 @@ impl Pool {
         for e in self.keys.values() {
             let (pid, env) = &*e;
             if let Err(e) = w.call(REGISTER_KEYS, &with_pid(pid, env)) {
-                if e.message.starts_with("worker I/O") || e.message == "worker exited" {
+                if fatal(&e) {
                     return Err(e);
                 }
                 eprintln!("worker restart: a key set was not replayed: {}", e.message);
@@ -314,15 +338,17 @@ impl Pool {
         Ok(w)
     }
 
-    /// Run `op` on worker `i`, restarting it once if it died.
+    /// Run `op` on worker `i`, restarting it once if it died. The drops
+    /// pending for it go first.
     fn call_on(&self, i: usize, op: u8, payload: &[u8]) -> Result<Vec<u8>> {
         let mut slot = self.workers[i].lock().unwrap();
         if slot.is_none() {
             *slot = Some(self.spawn()?);
         }
-        let r = slot.as_mut().unwrap().call(op, payload);
+        let w = slot.as_mut().unwrap();
+        let r = self.apply_drops(i, w).and_then(|()| w.call(op, payload));
         if let Err(e) = &r {
-            if e.message.starts_with("worker I/O") || e.message == "worker exited" {
+            if fatal(e) {
                 // Failure isolation: drop the process; the next call restarts it.
                 *slot = None;
                 return Err(Error::new(
@@ -353,36 +379,57 @@ impl Pool {
         let now = Instant::now();
         let mut t = self.programs.lock().unwrap();
         let gone = t.sweep(now);
-        if !gone.is_empty() {
-            self.dropped.lock().unwrap().extend(gone);
-        }
+        self.queue_drops(gone);
         f(&mut t, now)
     }
 
-    /// Tells every worker to drop the programs the gateway evicted, so
-    /// worker memory stays within the gateway's bound (INV-441).
-    fn drop_from_workers(&self) {
-        if self.dropped.lock().unwrap().is_empty() {
+    /// Queues programs the gateway evicted for every worker.
+    fn queue_drops(&self, gone: Vec<String>) {
+        if gone.is_empty() {
             return;
         }
-        let _changing = self.membership.lock().unwrap();
-        self.drop_evicted();
+        for p in &self.pending {
+            p.lock().unwrap().extend(gone.iter().cloned());
+        }
     }
 
-    /// [`Pool::drop_from_workers`] with `membership` held. A program
-    /// uploaded again since it was evicted is kept. Best effort per worker:
-    /// the gateway refuses an evicted program whatever a worker still holds,
-    /// and a restarted worker gets only what the gateway holds.
-    fn drop_evicted(&self) {
-        let gone = std::mem::take(&mut *self.dropped.lock().unwrap());
+    /// Drops the programs the gateway evicted from every free worker now,
+    /// so worker memory stays within the gateway's bound (INV-441). A busy
+    /// worker keeps them queued and drops them before its next operation:
+    /// nothing here waits for a running job.
+    fn drop_from_workers(&self) {
+        for (i, w) in self.workers.iter().enumerate() {
+            if self.pending[i].lock().unwrap().is_empty() {
+                continue;
+            }
+            let Ok(mut slot) = w.try_lock() else {
+                continue;
+            };
+            if let Some(worker) = slot.as_mut() {
+                if self.apply_drops(i, worker).is_err() {
+                    // Restarted on its next call, with what the gateway holds.
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    /// Sends worker `i` (its slot held) the drops queued for it. A program
+    /// uploaded again since it was evicted is kept. A worker that does not
+    /// hold a program has nothing to drop; only a dead worker is an error.
+    fn apply_drops(&self, i: usize, w: &mut Worker) -> Result<()> {
+        let gone = std::mem::take(&mut *self.pending[i].lock().unwrap());
         for pid in gone {
             if self.programs.lock().unwrap().contains(&pid) {
                 continue;
             }
-            for i in 0..self.workers.len() {
-                let _ = self.call_on(i, REMOVE_PROGRAM, pid.as_bytes());
+            if let Err(e) = w.call(REMOVE_PROGRAM, pid.as_bytes()) {
+                if fatal(&e) {
+                    return Err(e);
+                }
             }
         }
+        Ok(())
     }
 
     /// Counts a use of the program; fails closed when it is not (or no
@@ -419,16 +466,17 @@ impl Engine for Pool {
     }
 
     fn add_program(&self, eir: &str) -> Result<ProgramInfo> {
-        // One change to the workers' programs at a time: dropping an evicted
-        // program never lands after it was uploaded again.
+        // One upload at a time. Each worker drops what is pending for it
+        // before it loads the program, so an earlier eviction of the same
+        // program never lands after it.
         let _changing = self.membership.lock().unwrap();
         let v = self.broadcast(ADD_PROGRAM, eir.as_bytes())?;
         let info: ProgramInfo =
             serde_json::from_slice(&v).map_err(|e| Error::new(Code::Backend, e.to_string()))?;
         let evicted =
             self.table(|t, now| t.insert(&info.program_id, now, || (info.clone(), eir.to_owned())));
-        self.dropped.lock().unwrap().extend(evicted);
-        self.drop_evicted();
+        self.queue_drops(evicted);
+        self.drop_from_workers();
         Ok(info)
     }
 
