@@ -10,6 +10,12 @@
 //! a development state anchor, missing signing keys, default database
 //! credentials, and plain-HTTP identity providers, and serves `/metrics`
 //! only to a scraper presenting the metrics token (unless told otherwise).
+//!
+//! The database connection is encrypted by the connection string itself
+//! (`sslmode`, `sslrootcert`, `sslcert`, `sslkey`: see `pgtls`). Without
+//! `sslmode` it stays plaintext, as before. Production mode starts with any
+//! setting but prints a warning when the server is not verified (anything
+//! weaker than `verify-full`); version 0.4 will refuse that.
 
 use std::path::PathBuf;
 
@@ -187,6 +193,35 @@ pub fn startup_warnings(env: Env, read: &[(&str, SecretSource)]) -> Vec<String> 
         .collect()
 }
 
+/// The start-up warning for a database connection that does not verify the
+/// server: production mode only, for anything weaker than `verify-full`
+/// (including plain, `prefer` and `require`). A unix socket never leaves the
+/// host and is exempt. It names the setting, never the connection string.
+pub fn database_tls_warning(env: Env, database_url: &str) -> Option<String> {
+    if !env.is_production() {
+        return None;
+    }
+    let (rest, tls) = crate::pgtls::split(database_url).ok()?;
+    if tls.mode == crate::pgtls::SslMode::VerifyFull {
+        return None;
+    }
+    let local = rest.parse::<postgres::Config>().ok().is_some_and(|c| {
+        !c.get_hosts().is_empty()
+            && c.get_hosts()
+                .iter()
+                .all(|h| matches!(h, postgres::config::Host::Unix(_)))
+    });
+    if local {
+        return None;
+    }
+    Some(
+        "ENCOMPUTE_DATABASE_URL does not verify the database server (sslmode is not verify-full). \
+         Set sslmode=verify-full with sslrootcert (and sslcert and sslkey if the server wants a client certificate). \
+         Version 0.4 will refuse this unless ENCOMPUTE_ALLOW_UNVERIFIED_DATABASE_TLS or ENCOMPUTE_ALLOW_PLAINTEXT_DATABASE is set."
+            .to_owned(),
+    )
+}
+
 const DEFAULT_PASSWORDS: [&str; 8] = [
     "postgres",
     "password",
@@ -202,7 +237,8 @@ const DEFAULT_PASSWORDS: [&str; 8] = [
 /// reads it (`postgres://user:password@host/db`, a `?password=` query
 /// parameter, percent-encoding, or `key=value` with quoting).
 fn db_password(url: &str) -> Result<Option<String>> {
-    let c: postgres::Config = url
+    let (rest, _) = crate::pgtls::split(url)?;
+    let c: postgres::Config = rest
         .parse()
         .map_err(|_| insecure("ENCOMPUTE_DATABASE_URL is not a valid connection string"))?;
     Ok(c.get_password()
@@ -328,7 +364,8 @@ impl Config {
             },
         };
         c.validate()?;
-        let warnings = startup_warnings(env, &read);
+        let mut warnings = startup_warnings(env, &read);
+        warnings.extend(database_tls_warning(env, &c.database_url));
         Ok((c, warnings))
     }
 
@@ -409,6 +446,46 @@ mod tests {
     }
 
     #[test]
+    fn production_warns_when_the_database_server_is_not_verified() {
+        let base = "postgres://encompute:Xk3!long-random@db/encompute";
+        let warn = |url: &str, env: Env| database_tls_warning(env, url);
+        for q in [
+            "",
+            "?sslmode=disable",
+            "?sslmode=prefer",
+            "?sslmode=require",
+            "?sslmode=require&sslrootcert=/ca.pem",
+            "?sslmode=verify-ca&sslrootcert=/ca.pem",
+        ] {
+            let w = warn(&format!("{base}{q}"), Env::Production).unwrap_or_default();
+            assert!(w.contains("sslmode"), "{q}: {w}");
+            assert!(w.contains("sslmode is not verify-full"), "{q}");
+            assert!(w.contains("0.4"), "{q}");
+            assert!(w.contains("ENCOMPUTE_ALLOW_UNVERIFIED_DATABASE_TLS"), "{q}");
+            assert!(w.contains("ENCOMPUTE_ALLOW_PLAINTEXT_DATABASE"), "{q}");
+            // Never the connection string, the user or the password.
+            assert!(!w.contains("Xk3") && !w.contains("db/encompute"), "{q}");
+        }
+        // The warning only; the configuration still validates (0.3 refuses nothing new).
+        let mut c = prod();
+        c.database_url = Zeroizing::new(base.into());
+        assert!(c.validate().is_ok());
+        // Verified, a unix socket, and development: no warning.
+        assert!(warn(
+            &format!("{base}?sslmode=verify-full&sslrootcert=/ca.pem"),
+            Env::Production
+        )
+        .is_none());
+        assert!(warn(
+            "host=/var/run/postgresql user=e password=Xk3!long-random",
+            Env::Production
+        )
+        .is_none());
+        assert!(warn(base, Env::Development).is_none());
+        assert!(warn(&format!("{base}?sslmode=prefer"), Env::Development).is_none());
+    }
+
+    #[test]
     fn production_refuses_insecure_fallbacks() {
         prod().validate().unwrap();
         let refused = |f: fn(&mut Config)| {
@@ -464,7 +541,8 @@ mod env_tests {
     fn unset_or_misspelt_environment_refuses_to_start() {
         std::env::set_var(
             "ENCOMPUTE_DATABASE_URL",
-            "postgres://u:Xk3!long-random@db/x",
+            // Verified, so the only warnings below are the plain secrets.
+            "postgres://u:Xk3!long-random@db/x?sslmode=verify-full&sslrootcert=/ca.pem",
         );
         std::env::set_var("ENCOMPUTE_ANCHOR_DIR", "/tmp/encompute-env-test-anchor");
         std::env::remove_var("ENCOMPUTE_ENV");
