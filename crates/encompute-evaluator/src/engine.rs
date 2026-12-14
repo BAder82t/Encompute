@@ -1,12 +1,13 @@
 //! What an evaluator does, independent of transport: in-process
 //! ([`Local`]) or spread over worker processes ([`crate::pool::Pool`]).
 
-use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Instant;
 
 use encompute_ir::{parse, Code, Error, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::progtable::{ProgramLimits, ProgramStats, ProgramTable};
 use crate::session::{Backends, EvaluatorSession, ExecTimes};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -87,26 +88,41 @@ pub trait Engine: Send + Sync {
     fn execute(&self, program_id: &str, envelope: &[u8]) -> Result<(Vec<u8>, JobTimes)>;
     /// Evaluation-key cache counters (summed over worker processes).
     fn key_cache_stats(&self) -> crate::keycache::CacheStats;
+    /// Programs held and evicted (the table is bounded, see
+    /// [`crate::progtable`]).
+    fn program_stats(&self) -> ProgramStats;
 }
 
 pub fn unknown_program() -> Error {
     Error::new(Code::WrongProgram, "program not loaded on this evaluator")
 }
 
-/// Sessions in this process. The session table is locked only to find a
-/// session, never during a job: jobs run concurrently (within the exact
-/// thread budget; OpenFHE CKKS and BGV calls stay serialized inside).
+/// Sessions in this process, in a bounded table (INV-441). The session table
+/// is locked only to find a session, never during a job: jobs run
+/// concurrently (within the exact thread budget; OpenFHE CKKS and BGV calls
+/// stay serialized inside). A job holding a session keeps it alive after
+/// the table evicts it.
 pub struct Local {
     backends: Backends,
-    sessions: Mutex<HashMap<String, std::sync::Arc<EvaluatorSession>>>,
+    sessions: Mutex<ProgramTable<std::sync::Arc<EvaluatorSession>>>,
 }
 
 impl Local {
+    /// With the bounds from the environment ([`ProgramLimits::from_env`]).
     pub fn new(backends: Backends) -> Self {
+        Self::with_limits(backends, ProgramLimits::from_env())
+    }
+
+    pub fn with_limits(backends: Backends, limits: ProgramLimits) -> Self {
         Self {
             backends,
-            sessions: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(ProgramTable::new(limits)),
         }
+    }
+
+    /// Drops a program a gateway evicted (worker processes).
+    pub fn remove_program(&self, pid: &str) -> bool {
+        self.sessions.lock().unwrap().remove(pid)
     }
 }
 
@@ -115,7 +131,7 @@ impl Local {
         self.sessions
             .lock()
             .unwrap()
-            .get(pid)
+            .get(pid, Instant::now())
             .cloned()
             .ok_or_else(unknown_program)
     }
@@ -155,8 +171,9 @@ impl Engine for Local {
         self.sessions
             .lock()
             .unwrap()
-            .entry(i.program_id.clone())
-            .or_insert_with(|| std::sync::Arc::new(session));
+            .insert(&i.program_id, Instant::now(), || {
+                std::sync::Arc::new(session)
+            });
         Ok(i)
     }
 
@@ -165,7 +182,8 @@ impl Engine for Local {
             .sessions
             .lock()
             .unwrap()
-            .values()
+            .values(Instant::now())
+            .into_iter()
             .map(|s| info(s))
             .collect();
         v.sort_by(|a, b| a.program_id.cmp(&b.program_id));
@@ -173,8 +191,7 @@ impl Engine for Local {
     }
 
     fn has_key(&self, pid: &str, kid: &str) -> Result<bool> {
-        let s = self.sessions.lock().unwrap();
-        Ok(s.get(pid).ok_or_else(unknown_program)?.has_key(kid))
+        Ok(self.session(pid)?.has_key(kid))
     }
 
     fn register_keys(&self, pid: &str, envelope: &[u8]) -> Result<String> {
@@ -188,5 +205,9 @@ impl Engine for Local {
 
     fn key_cache_stats(&self) -> crate::keycache::CacheStats {
         crate::session::key_cache_stats()
+    }
+
+    fn program_stats(&self) -> ProgramStats {
+        self.sessions.lock().unwrap().stats()
     }
 }

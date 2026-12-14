@@ -14,6 +14,7 @@ pub mod engine;
 mod exec;
 pub mod keycache;
 pub mod pool;
+pub mod progtable;
 pub mod server;
 mod session;
 

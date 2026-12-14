@@ -4,6 +4,9 @@
 //! - registers its backends, parameter profiles, capacity and receipt key,
 //!   as its own service identity (signed requests, never an IP address);
 //! - sends heartbeats (ready, or draining when told to drain);
+//! - admits one program upload and one key upload per job grant (an upload
+//!   grant is the job's grant): a refused upload leaves it unspent, and a
+//!   spent one is remembered until it expires (in memory, one node);
 //! - runs a job only with a job grant signed by the **pinned** control-plane
 //!   key, naming this evaluator and the job's program, unexpired and unused;
 //! - asks the control plane to start each job just before running it, so a
@@ -18,7 +21,7 @@
 //! scheduling only), `ENCOMPUTE_EXACT_WORKERS` and
 //! `ENCOMPUTE_BENCHMARK_PROFILE`.
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -29,6 +32,66 @@ use encompute_ir::{Code, Error, Result};
 use encompute_verification::service::{now, seal, signed_call, JobGrant, Scope};
 use encompute_verification::ServiceSigner;
 
+/// What an upload grant admits: one upload of each kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UploadKind {
+    Program,
+    Keys,
+}
+
+impl UploadKind {
+    fn label(self) -> &'static str {
+        match self {
+            UploadKind::Program => "program",
+            UploadKind::Keys => "evaluation-key",
+        }
+    }
+}
+
+/// An upload admitted but not yet finished. Dropping it without
+/// [`UploadPermit::spend`] (a refused or failed upload) leaves the grant
+/// unspent.
+pub struct UploadPermit<'a> {
+    link: &'a ControlLink,
+    key: (String, UploadKind),
+    spent: bool,
+}
+
+impl UploadPermit<'_> {
+    /// The upload succeeded: the grant admits no other of this kind.
+    pub fn spend(mut self) {
+        if let Some(u) = self
+            .link
+            .uploads
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_mut(&self.key)
+        {
+            u.spent = true;
+        }
+        self.spent = true;
+    }
+}
+
+impl Drop for UploadPermit<'_> {
+    fn drop(&mut self) {
+        if !self.spent {
+            self.link
+                .uploads
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&self.key);
+        }
+    }
+}
+
+/// An upload slot of a grant: running now, or spent; kept until the grant
+/// expires.
+struct UploadSlot {
+    expires_at: u64,
+    spent: bool,
+}
+
 pub struct ControlLink {
     url: String,
     control_id: String,
@@ -36,6 +99,7 @@ pub struct ControlLink {
     me: ServiceSigner,
     agent: ureq::Agent,
     used: Mutex<HashSet<String>>,
+    uploads: Mutex<HashMap<(String, UploadKind), UploadSlot>>,
     outbox: Mutex<VecDeque<(String, Value)>>,
     draining: AtomicBool,
 }
@@ -75,6 +139,7 @@ impl ControlLink {
                 .timeout(Duration::from_secs(30))
                 .build(),
             used: Mutex::new(HashSet::new()),
+            uploads: Mutex::new(HashMap::new()),
             outbox: Mutex::new(VecDeque::new()),
             draining: AtomicBool::new(false),
         }
@@ -182,6 +247,47 @@ impl ControlLink {
             now(),
         )?;
         Ok(g)
+    }
+
+    /// Admits one upload of `kind` for the grant, after
+    /// [`ControlLink::authorize_upload`]: refused when this grant already
+    /// admitted one of that kind, or is admitting one now (a conflict). The
+    /// caller spends the permit when the upload succeeded; any refusal
+    /// leaves the grant unspent. Spent grants are remembered until they
+    /// expire, in memory: an evaluator restart forgets them.
+    pub fn begin_upload(
+        &self,
+        grant_header: Option<&str>,
+        kind: UploadKind,
+        program_id: Option<&str>,
+    ) -> Result<UploadPermit<'_>> {
+        let g = self.authorize_upload(grant_header, program_id)?;
+        let t = now();
+        let mut uploads = self.uploads.lock().unwrap_or_else(|p| p.into_inner());
+        uploads.retain(|_, u| u.expires_at > t);
+        let key = (g.job_id.clone(), kind);
+        if uploads.contains_key(&key) {
+            return Err(Error::new(
+                Code::Conflict,
+                format!(
+                    "this grant already admitted a {} upload (or is admitting one now): \
+                     each grant admits one",
+                    kind.label()
+                ),
+            ));
+        }
+        uploads.insert(
+            key.clone(),
+            UploadSlot {
+                expires_at: g.expires_at,
+                spent: false,
+            },
+        );
+        Ok(UploadPermit {
+            link: self,
+            key,
+            spent: false,
+        })
     }
 
     /// Checks a job's grant and asks the control plane to start it. Fails

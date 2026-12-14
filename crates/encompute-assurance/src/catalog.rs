@@ -1151,4 +1151,19 @@ pub const INVARIANTS: &[Invariant] = &[
         (Negative, "script:scripts/third_party_notices.py"),
         (EndToEnd, "script:scripts/third_party_notices.py"),
     ]),
+    // Evaluator limits (0.3.6).
+    inv!("INV-440", "evaluator", "With a control plane, the evaluator admits one program upload and one key upload per upload grant (the job's grant): a refused or failed upload leaves the grant unspent, a spent grant is refused with a conflict until it expires, concurrent uploads with one grant admit exactly one, and listing and key lookups do not spend it. Spent grants are remembered in memory on one node: an evaluator restart forgets them, so a grant can be spent again after a restart until it expires.", [
+        (Positive, "test:crates/encompute-evaluator/tests/uploads.rs::a_refused_upload_leaves_the_grant_unspent"),
+        (Positive, "test:crates/encompute-evaluator/tests/uploads.rs::uploads_need_a_grant_with_a_control_plane"),
+        (Negative, "test:crates/encompute-evaluator/tests/uploads.rs::a_spent_upload_grant_is_refused"),
+        (Adversarial, "test:crates/encompute-evaluator/tests/uploads.rs::one_grant_admits_one_of_many_concurrent_uploads"),
+        (EndToEnd, "test:crates/encompute-evaluator/tests/uploads.rs::with_a_control_plane_programs_and_keys_are_not_advertised"),
+    ]),
+    inv!("INV-441", "evaluator", "The evaluator's program table is bounded (ENCOMPUTE_MAX_PROGRAMS, default 256; ENCOMPUTE_PROGRAM_IDLE_SECS, default 24 hours): the least recently used or idle program is evicted, and an evicted program's ID fails closed with the existing not-loaded error (it never runs as another program) until its client uploads it again. Worker processes drop what the gateway evicts.", [
+        (Positive, "test:crates/encompute-evaluator/tests/program_table.rs::the_count_bound_evicts_the_least_recently_used_program"),
+        (Positive, "test:crates/encompute-evaluator/tests/program_table.rs::an_idle_program_is_dropped_after_the_age_bound"),
+        (Negative, "test:crates/encompute-evaluator/tests/program_table.rs::the_default_bounds_are_finite"),
+        (Adversarial, "test:crates/encompute-evaluator/tests/program_table.rs::an_evicted_program_fails_closed_and_runs_nothing_else"),
+        (EndToEnd, "test:crates/encompute-evaluator/tests/program_table.rs::the_pool_evicts_from_its_workers"),
+    ]),
 ];
