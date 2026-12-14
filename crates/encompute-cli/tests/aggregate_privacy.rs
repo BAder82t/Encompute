@@ -1964,6 +1964,51 @@ fn pending_and_resolve_on_an_anchored_state() {
     assert_eq!(p.pending("b"), 3);
 }
 
+/// A3: `aggregate resolve` writes nothing when it will refuse: a missing
+/// `--state` creates neither a state nor an anchor, and an asset that is not
+/// unresolved leaves a 0.3.5 state as it was (format 1, no anchor).
+#[test]
+fn resolve_that_will_refuse_writes_no_state_and_no_anchor() {
+    let c = Consortium::with_program("resolvenowrite", &program_quorum("3.0"));
+    let r1 = c.honest(1);
+    assert!(r1.released && r1.joins[0].0, "{}", r1.log);
+    let key = c.p("a.key");
+    let anchor_file = c.anchor_file("a");
+    let anchor = format!("file:{anchor_file}");
+    let resolve = |state: &str| {
+        c.cli(&[
+            "aggregate",
+            "resolve",
+            "--state",
+            state,
+            "--asset",
+            "gradient-a",
+            "--party",
+            "hospital-a",
+            "--key",
+            &key,
+            "--state-anchor",
+            &anchor,
+        ])
+    };
+    // A mistyped --state: no state file, no anchor.
+    let missing = c.p("typo.state");
+    let (code, _, err) = resolve(&missing);
+    assert_ne!(code, 0);
+    assert!(err.contains("no such state file"), "{err}");
+    assert!(!std::path::Path::new(&missing).exists());
+    assert!(!std::path::Path::new(&anchor_file).exists());
+    // A 0.3.5-shaped state, an asset that is not unresolved.
+    let a_state = c.p("a.state");
+    let before = std::fs::read(&a_state).unwrap();
+    assert!(c.state("a").get("format").is_none());
+    let (code, _, err) = resolve(&a_state);
+    assert_ne!(code, 0);
+    assert!(err.contains("not unresolved"), "{err}");
+    assert_eq!(std::fs::read(&a_state).unwrap(), before);
+    assert!(!std::path::Path::new(&anchor_file).exists());
+}
+
 // --- the coordinator's outbox ---------------------------------------------
 
 /// How a [`FakeControl`] answers.
