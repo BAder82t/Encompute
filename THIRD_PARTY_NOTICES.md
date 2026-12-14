@@ -101,7 +101,7 @@ in their header comments.
 
 ## Rust crates in the production binaries and the Python extension
 
-236 crates from crates.io are compiled into the production artifacts
+240 crates from crates.io are compiled into the production artifacts
 (the dependency graph of `encompute-cli`, `encompute-evaluator`, `encompute-control`
 and `encompute-py` with the production features, the same list as the SBOM). Each
 is used under a permissive license (`deny.toml` admits no copyleft; where a crate
@@ -116,12 +116,14 @@ them:
 | anstyle-parse | 1.0.0 | MIT OR Apache-2.0 |
 | anstyle-query | 1.1.5 | MIT OR Apache-2.0 |
 | anstyle-wincon | 3.0.11 | MIT OR Apache-2.0 |
+| argon2 | 0.5.3 | MIT OR Apache-2.0 |
 | async-trait | 0.1.92 | MIT OR Apache-2.0 |
 | base16ct | 1.0.0 | Apache-2.0 OR MIT |
 | base64 | 0.22.1 | MIT OR Apache-2.0 |
 | base64 | 0.23.1 | MIT OR Apache-2.0 |
 | base64ct | 1.8.3 | Apache-2.0 OR MIT |
 | bitflags | 2.13.2 | MIT OR Apache-2.0 |
+| blake2 | 0.10.6 | MIT OR Apache-2.0 |
 | block-buffer | 0.10.4 | MIT OR Apache-2.0 |
 | block-buffer | 0.12.1 | MIT OR Apache-2.0 |
 | bumpalo | 3.20.3 | MIT OR Apache-2.0 |
@@ -226,6 +228,7 @@ them:
 | p384 | 0.14.0 | Apache-2.0 OR MIT |
 | parking_lot | 0.12.5 | MIT OR Apache-2.0 |
 | parking_lot_core | 0.9.12 | MIT OR Apache-2.0 |
+| password-hash | 0.5.0 | MIT OR Apache-2.0 |
 | pem | 4.0.0 | MIT |
 | pem-rfc7468 | 1.0.0 | Apache-2.0 OR MIT |
 | percent-encoding | 2.3.2 | MIT OR Apache-2.0 |
@@ -254,6 +257,7 @@ them:
 | r2d2_postgres | 0.18.2 | MIT |
 | rand | 0.10.3 | MIT OR Apache-2.0 |
 | rand_core | 0.10.1 | MIT OR Apache-2.0 |
+| rand_core | 0.6.4 | MIT OR Apache-2.0 |
 | redox_syscall | 0.5.18 | MIT |
 | rfc6979 | 0.6.0 | Apache-2.0 OR MIT |
 | ring | 0.17.14 | Apache-2.0 AND ISC |
@@ -349,7 +353,7 @@ them:
 
 ### License and notice texts
 
-#### 41 file(s): aead 0.6.1 (LICENSE-APACHE), base16ct 1.0.0 (LICENSE-APACHE), base64ct 1.8.3 (LICENSE-APACHE), block-buffer 0.10.4 (LICENSE-APACHE), block-buffer 0.12.1 (LICENSE-APACHE), chacha20 0.10.2 (LICENSE-APACHE), chacha20poly1305 0.11.0 (LICENSE-APACHE), cipher 0.5.2 (LICENSE-APACHE), const-oid 0.10.2 (LICENSE-APACHE), cpubits 0.1.1 (LICENSE-APACHE), cpufeatures 0.2.17 (LICENSE-APACHE), cpufeatures 0.3.1 (LICENSE-APACHE), crypto-bigint 0.7.12 (LICENSE-APACHE), crypto-common 0.1.7 (LICENSE-APACHE), crypto-common 0.2.2 (LICENSE-APACHE), der 0.8.2 (LICENSE-APACHE), digest 0.10.7 (LICENSE-APACHE), digest 0.11.3 (LICENSE-APACHE), elliptic-curve 0.14.3 (LICENSE-APACHE), hkdf 0.12.4 (LICENSE-APACHE), hkdf 0.13.0 (LICENSE-APACHE), hmac 0.12.1 (LICENSE-APACHE), hmac 0.13.0 (LICENSE-APACHE), hybrid-array 0.4.15 (LICENSE-APACHE), inout 0.2.2 (LICENSE-APACHE), md-5 0.11.0 (LICENSE-APACHE), p256 0.14.0 (LICENSE-APACHE), p384 0.14.0 (LICENSE-APACHE), pem-rfc7468 1.0.0 (LICENSE-APACHE), pkcs1 0.8.0 (LICENSE-APACHE), pkcs8 0.11.0 (LICENSE-APACHE), poly1305 0.9.1 (LICENSE-APACHE), primefield 0.14.0 (LICENSE-APACHE), primeorder 0.14.0 (LICENSE-APACHE), sec1 0.8.1 (LICENSE-APACHE), sha2 0.10.9 (LICENSE-APACHE), sha2 0.11.0 (LICENSE-APACHE), signature 3.0.0 (LICENSE-APACHE), spki 0.8.1 (LICENSE-APACHE), universal-hash 0.6.1 (LICENSE-APACHE), wnaf 0.14.1 (LICENSE-APACHE)
+#### 44 file(s): aead 0.6.1 (LICENSE-APACHE), argon2 0.5.3 (LICENSE-APACHE), base16ct 1.0.0 (LICENSE-APACHE), base64ct 1.8.3 (LICENSE-APACHE), blake2 0.10.6 (LICENSE-APACHE), block-buffer 0.10.4 (LICENSE-APACHE), block-buffer 0.12.1 (LICENSE-APACHE), chacha20 0.10.2 (LICENSE-APACHE), chacha20poly1305 0.11.0 (LICENSE-APACHE), cipher 0.5.2 (LICENSE-APACHE), const-oid 0.10.2 (LICENSE-APACHE), cpubits 0.1.1 (LICENSE-APACHE), cpufeatures 0.2.17 (LICENSE-APACHE), cpufeatures 0.3.1 (LICENSE-APACHE), crypto-bigint 0.7.12 (LICENSE-APACHE), crypto-common 0.1.7 (LICENSE-APACHE), crypto-common 0.2.2 (LICENSE-APACHE), der 0.8.2 (LICENSE-APACHE), digest 0.10.7 (LICENSE-APACHE), digest 0.11.3 (LICENSE-APACHE), elliptic-curve 0.14.3 (LICENSE-APACHE), hkdf 0.12.4 (LICENSE-APACHE), hkdf 0.13.0 (LICENSE-APACHE), hmac 0.12.1 (LICENSE-APACHE), hmac 0.13.0 (LICENSE-APACHE), hybrid-array 0.4.15 (LICENSE-APACHE), inout 0.2.2 (LICENSE-APACHE), md-5 0.11.0 (LICENSE-APACHE), p256 0.14.0 (LICENSE-APACHE), p384 0.14.0 (LICENSE-APACHE), password-hash 0.5.0 (LICENSE-APACHE), pem-rfc7468 1.0.0 (LICENSE-APACHE), pkcs1 0.8.0 (LICENSE-APACHE), pkcs8 0.11.0 (LICENSE-APACHE), poly1305 0.9.1 (LICENSE-APACHE), primefield 0.14.0 (LICENSE-APACHE), primeorder 0.14.0 (LICENSE-APACHE), sec1 0.8.1 (LICENSE-APACHE), sha2 0.10.9 (LICENSE-APACHE), sha2 0.11.0 (LICENSE-APACHE), signature 3.0.0 (LICENSE-APACHE), spki 0.8.1 (LICENSE-APACHE), universal-hash 0.6.1 (LICENSE-APACHE), wnaf 0.14.1 (LICENSE-APACHE)
 
 ```
 Apache License
@@ -814,6 +818,36 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+#### 1 file(s): argon2 0.5.3 (LICENSE-MIT)
+
+```
+Copyright (c) 2021-2024 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 ```
 
 #### 20 file(s): async-trait 0.1.92 (LICENSE-APACHE), cxx 1.0.202 (LICENSE-APACHE), cxxbridge-macro 1.0.202 (LICENSE-APACHE), itoa 1.0.18 (LICENSE-APACHE), libc 0.2.189 (LICENSE-APACHE), link-cplusplus 1.0.12 (LICENSE-APACHE), proc-macro2 1.0.107 (LICENSE-APACHE), quote 1.0.47 (LICENSE-APACHE), rustversion 1.0.23 (LICENSE-APACHE), serde 1.0.230 (LICENSE-APACHE), serde_core 1.0.230 (LICENSE-APACHE), serde_derive 1.0.230 (LICENSE-APACHE), serde_json 1.0.157 (LICENSE-APACHE), syn 2.0.119 (LICENSE-APACHE), syn 3.0.6 (LICENSE-APACHE), thiserror 2.0.21 (LICENSE-APACHE), thiserror-impl 2.0.21 (LICENSE-APACHE), unicode-ident 1.0.26 (LICENSE-APACHE), utf8parse 0.2.2 (LICENSE-APACHE), whoami 2.1.3 (LICENSE_APACHE)
@@ -1349,6 +1383,37 @@ DEALINGS IN THE SOFTWARE.
 
 ```
 Copyright (c) 2014 The Rust Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+#### 1 file(s): blake2 0.10.6 (LICENSE-MIT)
+
+```
+Copyright (c) 2015-2016 The blake2-rfc Developers, Cesar Barros
+Copyright (c) 2017 Artyom Pavlov
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -4762,6 +4827,36 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
+#### 2 file(s): password-hash 0.5.0 (LICENSE-MIT), primeorder 0.14.0 (LICENSE-MIT)
+
+```
+Copyright (c) 2020-2023 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
 #### 1 file(s): pem 4.0.0 (LICENSE.md)
 
 ```
@@ -5159,36 +5254,6 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-#### 1 file(s): primeorder 0.14.0 (LICENSE-MIT)
-
-```
-Copyright (c) 2020-2023 RustCrypto Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-```
-
 #### 4 file(s): pyo3 0.29.2 (LICENSE-APACHE), pyo3-ffi 0.29.2 (LICENSE-APACHE), pyo3-macros 0.29.2 (LICENSE-APACHE), pyo3-macros-backend 0.29.2 (LICENSE-APACHE)
 
 ```
@@ -5454,7 +5519,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-#### 1 file(s): rand 0.10.3 (COPYRIGHT)
+#### 2 file(s): rand 0.10.3 (COPYRIGHT), rand_core 0.6.4 (COPYRIGHT)
 
 ```
 Copyrights in the Rand project are retained by their contributors. No
@@ -5652,7 +5717,7 @@ TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
 END OF TERMS AND CONDITIONS
 ```
 
-#### 1 file(s): rand 0.10.3 (LICENSE-MIT)
+#### 2 file(s): rand 0.10.3 (LICENSE-MIT), rand_core 0.6.4 (LICENSE-MIT)
 
 ```
 Copyright 2018 Developers of the Rand project
@@ -5697,7 +5762,7 @@ licensed under the Apache License, Version 2.0 <LICENSE-APACHE> or
 <LICENSE-MIT> or <http://opensource.org/licenses/MIT>, at your option.
 ```
 
-#### 1 file(s): rand_core 0.10.1 (LICENSE-APACHE)
+#### 2 file(s): rand_core 0.10.1 (LICENSE-APACHE), rand_core 0.6.4 (LICENSE-APACHE)
 
 ```
 Apache License

@@ -359,6 +359,14 @@ fn detect_dir(path: &Path) -> Result<(Kind, u32, Tree)> {
             if name == "evaluator.pub" {
                 continue;
             }
+            // A passphrase-encrypted key: its header is checked, it is never
+            // opened, and it follows the current key format.
+            if name == "secret.key" && encompute_runtime::keyfile::is_encrypted(bytes) {
+                encompute_runtime::keyfile::check_header(bytes)
+                    .map_err(|e| corrupt(Kind::Keys, &path.join(name), e.message))?;
+                version.get_or_insert(Kind::Keys.current());
+                continue;
+            }
             let v = envelope_version(Kind::Keys, &path.join(name), bytes)?;
             check_known(Kind::Keys, path, v)?;
             version = Some(v);
@@ -404,6 +412,11 @@ fn ledger_version(kind: Kind, path: &Path, b: &[u8]) -> Result<u32> {
 }
 
 fn detect_file(path: &Path, b: &[u8]) -> Result<(Kind, u32)> {
+    if encompute_runtime::keyfile::is_encrypted(b) {
+        encompute_runtime::keyfile::check_header(b)
+            .map_err(|e| corrupt(Kind::Keys, path, e.message))?;
+        return Ok((Kind::Keys, Kind::Keys.current()));
+    }
     if b.starts_with(encompute_protocol::MAGIC) {
         return Ok((Kind::Envelope, envelope_version(Kind::Envelope, path, b)?));
     }
@@ -556,6 +569,13 @@ fn check_current(f: &Found) -> Result<Status> {
         Kind::Model => return model_current(f),
         Kind::Keys => {
             for (name, b) in &f.tree {
+                // Encrypted secret.key (a file of its own has the name "").
+                if (name == "secret.key" || name.is_empty())
+                    && encompute_runtime::keyfile::is_encrypted(b)
+                {
+                    encompute_runtime::keyfile::check_header(b).map_err(bad)?;
+                    continue;
+                }
                 if name == "evaluator.pub" {
                     let hex = String::from_utf8_lossy(b);
                     EvaluatorIdentity::from_public_key_hex(hex.trim()).map_err(bad)?;

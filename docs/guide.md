@@ -690,6 +690,30 @@ encompute verify result.receipt.json --model score.encompute \
   --request exchange/request.bin --response exchange/response.bin --trust-evaluator KEY
 ```
 
+#### Encrypting `secret.key` (optional)
+
+By default `secret.key` is a file with mode 0600 and no other protection. You
+can encrypt it under a passphrase:
+
+```sh
+printf '%s\n' "$LONG_RANDOM_PASSPHRASE" > pass.txt && chmod 600 pass.txt
+encompute keys generate score.encompute -o score.keys --passphrase-file pass.txt
+encompute keys encrypt score.keys --passphrase-file pass.txt   # an existing key, in place
+encompute keys decrypt score.keys --passphrase-file pass.txt   # remove the encryption
+```
+
+The passphrase is never a command-line argument. Every command that reads the
+key (`run --remote`, a scheduled job, the Python SDK) takes it from
+`ENCOMPUTE_SECRET_KEY_PASSPHRASE_FILE` (a file, preferred) or from
+`ENCOMPUTE_SECRET_KEY_PASSPHRASE`. Without it, or with a wrong one, the command
+stops with ENC1605 and says nothing about the key. A passphrase file must not
+be writable by group or others, and one trailing newline is ignored. An
+empty passphrase is refused. `encrypt` and `decrypt` write a new file next to
+the key and rename it over the old one, so the key is never missing or half
+written. `encompute migrate` and `encompute audit` recognise the encrypted file
+without the passphrase. 0.3.5 and older cannot read it. The key derivation uses
+64 MiB and three passes, so opening the key takes a fraction of a second.
+
 `verify` exits 0 only when every binding was checked (the trusted
 evaluator key, the artifact, the backend, the transcript, the evidence
 kind, the key ID, the request and the response) and any proof the receipt
