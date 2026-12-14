@@ -112,7 +112,8 @@ def test_the_approved_workload_trains_and_its_evidence_verifies(prep, approved):
     for out in outs:
         ev = json.loads((Path(out) / "evidence.json").read_text())
         e = ev["evidence"]
-        assert e["image_digest"] == APPROVED and e["gradient_path"] == "vmap"
+        # Transformers 5: the reference gradient path (KNOWN_LIMITATIONS.md).
+        assert e["image_digest"] == APPROVED and e["gradient_path"] == "reference"
         sealed = next(Path(out).glob("*.sealed")).read_bytes()
         import hashlib
         assert hashlib.sha256(sealed).hexdigest() == e["output_commitment"]

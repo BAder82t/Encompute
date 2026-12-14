@@ -530,7 +530,8 @@ def test_the_run_is_trusted_and_binds_the_package(run):
     assert "remote code      none" in lineage
     st = json.loads((r.workdir / "run.json").read_text())
     prov = st["provenance"][-1]
-    assert prov["gradient_paths"] == {"hospital-a": "vmap", "hospital-b": "vmap"}
+    # Transformers 5: BERT takes the reference gradient path (KNOWN_LIMITATIONS.md).
+    assert prov["gradient_paths"] == {"hospital-a": "reference", "hospital-b": "reference"}
     assert prov["libraries"]["transformers"].startswith(pkg["libraries"]["transformers"])
 
 
