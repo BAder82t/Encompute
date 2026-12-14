@@ -240,7 +240,9 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   `*_FILE` (a mounted secret) is preferred, but the plain variable (for
   example `ENCOMPUTE_DATABASE_URL`, `BAO_TOKEN`) is also accepted. Since
   0.3.6 the control plane prints one start-up warning for each plain secret
-  variable in use, naming the variable and never its value. If both the
+  variable in use, naming the variable and never its value, and a key
+  broker using an OpenBao root key does the same for `BAO_TOKEN` or
+  `VAULT_TOKEN`. If both the
   file and the plain variable are set, the file is used and the warning
   says the plain one is ignored. Version 0.4 will refuse plain secrets in
   production mode.

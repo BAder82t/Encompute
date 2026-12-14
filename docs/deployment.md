@@ -706,8 +706,9 @@ variable is not set, and production mode accepts that too:
 plane, and `BAO_TOKEN` or `VAULT_TOKEN` for key brokers. Prefer the file:
 environment variables are visible to anyone who can inspect the process.
 In production mode, the control plane prints a start-up warning for each plain
-secret variable it uses, naming the variable and never its value. Version 0.4
-will refuse them.
+secret variable it uses, naming the variable and never its value; a key broker
+using an OpenBao root key does the same for `BAO_TOKEN` or `VAULT_TOKEN`.
+Version 0.4 will refuse them.
 Signing keys (`ENCOMPUTE_SIGNING_KEY_FILE`, `ENCOMPUTE_SERVICE_KEY_FILE`)
 are read from files only.
 
