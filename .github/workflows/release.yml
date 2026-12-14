@@ -140,6 +140,9 @@ jobs:
           . scripts/release/env.sh "$PWD/target"
           .venv/bin/maturin build --release --locked --features openfhe --auditwheel repair \
             -m crates/encompute-py/Cargo.toml -o wheels
+          # LICENSE, LICENSING.md and THIRD_PARTY_NOTICES.md into the wheel's
+          # dist-info/licenses (the pinned maturin cannot).
+          python3 scripts/release/add-wheel-licenses.py wheels/*.whl
           ls -l wheels
       - name: commercial dependency audit (binaries and wheel)
         run: WHEELS="$(ls wheels/*.whl)" ./scripts/audit-commercial-build.sh target/release
@@ -623,6 +626,9 @@ jobs:
           . scripts/release/env.sh "$PWD/target"
           .venv/bin/maturin build --release --locked --features openfhe --auditwheel repair \
             -m crates/encompute-py/Cargo.toml -o wheels
+          # LICENSE, LICENSING.md and THIRD_PARTY_NOTICES.md into the wheel's
+          # dist-info/licenses (the pinned maturin cannot).
+          python3 scripts/release/add-wheel-licenses.py wheels/*.whl
           ls -l wheels
       - name: commercial dependency audit (binaries and wheel)
         run: WHEELS="$(ls wheels/*.whl)" ./scripts/audit-commercial-build.sh target/release

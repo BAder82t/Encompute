@@ -248,8 +248,6 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   estimate is a constant** (55 ms per gate for every evaluator, whatever its
   hardware). They steer scheduling estimates only, never a security
   decision.
-- **The Linux wheel may bundle libgomp,** which THIRD_PARTY_NOTICES does not
-  list. (Not yet checked against a built Linux wheel.)
 
 ## Attestation and TEEs
 
