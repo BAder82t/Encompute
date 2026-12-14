@@ -425,7 +425,8 @@ fn write_atomic_staged(p: &Path, bytes: &[u8]) -> std::result::Result<(), WriteF
                     WriteFail::Replaced(Error::new(
                         err.code,
                         format!(
-                            "--state was replaced, but its directory could not be synced: {}",
+                            "{} was replaced, but its directory could not be synced: {}",
+                            p.display(),
                             err.message
                         ),
                     ))
