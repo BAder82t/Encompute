@@ -460,7 +460,16 @@ fn classify(v: &Value) -> Option<(Kind, Option<&'static str>)> {
             (Kind::AttestationPolicy, Some("/version"))
         } else if has("evidence") && has("version") && o.len() == 2 {
             (Kind::AttestationRecord, Some("/version"))
-        } else if !o.is_empty() && o.keys().all(|k| k == "sequence" || k == "checkpoints") {
+        } else if !o.is_empty()
+            && o.keys().all(|k| {
+                // Every key `aggregate join` writes (0.3.5: `sequences`,
+                // `pending` and `unresolved` too).
+                matches!(
+                    k.as_str(),
+                    "sequence" | "checkpoints" | "sequences" | "pending" | "unresolved"
+                )
+            })
+        {
             (Kind::PartyState, None)
         } else {
             return None;
@@ -595,7 +604,9 @@ fn check_current(f: &Found) -> Result<Status> {
                 .map_err(|e| corrupt(kind, path, e))?;
         }
         Kind::PartyState => {
-            PartyStateFile::read(path)?;
+            let text = std::str::from_utf8(bytes())
+                .map_err(|_| bad(Error::new(kind.code(), "not UTF-8")))?;
+            crate::aggregate::check_party_state(path, text).map_err(bad)?;
         }
     }
     Ok(Status::Current)

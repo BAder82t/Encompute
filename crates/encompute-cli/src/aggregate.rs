@@ -125,6 +125,17 @@ struct JoinState {
     unresolved: std::collections::BTreeMap<String, String>,
 }
 
+/// Checks that `text` is a party state this build reads (as `encompute
+/// migrate` does): any state `aggregate join` has written, 0.3.5's included.
+pub(crate) fn check_party_state(path: &Path, text: &str) -> Result<()> {
+    if text.trim().parse::<u64>().is_ok() {
+        return Ok(());
+    }
+    serde_json::from_str::<JoinState>(text)
+        .map(|_| ())
+        .map_err(|e| Error::new(Code::AggregationBinding, format!("{}: {e}", path.display())))
+}
+
 impl JoinState {
     fn read(p: &Path) -> Result<Self> {
         if !p.exists() {

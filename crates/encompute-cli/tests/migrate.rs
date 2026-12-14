@@ -683,3 +683,55 @@ fn unknown_and_unreadable_inputs() {
     std::fs::write(&sealed, b"ENCSEAL1\x02\x00\x00\x00{]").unwrap();
     refused(&sealed, "ENC2502");
 }
+
+/// What 0.3.5's `aggregate join` writes: the global `sequence` (null here),
+/// `checkpoints`, `sequences`, `pending` and `unresolved`.
+const STATE_0_3_5: &str = r#"{
+  "sequence": null,
+  "checkpoints": {"gradient-a": {"seq": 4, "root": "aa"}},
+  "sequences": {"abcd": 2},
+  "pending": [{
+    "round_id": "r1", "asset_id": "gradient-a", "privacy_policy_id": "bb",
+    "event_id": "e1", "sensitivity": 1, "sigma2": 4, "sampling_rate": null
+  }],
+  "unresolved": {"gradient-b": "round r1: its checkpoint did not advance"}
+}"#;
+
+/// A `--state` that 0.3.5 wrote (keys `sequences`, `pending`, `unresolved`) is
+/// recognised, checked and left alone; migrate used to call it "not an
+/// Encompute artifact". Negative controls: an object with another key is still
+/// unknown, and a `pending` entry of the wrong shape is a corrupt state, not
+/// a current one.
+#[test]
+fn a_0_3_5_party_state_is_recognised_and_never_rewritten() {
+    let dir = scratch("state035");
+    let f = dir.join("hospital-a.state");
+    std::fs::write(&f, STATE_0_3_5).unwrap();
+    let out = check_readonly(&f, 0, &dir.join("unused"));
+    assert!(
+        out.contains("aggregation party state, version 1: current"),
+        "{out}"
+    );
+    // Only `sequences`, only `pending`, only `unresolved`: each is a state.
+    for (i, body) in [
+        r#"{"sequences": {"ab": 1}}"#,
+        r#"{"unresolved": {"x": "why"}}"#,
+        r#"{"sequence": 3, "checkpoints": {}, "pending": []}"#,
+    ]
+    .iter()
+    .enumerate()
+    {
+        let g = dir.join(format!("other-{i}.state"));
+        std::fs::write(&g, body).unwrap();
+        let out = check_readonly(&g, 0, &dir.join("unused"));
+        assert!(out.contains("aggregation party state"), "{out}");
+    }
+    // Negative controls.
+    let unknown = dir.join("unknown.json");
+    std::fs::write(&unknown, r#"{"sequences": {"ab": 1}, "name": "x"}"#).unwrap();
+    refused(&unknown, "ENC1401");
+    let bad = dir.join("bad.state");
+    std::fs::write(&bad, r#"{"pending": [{"round_id": "r"}]}"#).unwrap();
+    let err = refused(&bad, "ENC2102");
+    assert!(err.contains("aggregation party state"), "{err}");
+}
