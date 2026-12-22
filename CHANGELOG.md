@@ -111,6 +111,12 @@ reviewed internally with AI assistance. No external review has been done.
   So is a connection string whose `sslmode` cannot be read reliably (an
   unencoded `?` in the password), `sslrootcert=system` without
   `sslmode=verify-full`, and a TLS setting given twice.
+- One dependency exception is added to `security/exceptions.toml`:
+  Transformers 4.46.3, CVE-2026-145808 (high), marked not affected. The
+  advisory is about the `/load_model` and `/v1/audio/transcriptions`
+  handlers of the `transformers serve` command. 4.46.3 does not have them,
+  and Encompute never runs a Transformers command. The entry expires with
+  the others on 2027-03-29.
 
 ### Not in 0.3.6
 

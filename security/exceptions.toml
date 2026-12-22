@@ -723,6 +723,25 @@ tracking = "https://github.com/advisories/GHSA-q2wp-rjmx-x6x9"
 added = 2026-12-11
 expires = 2027-03-29
 
+[[exception]]
+id = "CVE-2026-145808"
+package = "transformers"
+version = "4.46.3"
+severity = "high"
+status = "not_affected"
+justification = "vulnerable_code_not_present"
+reason = "The `transformers serve` command's /load_model and /v1/audio/transcriptions handlers do not enforce the force_model pin, so a client can load any model. 4.46.3 has neither handler nor a force_model option: its serve command (transformers/commands/serving.py, 4.46.3) builds a FastAPI app with only /, /tokenize, /detokenize and /forward over the one pipeline chosen at start. No file of the 4.46.3 package names force_model, /load_model or /v1/audio/transcriptions (checked 2026-12-22 against the installed 4.46.3; serving.py matches the RECORD hash of the wheel)."
+compensating_controls = [
+  "Encompute never runs a Transformers command: python/encompute references neither transformers.commands nor transformers-cli, and the training image's entrypoint is fixed (python -m encompute.torch.cs_worker, deploy/confidential-space-training/Dockerfile) with a launch policy that lets the operator set only JOB_URL",
+  "the serve command needs FastAPI and uvicorn, and neither is in the release lock (scripts/release/python/constraints.txt)",
+  "trust_remote_code is refused (hf.import_model; python/tests/test_huggingface.py::test_unsafe_repositories_are_refused)",
+]
+tracking = "https://github.com/advisories/GHSA-p9cj-vqc4-6qf6"
+added = 2026-12-22
+expires = 2027-03-29
+approved_by = "BAder82t"
+approved_on = "2026-12-22"
+
 # --- Python: other ------------------------------------------------------------
 
 [[exception]]
