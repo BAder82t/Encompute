@@ -8,7 +8,7 @@
 version = "v1.5.1"
 commit = "1306d14f8c26bb6150d3e6ad54f28dfe1007689e"
 reviewed_by = "BAder82t"  # GitHub handle of the reviewer
-reviewed_on = "2026-09-27"  # YYYY-MM-DD
+reviewed_on = "2026-12-22"  # YYYY-MM-DD
 
 # Where to look, every time:
 sources = [
@@ -19,11 +19,49 @@ sources = [
     "https://openfhe.discourse.group/",
 ]
 
-# Known CVEs and whether the pinned version is affected. Pre-filled from
-# the GitHub advisory API (none published) and an NVD keyword search on
-# 2026-09-27; the reviewer confirms or corrects before signing.
+# Review of 2026-12-22 (the previous one was 2026-09-27), checked with AI
+# assistance and signed by the release manager:
+#   * GitHub security advisories of openfhe-development, and the global
+#     advisory database: none published.
+#   * NVD keyword "OpenFHE": only CVE-2024-56430 (below). "PALISADE": none.
+#   * OSV, by the pinned commit: no entries.
+#   * Issues labelled "security": none.
+#   * Discourse since 2026-09-27: no security post; the release announcements
+#     of v1.6.0 (2026-09-28), v1.6.1 (2026-10-09) and v1.6.2 (2026-12-18).
+# None of the 1.6.x fixes has a CVE or an advisory. The ones that bear on the
+# pinned version are listed under [[upstream]] below the CVEs.
+
+# Known CVEs and whether the pinned version is affected.
 [[cve]]
 id = "CVE-2024-56430"
 summary = "NULL pointer dereference in BinFHEContext::EvalFloor (OpenFHE through 1.2.3)"
 affected = false
-note = "affects 1.2.3 and earlier (the pin is v1.5.1); Encompute does not call EvalFloor (grep crates/)"
+note = "affects 1.2.3 and earlier (the pin is v1.5.1); Encompute does not call EvalFloor (grep crates/). Checked again 2026-12-22."
+
+# Upstream changes since the last review that bear on v1.5.1. They are
+# estimate revisions and correctness fixes, not advisories; scan.sh reads
+# only the [[cve]] entries above.
+
+[[upstream]]
+id = "openfhe-development#1464 (fixes #1305), in v1.6.2"
+applies = true
+summary = "The predefined BinFHE sets were chosen with the BDGL16 cost model and without hybrid attacks. Under the HEORG24 model (MATZOV, hybrid attacks included), STD128 (n = 554, qKS = 2^15) is 124.0 bits, against 127.0 under the earlier model. v1.6.2 raises STD128 to n = 570."
+note = "Encompute's exact profile BINFHE_STD128_GINX_BITS_V1 is v1.5.1's STD128 with GINX (n = 554), so INV-153's '128-bit' holds only under the earlier estimate. Moving to the v1.6.2 sets changes the parameter-set ID, the keys and the ciphertexts: an upgrade for a later release, not a 0.3.x patch. The LMKCDEY failure-probability part of the issue does not apply: only GINX keys are accepted (crates/encompute-openfhe/cpp/binfhe.cc)."
+
+[[upstream]]
+id = "openfhe-development#1382, in v1.6.2"
+applies = true
+summary = "OpenFHE adds the HEORG24 tables (Security Guidelines for Implementing Homomorphic Encryption, 2024, MATZOV cost model) and recommends them over the HEStd tables of the 2018 standard; HEStd_128_classic stays the default. For a uniform ternary secret at 128 bits, the largest log2 QP is 27/26, 54/53, 109/106, 218/214, 438/430, 881/868 and 1747/1747 for N = 2^10 to 2^16 (HEStd/HEORG24)."
+note = "Encompute's CKKS SECURITY_TABLE (crates/encompute-ckks/src/params.rs) and its BGV contexts (HEStd_128_classic, crates/encompute-openfhe/cpp/shim.cc) use the HEStd table. A program whose log2 QP falls in the gap (for example 431 to 438 at N = 2^14) meets 128 bits by the 2018 standard but not by the 2024 guidelines' estimate."
+
+[[upstream]]
+id = "openfhe-development#1403, in v1.6.x"
+applies = true
+summary = "In the default build (without WITH_REDUCED_NOISE), ApproxSwitchCRTBasis used unsigned remainders, so hybrid key switching decrypted with a mean offset that depends on the secret key. The signed remainder is now the only behaviour."
+note = "Encompute uses HYBRID key switching for CKKS and BGV. The offset shows only in decrypted results, and Encompute never returns those to the evaluator (the IND-CPA-D rule in KNOWN_LIMITATIONS.md and docs/threat-model.md); a result shared further already carries that documented limitation."
+
+[[upstream]]
+id = "openfhe-development#1416/#1428, #1418, #1407/#1420, #1365, #1453/#1430/#1456"
+applies = false
+summary = "BGV with a plaintext modulus t >= 2^32 truncated to 32 bits; BGV FIXEDAUTO producing a 61-bit modulus at t near 2^32; BFV relinearization dropping levels too early; CKKS bootstrapping with a uniform ternary secret; FirstPrime/NextPrime returning a prime above MAX_MODULUS_SIZE. All give wrong decryptions, not disclosure."
+note = "Encompute's BGV uses t = 65537 (crates/encompute-openfhe/cpp/common.h), it uses no BFV, and CKKS bootstrapping is not supported (crates/encompute-ckks/src/params.rs). The FirstPrime case needs a 60-bit request with a large cyclotomic order; its effect would be wrong results, which the release check's workspace and OpenFHE tests would show for the parameter range they cover."
