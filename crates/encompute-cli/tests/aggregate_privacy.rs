@@ -1484,3 +1484,221 @@ fn a_state_restored_from_an_older_copy_is_covered_by_the_ledger_kept() {
     spent += a_released(&r3);
     assert_within_budget(spent);
 }
+
+/// Each party's population `pop-x` and scope `scp-x` in it, allocated in
+/// ledger directory L with budget `epsilon`: what `--scoping` needs.
+struct Scoped {
+    c: Consortium,
+    extra: Vec<String>,
+}
+
+const LEDGERS: [&str; 2] = ["scp", "pop"];
+
+impl Scoped {
+    fn new(name: &str, epsilon: &str) -> Self {
+        let c = Consortium::new(name, "50.0");
+        let (l, scoping) = (c.p("L"), c.p("scoping.json"));
+        for x in PARTIES {
+            let (pop, scp) = (format!("pop-{x}"), format!("scp-{x}"));
+            let (org, asset) = (format!("hospital-{x}"), format!("gradient-{x}"));
+            c.ok(&[
+                "privacy",
+                "population",
+                "--ledger",
+                &l,
+                "--id",
+                &pop,
+                "--organization",
+                &org,
+                "--series",
+                "patients",
+                "--unit",
+                "patient",
+                "--epsilon",
+                epsilon,
+                "--delta",
+                "1e-6",
+            ]);
+            c.ok(&[
+                "privacy",
+                "scope",
+                "--ledger",
+                &l,
+                "--population",
+                &pop,
+                "--id",
+                &scp,
+                "--project",
+                "health",
+                "--purpose",
+                "t",
+                "--epsilon",
+                epsilon,
+                "--asset",
+                &asset,
+                "--scoping",
+                &scoping,
+            ]);
+        }
+        let extra = vec!["--scoping".to_owned(), scoping];
+        Self { c, extra }
+    }
+
+    /// Copies ledger directory `from` over `to`.
+    fn copy(&self, from: &str, to: &str) {
+        let to = self.c.dir.join(to);
+        std::fs::create_dir_all(&to).unwrap();
+        for e in std::fs::read_dir(self.c.dir.join(from)).unwrap() {
+            let e = e.unwrap();
+            std::fs::copy(e.path(), to.join(e.file_name())).unwrap();
+        }
+    }
+
+    fn serve(&self, seq: u64, ledger: &str) -> (Child, u16, String) {
+        self.c.serve_opts(seq, ledger, 20, &self.extra, &[])
+    }
+
+    fn joins(&self, port: u16) -> Vec<Child> {
+        let extra: Vec<&str> = self.extra.iter().map(String::as_str).collect();
+        PARTIES
+            .iter()
+            .map(|x| self.c.join(x, port, &extra))
+            .collect()
+    }
+
+    /// Round `seq` shown on L; `during` runs between the offer and the
+    /// joins. The joins' results, the coordinator's log, and whether it
+    /// released.
+    fn round(
+        &self,
+        seq: u64,
+        during: impl FnOnce(),
+    ) -> (Vec<(bool, String, String)>, String, bool) {
+        let limit = Duration::from_secs(120);
+        let (coord, port, out) = self.serve(seq, "L");
+        during();
+        let joins: Vec<_> = self
+            .joins(port)
+            .into_iter()
+            .map(|j| finish(j, limit))
+            .collect();
+        let (_, so, se) = finish(coord, limit);
+        let log = format!("round {seq}: {so}{se}\n{joins:?}");
+        (joins, log, std::path::Path::new(&out).exists())
+    }
+
+    /// Releases that party `x`'s state has counted in each of its ledgers.
+    fn counted(&self, x: &str) -> [u64; 2] {
+        let st = self.c.state(x);
+        LEDGERS.map(|l| {
+            st["checkpoints"][format!("{l}-{x}")]["seq"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("no checkpoint of {l}-{x}: {st}"))
+                / 2
+        })
+    }
+}
+
+/// Advisory GHSA-j974-rrjp-mqwq, for a release charged to a scope and its
+/// population: rounds 2 and 3 are served at the same time on two copies of
+/// the ledger directory. Every release is counted in every party's state,
+/// in both ledgers, and the second join refuses the fork.
+#[test]
+fn concurrent_scoped_joins_on_a_forked_ledger_never_release_an_uncounted_round() {
+    let s = Scoped::new("scopedfork", "20.0");
+    let (joins, log, released) = s.round(1, || {});
+    assert!(released && joins.iter().all(|j| j.0), "{log}");
+    s.copy("L", "L2");
+    let limit = Duration::from_secs(120);
+    let (c2, port2, out2) = s.serve(2, "L");
+    let (c3, port3, out3) = s.serve(3, "L2");
+    let first = s.joins(port2);
+    let start = Instant::now();
+    for x in PARTIES {
+        let path = s.c.dir.join(format!("{x}.state"));
+        while !state_json(&path)
+            .and_then(|st| st["sequences"].as_object().cloned())
+            .is_some_and(|m| m.values().any(|n| n == 2))
+        {
+            assert!(start.elapsed() < limit, "hospital-{x} never joined round 2");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let second = s.joins(port3);
+    let first: Vec<_> = first.into_iter().map(|j| finish(j, limit)).collect();
+    let second: Vec<_> = second.into_iter().map(|j| finish(j, limit)).collect();
+    let (_, s2, e2) = finish(c2, limit);
+    let (_, s3, e3) = finish(c3, limit);
+    let log = format!("round 2: {s2}{e2}\nround 3: {s3}{e3}\n{first:?}\n{second:?}");
+    let released = [&out2, &out3]
+        .iter()
+        .filter(|o| std::path::Path::new(o).exists())
+        .count() as u64;
+    for x in PARTIES {
+        assert_eq!(
+            s.counted(x),
+            [1 + released; 2],
+            "hospital-{x}: {} releases\n{log}",
+            1 + released
+        );
+    }
+    assert!(std::path::Path::new(&out2).exists(), "{log}");
+    assert_eq!(released, 1, "both forked rounds released\n{log}");
+    for (ok, _, err) in &second {
+        assert!(!ok && err.contains("ENC2202"), "{log}");
+    }
+}
+
+/// Advisory GHSA-j974-rrjp-mqwq, for scoped releases: round 3 is shown on
+/// L and charged on the ledgers as they were allocated, put in its place at
+/// release. The receipt is refused, the scope and the population are left
+/// unresolved, and no later round charging them is joined.
+#[test]
+fn a_scoped_receipt_from_another_ledger_is_refused_and_left_unresolved() {
+    let s = Scoped::new("scopedmoved", "50.0");
+    s.copy("L", "allocated");
+    for seq in [1, 2] {
+        let (joins, log, released) = s.round(seq, || {});
+        assert!(released && joins.iter().all(|j| j.0), "{log}");
+    }
+    s.copy("L", "aside");
+    let (joins, log, released) = s.round(3, || s.copy("allocated", "L"));
+    s.copy("aside", "L");
+    assert!(released, "{log}");
+    for ((ok, out, err), x) in joins.iter().zip(PARTIES) {
+        let st = s.c.state(x);
+        assert!(!ok && !out.contains("CONTRIBUTION ACCEPTED"), "{log}");
+        assert!(err.contains("ENC2202"), "{log}");
+        assert_eq!(s.counted(x), [2, 2], "{st}");
+        for l in LEDGERS {
+            let id = format!("{l}-{x}");
+            assert!(st["unresolved"][&id].is_string(), "{id}: {st}");
+            let pending = st["pending"].as_array().expect("pending");
+            assert_eq!(
+                pending
+                    .iter()
+                    .filter(|p| p["asset_id"] == id.as_str())
+                    .count(),
+                3,
+                "{id}: {st}"
+            );
+        }
+    }
+    let limit = Duration::from_secs(120);
+    let (mut coord, port, out) = s.serve(4, "L");
+    let joins: Vec<_> = s
+        .joins(port)
+        .into_iter()
+        .map(|j| finish(j, limit))
+        .collect();
+    let _ = coord.kill();
+    let _ = coord.wait();
+    assert!(!std::path::Path::new(&out).exists(), "round 4: {joins:?}");
+    for (ok, _, err) in &joins {
+        assert!(!ok, "joined an unresolved scope: {joins:?}");
+        assert!(
+            err.contains("ENC2202") && err.contains("unresolved"),
+            "{joins:?}"
+        );
+    }
+}

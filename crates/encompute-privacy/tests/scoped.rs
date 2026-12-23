@@ -617,3 +617,60 @@ fn a_release_checks_the_population_first() {
     assert_eq!(err.code, Code::PrivacyBudgetExceeded);
     assert!(err.message.contains("population zz-pop"), "{err}");
 }
+
+/// Advisory GHSA-j974-rrjp-mqwq, for scoped releases: a data owner's
+/// pending charge counts against the scope's and the population's ledgers
+/// exactly as the release charges them (for every source a unit may
+/// appear in), until each records that release's own reservation.
+#[test]
+fn pending_charges_count_against_the_scope_and_the_population() {
+    for sources in [1, 3] {
+        let d = dir(&format!("pending-{sources}"));
+        // A budget that affords exactly three releases.
+        let (p0, s0) = {
+            let p = population(1.0);
+            let s = scope_of(&p, "scp-a", "proj", 1.0);
+            (p, s)
+        };
+        let probe = spec(1, charges(&s0, &p0), sources);
+        let rho = probe.rho(&probe.charged[0]).unwrap();
+        let eps = |k: usize| {
+            ledger::cost_of(&vec![(rho, None); k], &budget(1.0))
+                .unwrap()
+                .epsilon
+        };
+        let affords3 = (eps(3) + eps(4)) / 2.0;
+        let pop = population(affords3);
+        let s = scope_of(&pop, "scp-a", "proj", affords3);
+        seed(&d, &pop);
+        seed(&d, &s);
+        let at = |round: u64| spec(round, charges(&s, &pop), sources);
+        let mut rng = Csprng::from_os().unwrap();
+        release(&at(1), &d, &[0; 8], &mut rng, &key()).unwrap();
+        for c in &at(1).charged {
+            let path = d.join(format!("{}.ledger", c.asset_id));
+            let what = format!("{} at {sources} source(s)", c.asset_id);
+            let view = ledger::read(&path).unwrap();
+            let (p8, p9) = (at(8).pending(c).unwrap(), at(9).pending(c).unwrap());
+            // One release recorded, round 2 checked: one pending charge
+            // fits, two do not.
+            at(2)
+                .check_pending(c, &view, std::slice::from_ref(&p9))
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+            let Err(e) = at(2).check_pending(c, &view, &[p8, p9]) else {
+                panic!("{what}: two pending charges were not counted");
+            };
+            assert_eq!(e.code, Code::PrivacyBudgetExceeded, "{what}: {e}");
+            assert!(e.message.contains("counting 2 round(s)"), "{what}: {e}");
+        }
+        // Round 9 released: each ledger records its pending charge, which
+        // is then counted once.
+        release(&at(9), &d, &[0; 8], &mut rng, &key()).unwrap();
+        for c in &at(1).charged {
+            let view = ledger::read(&d.join(format!("{}.ledger", c.asset_id))).unwrap();
+            at(2)
+                .check_pending(c, &view, &[at(9).pending(c).unwrap()])
+                .unwrap_or_else(|e| panic!("{}: counted twice: {e}", c.asset_id));
+        }
+    }
+}

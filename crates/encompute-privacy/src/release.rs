@@ -282,19 +282,17 @@ impl ReleaseSpec {
     }
 
     /// The charge this release makes to `c`, as a data owner records it
-    /// before contributing (advisory GHSA-j974-rrjp-mqwq).
+    /// before contributing (advisory GHSA-j974-rrjp-mqwq). It is what the
+    /// release's reservation in `c`'s ledger charges, under that ledger's
+    /// own policy ID (a scope's or a population's is its allocation's, not
+    /// the program's), so [`Self::check_pending`] counts it there.
     pub fn pending(&self, c: &Charged) -> Result<PendingCharge> {
         Ok(PendingCharge {
             round_id: self.round_id.clone(),
             asset_id: c.asset_id.clone(),
-            privacy_policy_id: self.privacy_policy_id.clone(),
+            privacy_policy_id: self.genesis(c).privacy_policy_id,
             event_id: self.event_id(&c.asset_id),
-            sensitivity: sensitivity(
-                &c.budget.unit,
-                &self.mechanism,
-                &self.codec,
-                self.vector_len,
-            ),
+            sensitivity: self.sensitivity(c),
             sigma2: sigma2(&self.mechanism, &self.codec)?,
             sampling_rate: self.mechanism.sampling_rate,
         })

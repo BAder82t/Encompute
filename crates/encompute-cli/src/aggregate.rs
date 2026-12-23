@@ -276,18 +276,21 @@ impl JoinState {
         ))
     }
 
-    /// Refuses a round of `spec` that charges an asset left unresolved by
-    /// a refused receipt.
+    /// Refuses a round of `spec` that charges a ledger (an asset's, or a
+    /// scoped asset's scope or population) left unresolved by a refused
+    /// receipt, or that reads an asset left so.
     fn check_resolved(&self, spec: &AggregationSpec) -> Result<()> {
-        for p in &spec.plan.participants {
-            if let Some(why) = self.unresolved.get(&p.asset) {
+        let mut subjects = spec.plan.ledger_subjects();
+        subjects.extend(spec.plan.participants.iter().map(|p| p.asset.as_str()));
+        for subject in subjects {
+            if let Some(why) = self.unresolved.get(subject) {
                 return Err(Error::new(
                     Code::PrivacyLedger,
                     format!(
                         "asset {}'s ledger is unresolved in this --state ({why}): a release may \
                          not be counted. Check the ledger with the coordinator's operator, then \
                          resolve it (see ENC2202 in docs/errors.md) before joining",
-                        p.asset
+                        subject
                     ),
                 ));
             }
