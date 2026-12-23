@@ -65,7 +65,7 @@
     {"name": "encompute-planner/minimize", "run": "workspace-rest", "min_tests": 4},
     {"name": "encompute-planner/placement", "run": "workspace-rest", "min_tests": 24},
     {"name": "encompute-planner/residency", "run": "workspace-rest", "min_tests": 7},
-    {"name": "encompute-privacy/scoped", "run": "workspace-rest", "min_tests": 13},
+    {"name": "encompute-privacy/scoped", "run": "workspace-rest", "min_tests": 14},
     {"name": "encompute-trust/governance", "run": "workspace-rest", "min_tests": 20},
     {"name": "encompute-trust/governance_bundle", "run": "workspace-rest", "min_tests": 17},
     {"name": "encompute-trust/governance_report", "run": "workspace-rest", "min_tests": 34},

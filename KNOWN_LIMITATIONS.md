@@ -380,6 +380,43 @@ Notes on privacy receipts, production randomness (ENC2204) and the public
 owner-approved unit count are in [docs/cryptography.md](docs/cryptography.md),
 section 12.
 
+## Advisory GHSA-j974 residuals (aggregate join)
+
+What remains after GHSA-j974 (every version with `aggregate join`):
+
+- **A substitute ledger at least as long as the one shown is recorded, not
+  detected.** The party checks that the receipt's checkpoint advances past
+  the ledger shown, not that the new entries chain from it: the protocol
+  does not send them. A coordinator (or its host) that swaps in another
+  ledger of the asset at least as long gets its receipt recorded, and later
+  rounds must extend that ledger. The owner's budget still counts every
+  round it sent input to, but the coordinator's ledger and the receipts'
+  cumulative epsilon then understate the spend: only the owner's `--state`
+  holds the full count. Keep `--state` and the coordinator's receipts; a
+  party that discards its `--state` loses the count.
+- **A `--state` restored from an older copy can spend budget again.** This
+  is not fixed on this line. While the coordinator keeps its ledger, a restored
+  `--state` is safe: the coordinator refuses the round (ENC2201). If the
+  ledgers are restored to the same point as the states (one backup of a
+  whole single-host environment, or a coordinator rolling back to match an
+  owner it knows restored, with enough colluding parties to meet the
+  minimum), nothing detects it and spent budget is spent again; a test saw
+  one party's input go into three releases on a budget of two. Keep
+  `--state` out of restorable backups, or never restore it to an older
+  copy. Closing this needs an anchor for `--state` outside its own failure
+  domain: design work, not a patch.
+- **Joins that share one `--state` run one at a time.** A join holds
+  `STATE.lock` for its whole round; a second join waits at most
+  `--lock-timeout` seconds (default 600), then fails without sending
+  anything. A round that fails after the party's input was sent still costs
+  budget (fail-closed), so a coordinator or a network that fails every
+  round after the inputs can exhaust a budget without releasing anything.
+  Pending charges are never dropped, and a refused receipt leaves its asset
+  unresolved until the owner edits `--state` by hand (ENC2202; there is no
+  command for this yet). The lock holds on one host, under one path, on a
+  local disk. How to operate it, including the do-nots:
+  [secure-aggregation.md](docs/guide/secure-aggregation.md).
+
 ## Confidential AI
 
 - **PyTorch runs in plaintext inside the TEE.** Fine-tuning is protected

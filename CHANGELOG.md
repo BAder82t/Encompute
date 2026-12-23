@@ -29,6 +29,35 @@ The notes in the next section (production mode: native TLS) also ship in
 this unreleased work. Draft notes:
 [docs/release-notes-0.4.0-rc.1.md](docs/release-notes-0.4.0-rc.1.md).
 
+- **Security: `aggregate join` counts every release of a party's data
+  (advisory GHSA-j974-rrjp-mqwq, ENC-SF-2026-414, High).** The fix of
+  [0.3.5](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/release-notes-0.3.5.md),
+  with its tests, and extended to releases charged to a privacy scope and
+  its population, which 0.3 does not have. A coordinator could get releases
+  that no party's `--state` counted, by serving rounds on copies of one
+  ledger directory, or by charging another ledger than the one it showed.
+  What changes for operators:
+  - Joins that share one `--state` run one after the other. A second join
+    waits at most `--lock-timeout` seconds (new option, default 600), then
+    fails and has sent nothing (ENC2102). Two honest rounds that overlap on
+    one ledger directory no longer both run for such a party: the later one
+    is refused (ENC2202).
+  - A join writes the round's charge to `--state` (`pending`) just before
+    it sends its masked input, and never drops it. A round that fails after
+    that still costs budget. For a scoped release it writes one charge for
+    the scope and one for the population, each as large as the release's
+    own reservation (every source a privacy unit may appear in).
+  - A receipt whose ledger did not advance from the one shown is refused
+    (ENC2202) and leaves the asset, or the scope and the population,
+    `unresolved` in `--state`. No round that charges one of them is joined
+    until the owner has checked the ledger and resolved it
+    ([docs/errors.md](docs/errors.md)).
+  - `--state` gains the `pending` and `unresolved` fields. An older version
+    ignores them and drops them when it writes: do not go back to one with
+    a state this version wrote.
+
+  What remains is in [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
+
 - **`run --remote` checks the evaluator's identity before sending
   anything.** With a pinned key (`keys/evaluator.pub`) or
   `--trust-evaluator`, an evaluator that announces another identity is
