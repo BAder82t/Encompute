@@ -4,7 +4,7 @@
 > `v0.4.*` tag or release exists). Its security remediation is still in
 > progress. It has had no independent external security review and is not
 > claimed production-ready.** It is
-> not part of the stable 0.3 release (v0.3.3). Features, names and formats may still
+> not part of the stable 0.3 release (v0.3.5). Features, names and formats may still
 > change before 0.4.0. Parts of this page describe designs that are not
 > built; what is built on `main` is listed under "Status in
 > 0.4.0-rc.1" below.

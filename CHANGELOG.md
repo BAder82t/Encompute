@@ -1,9 +1,12 @@
 # Changelog
 
 > **Release status.** The current supported release is
-> [v0.3.3](https://github.com/BAder82t/Encompute/releases/tag/v0.3.3)
-> (see [0.3.3](#033-test-harness-and-rehearsal-first-supported-release-of-the-031-fixes)
-> below). It fixes the issues in the security advisory
+> [v0.3.5](https://github.com/BAder82t/Encompute/releases/tag/v0.3.5)
+> (see [0.3.5](#035-security-fix-the-privacy-budget-of-aggregate-join)
+> below). It fixes the security advisory
+> [GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq)
+> (high), which affects every release before it that has `aggregate join`
+> (`>= 0.3.0-rc.1, < 0.3.5`), and contains the fixes of 0.3.3 for
 > [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
 > (medium), which affects `encompute-control` `>= 0.3.0-rc.1, < 0.3.1`
 > (0.3.0 and its release candidates). `v0.3.1` and `v0.3.2` were incomplete,
@@ -12,9 +15,9 @@
 > on `main` (version `0.4.0-rc.1` in the source): no `v0.4.*` tag or release
 > exists, and its control-plane security remediation is still in progress.
 > The changelog of the supported release as published is at the
-> [`v0.3.3` tag](https://github.com/BAder82t/Encompute/blob/v0.3.3/CHANGELOG.md).
+> [`v0.3.5` tag](https://github.com/BAder82t/Encompute/blob/v0.3.5/CHANGELOG.md).
 
-> **Breaking change in unreleased `main` (not in v0.3.3):** with
+> **Breaking change in unreleased `main` (not in v0.3.5):** with
 > `ENCOMPUTE_ENV=production` the control plane now refuses a database
 > connection that is not `sslmode=verify-full`. See "BREAKING (production
 > mode)" in the second Unreleased section below before upgrading.
@@ -127,7 +130,7 @@ this unreleased work. Draft notes:
   `run_scheduled` are unchanged.
 - **Production topology: the evaluator image is required.**
   `deploy/production/compose.yaml` defaulted the evaluator to an image
-  published with v0.3.0. No released evaluator, up to v0.3.3, accepts the
+  published with v0.3.0. No released evaluator, up to v0.3.5, accepts the
   control plane's upload grants: it registers and reports healthy, but every
   job fails at its first upload (401). `ENCOMPUTE_EVALUATOR_IMAGE` is now
   required, like the control plane and services images, and `lab-up.sh` with
@@ -797,6 +800,164 @@ names the variable to set.
   the public roots; the evaluator talks plain HTTP to the control plane.
 - **Tests:** `scripts/tls-test-db.sh` starts a TLS PostgreSQL that requires a
   client certificate; `scripts/test-full.sh` checks for it (`tls-postgres`).
+
+## 0.3.5 (security fix: the privacy budget of `aggregate join`)
+
+A security release of the 0.3 line. It fixes advisory GHSA-j974-rrjp-mqwq
+(below) and changes nothing else: dependencies, base images, locks and the
+dependency exceptions are those of 0.3.4. Version 0.3.5 and the lockfiles
+only move the workspace version. Compiled artifacts (`.encompute`) record the
+version that compiled them: 0.3.5 refuses one compiled by 0.3.4 (`ENC1401`)
+until it is recompiled (see "Recompiling" in
+[docs/release-notes-0.3.5.md](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/release-notes-0.3.5.md)). The review of
+the fix was an AI-assisted internal review, not an independent audit.
+
+### Security
+
+- **A coordinator could get releases of a party's data that the party's
+  `--state` never counted (advisory GHSA-j974-rrjp-mqwq, ENC-SF-2026-414,
+  High, CVSS:3.1/AV:N/AC:L/PR:L/UI:N/S:U/C:H/I:L/A:N 7.1).** The budget
+  check of `encompute aggregate join` relies on the ledger checkpoint in
+  the party's `--state`. Two ways around it let a coordinator spend a
+  budget again:
+  - *Concurrent joins on a forked ledger.* The join checked the checkpoint
+    under the state's lock, released the lock for the round, and recorded
+    the new checkpoint after it. A coordinator that copied its ledger
+    directory and served one round on each copy at the same time got both
+    rounds released when the parties joined both with the same `--state`:
+    each copy, and the state, counted one of the two charges. Repeated at
+    every round, 25 releases of one party's data ran on a budget that
+    affords 13. Shown with runs of the released 0.3.3 CLI, and by a test on
+    the 0.3.4 code.
+  - *A receipt from another ledger than the one shown.* The offer shows the
+    ledgers when the round opens; at release the coordinator charges
+    whatever is in its ledger directory, and creates a missing ledger. With
+    the ledger files moved aside in between, the release was charged to a
+    fresh ledger, and the join accepted a receipt whose checkpoint was below
+    the party's own and recorded nothing. This needs no concurrency and
+    works at every round. Shown by a test that fails without the new check.
+  - Also, a join that failed after contributing (a withheld receipt, a
+    timeout, a killed process) recorded no charge, though the round may
+    have released.
+
+  0.3.0-rc.1 to 0.3.4 have this join flow (rc.1 to rc.3 with no lock at
+  all; by reading the code). Now:
+  - a join holds the state's lock from reading the checkpoints, through the
+    round, until the new checkpoints are written (or the join fails). A
+    second join with the same `--state` waits, and says so on stderr, for at
+    most `--lock-timeout` seconds (default 600; then it fails and sends
+    nothing). It then checks the ledger against the first round's
+    checkpoints and refuses a copy that does not extend them (ENC2202: "the
+    ledger has N entries but M were already seen: it was rolled back or
+    reset", or "the ledger is forked" for a copy with as many entries and
+    another root). Joins that share one `--state` run one after the other;
+  - just before its masked input is sent, the join writes the round's
+    charge to its asset into `--state` as pending, and never drops it. The
+    budget check counts it unless the ledger shown holds that round's own
+    reservation with the same charge, so no receipt, not even one from a
+    substitute ledger long enough to pass the check below, erases it. A
+    round that fails after the input was sent therefore still costs budget,
+    even when it failed honestly (fail-closed). A party dropped after its
+    input stays among the round's contributors, so its ledger is charged
+    and the round counts once; it is an over-count only if the round fails
+    or is released without that input. A round that fails before the input
+    costs nothing.
+    `--state` grows by one entry per round joined past the owner's input;
+  - a receipt is recorded only if each charged asset's checkpoint advances
+    past the one the join checked, and by at least a reservation and a
+    commit past the ledger shown before the round, by compare-and-set on
+    the checkpoints the join checked; an older or forked checkpoint never
+    replaces a newer one. Otherwise the join fails (ENC2202), does not print
+    CONTRIBUTION ACCEPTED, keeps the charge counted, and marks the asset
+    unresolved in `--state`: no round in which any participant's asset is
+    unresolved is joined until the owner checks the ledger and resolves it
+    (ENC2202 in docs/errors.md). The check bounds how far the checkpoint
+    advances, not that the new entries chain from the ledger shown (the
+    receipt does not carry them): a substitute ledger at least as long as
+    the ledger shown is recorded, and the coordinator's ledger then understates the
+    spend, but each owner's budget still counts every round it sent input
+    to.
+
+  Two honest rounds that overlap on one ledger directory are affected too:
+  the round whose ledger was shown before the party's other round released
+  is refused with ENC2202. Run such rounds one after the other.
+
+  Not fixed, and not new in 0.3.5 (every version with `aggregate join` has
+  it): a `--state` restored from an older copy. While the coordinator keeps
+  its ledger this is safe: the coordinator refuses the round (ENC2201). If
+  the ledgers are restored to the same point as the states (one backup of a
+  whole single-host environment, or a coordinator rolling back to match,
+  with enough colluding parties), nothing detects it and spent budget is
+  spent again; a test of the fix (kept as a patch, not in the suite) measured
+  one party's input going into three releases on a budget of two. Keep
+  `--state` out of restorable backups, or never restore it to an older copy. The threat model assumes each party keeps its
+  `--state`. Closing this needs an anchor for `--state` outside its own
+  failure domain, which is design work for a later release.
+
+## 0.3.4 (dependency, image and CI updates)
+
+A narrow patch release of the 0.3 line. It carries the dependency, base
+image and Python lock updates made on `release/0.3` since 0.3.3, the
+re-checked dependency exceptions, CI and packaging changes, and corrected
+documentation. Encompute's own security code is not changed: the only change
+under `crates/*/src` is the adaptation to the jsonwebtoken 12 API in the
+control plane's development-token path (below). No API, artifact format,
+database schema or migration changes. Compiled artifacts (`.encompute`) record the version that
+compiled them: recompile them with 0.3.4 (it refuses one compiled by 0.3.3 with ENC1401). The residual limits of advisory
+GHSA-rm8x-939m-3fgp and of 0.3.3 still apply.
+
+- **Rust patch updates.** `heapless` 0.9.4 (RUSTSEC-2026-0574 to
+  RUSTSEC-2026-0582), `rustix` 1.1.6 (RUSTSEC-2026-0486) and `tokio` 1.53.3
+  (RUSTSEC-2026-0386). These advisories are rated unsound.
+- **Dependency advisories.** `curve25519-dalek` 5.1.0 (RUSTSEC-2026-0620),
+  `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650, -0659), `url` 2.5.9
+  (RUSTSEC-2026-0592), `rustls-webpki` 0.103.17 (RUSTSEC-2026-0382),
+  `webpki-roots` 1.0.12 (RUSTSEC-2026-0381) and `ctutils` 0.4.9
+  (RUSTSEC-2026-0385). `ed25519-dalek` 3.0 replaces 2.2, which needed the
+  affected `curve25519-dalek` 4.1.3. jsonwebtoken 12 brings `crypto-bigint`
+  0.7.12 (RUSTSEC-2026-0387), `p256`/`p384` 0.14 and `rsa` 0.10, which
+  RUSTSEC-2023-0071 (Marvin) does not affect, so `deny.toml` and
+  `security/exceptions.toml` no longer carry that exception. With
+  jsonwebtoken 12 an empty HMAC secret is refused when development tokens
+  are signed or checked. Yanked `ecdsa`, `pin-project-lite` and `serde`
+  versions are replaced.
+- **Image and Python advisories.** The images move to the current
+  `debian:bookworm-slim` and `python:3.11.17-slim-bookworm` digests, and
+  every runtime stage runs `apt-get upgrade` (in place of the `perl-base`
+  and `libpcre2-8-0` upgrade): Debian 12 is oldstable, and the fixed glibc,
+  util-linux, PAM, zlib, zstd, apt and tzdata packages were only in
+  `oldstable-security`. The Python lock cutoff moves to 2026-12-10, which
+  brings `certifi` 2026.11.20 (PYSEC-2026-4320), `filelock` 4.4.2, and
+  patch releases of `charset-normalizer`, `idna`, `packaging`, `pyyaml` and
+  `regex`.
+- **Dependency exceptions re-checked.** Every entry in
+  `security/exceptions.toml` was checked again against the code, the locks
+  and the public advisories. 42 entries are kept (3 critical, 21 high, 18
+  medium; 40 `not_affected`, 2 `accepted_risk`), all added 2026-12-11 and
+  expiring 2027-03-29, and approved as one set on 2026-12-11. Five low
+  `torch` entries are removed (low findings are reported, never blocking).
+  The training image stays on PyTorch 2.3.1 and Transformers 4.46.3. A later
+  release is needed before the exceptions expire.
+- **CI.** The macOS OpenFHE jobs of the CI and release workflows run on
+  `macos-15`: GitHub no longer runs its `macos-14` image.
+- **PyPI workflow (manual).** `scripts/release/build-manylinux-wheel.sh`
+  builds the Linux wheel from a git ref inside the pinned `manylinux_2_28`
+  image and can install and test it in two clean containers; it installs
+  the whole pinned Rust toolchain first. `.github/workflows/pypi.yml` runs
+  only by hand for a published release tag: it builds, tests and audits that
+  Linux wheel, verifies the Sigstore signature of the release's macOS wheel,
+  and with `publish=true` uploads both after approval. The release workflow's
+  own wheels are unchanged (the Linux wheel is still built on Ubuntu 24.04
+  and tagged `manylinux_2_38`). `pyproject.toml` gains project URLs.
+- **Documentation.** The README is short; its previous text is in
+  `docs/guide.md`. The README, the guide, `SECURITY.md`, `KNOWN_LIMITATIONS.md`
+  and the security findings page say that advisory GHSA-rm8x-939m-3fgp came
+  from the maintainers' internal review, which was AI-assisted and is not an
+  independent audit, and that earlier descriptions of the 0.3.0-rc.3 review
+  as independent or external are kept as history and have not been
+  re-verified. The support matrix names release 0.3.4. The upgrade target is
+  0.3.4.
+- Version 0.3.4 and lockfiles.
 
 ## 0.3.3 (test harness and rehearsal; first supported release of the 0.3.1 fixes)
 

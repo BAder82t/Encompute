@@ -28,9 +28,9 @@ security properties.
 | `lab-up.sh`, `gen-test-certs.sh` | laboratory only: the whole runbook with throwaway certificates (`lab-up.sh down` removes it) |
 
 The control plane and the key broker need images that contain native TLS: the
-published 0.3.x images, including v0.3.3, predate it. The evaluator must accept
+published 0.3.x images, including v0.3.5, predate it. The evaluator must accept
 the control plane's upload grants, which the published evaluators, including
-v0.3.3, refuse. This directory is unreleased development on `main`. Set
+v0.3.5, refuse. This directory is unreleased development on `main`. Set
 `ENCOMPUTE_CONTROL_IMAGE`, `ENCOMPUTE_SERVICES_IMAGE` and
 `ENCOMPUTE_EVALUATOR_IMAGE` to images built from this source, or let the
 laboratory build them from this checkout with `LAB_BUILD_IMAGES=1` (heavy).
