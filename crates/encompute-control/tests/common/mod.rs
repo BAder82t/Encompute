@@ -8,7 +8,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 
 use serde_json::{json, Value};
 
@@ -36,6 +36,43 @@ static N: AtomicU64 = AtomicU64::new(0);
 struct TestDatabases {
     admin: String,
     names: Vec<String>,
+    /// Released last: only after the databases, and with them every session
+    /// of the test's pools, are gone.
+    _slot: Slot,
+}
+
+/// How many tests of one test binary hold databases at once, whatever the
+/// runner's thread count. PostgreSQL allows 100 connections by default, and
+/// a control plane's pool grows to its 16 when the server is slow to accept
+/// connections (the pool asks for another one on every use while earlier
+/// ones are still being set up); many tests have two or more control planes.
+/// Four such tests at once ran into the limit ("too many clients already").
+const SLOTS: usize = 2;
+
+static FREE_SLOTS: (Mutex<usize>, Condvar) = (Mutex::new(SLOTS), Condvar::new());
+
+/// A test's place among the [`SLOTS`]. One per test thread, taken with its
+/// first database.
+struct Slot;
+
+impl Slot {
+    fn take() -> Self {
+        let (free, freed) = &FREE_SLOTS;
+        let mut n = free.lock().unwrap_or_else(|e| e.into_inner());
+        while *n == 0 {
+            n = freed.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n -= 1;
+        Slot
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let (free, freed) = &FREE_SLOTS;
+        *free.lock().unwrap_or_else(|e| e.into_inner()) += 1;
+        freed.notify_one();
+    }
 }
 
 impl Drop for TestDatabases {
@@ -82,6 +119,7 @@ fn drop_at_test_end(admin: &str, name: &str) {
             .get_or_insert_with(|| TestDatabases {
                 admin: admin.to_owned(),
                 names: vec![],
+                _slot: Slot::take(),
             })
             .names
             .push(name.to_owned())
