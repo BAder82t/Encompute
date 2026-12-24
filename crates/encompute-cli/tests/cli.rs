@@ -21,6 +21,77 @@ fn encompute(args: &[&str]) -> (i32, String, String) {
     )
 }
 
+/// A free loopback port, never given twice in this process. The listener
+/// that found it is closed again, so a connection of a test running in
+/// parallel can take the port before a coordinator binds it; that is why
+/// [`start_coordinator`] tries again.
+fn free_port() -> u16 {
+    static GIVEN: std::sync::Mutex<std::collections::BTreeSet<u16>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    loop {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        if GIVEN.lock().unwrap_or_else(|e| e.into_inner()).insert(port) {
+            return port;
+        }
+    }
+}
+
+/// Whether a coordinator's output says its port was taken before it bound
+/// it: a race of the test, not of the coordinator.
+fn port_taken(log: &str) -> bool {
+    log.contains("Address already in use")
+}
+
+/// `aggregate serve` with `args` on a free port: the coordinator, once it
+/// accepts connections, and its port. It is started again on another port
+/// when, and only when, its port was taken: it has done nothing for the
+/// round before it binds (these tests use no control plane and no ledger).
+fn start_coordinator(args: &[&str]) -> (std::process::Child, u16) {
+    let mut log = String::new();
+    for _ in 0..5 {
+        match start_coordinator_on(free_port(), args) {
+            Err(l) if port_taken(&l) => log = l,
+            Err(l) => panic!("the coordinator exited before it listened: {l}"),
+            Ok(started) => return started,
+        }
+    }
+    panic!("no port for the coordinator: {log}");
+}
+
+/// [`start_coordinator`] on `port`, once: the coordinator's output if it
+/// exits before it listens.
+fn start_coordinator_on(port: u16, args: &[&str]) -> Result<(std::process::Child, u16), String> {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_encompute"))
+        .args(["aggregate", "serve"])
+        .args(args)
+        .args(["--listen", &format!("127.0.0.1:{port}")])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let output = |child: std::process::Child| {
+        let o = child.wait_with_output().unwrap();
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&o.stdout),
+            String::from_utf8_lossy(&o.stderr)
+        )
+    };
+    let start = std::time::Instant::now();
+    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        if child.try_wait().unwrap().is_some() {
+            return Err(output(child));
+        }
+        if start.elapsed().as_secs() >= 20 {
+            let _ = child.kill();
+            panic!("coordinator did not start: {}", output(child));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    Ok((child, port))
+}
+
 #[test]
 fn compile_run_test_explain_bench() {
     let dir = std::env::temp_dir().join(format!("encompute-cli-{}", std::process::id()));
@@ -958,46 +1029,31 @@ fn secure_aggregation_round() {
             &p("trust.json"),
         ]);
     }
-    let port = 20000 + std::process::id() % 20000;
-    let url = format!("http://127.0.0.1:{port}");
-    // A coordinator for round `sequence`, ready once it accepts connections.
-    let serve = |sequence: &str, out: &str| {
-        let child = std::process::Command::new(env!("CARGO_BIN_EXE_encompute"))
-            .args([
-                "aggregate",
-                "serve",
-                &p("f.encompute"),
-                "--parties",
-                &p("parties.json"),
-                "--plan",
-                &p("plan.json"),
-                "--key",
-                &p("coord.key"),
-                "--listen",
-                &format!("127.0.0.1:{port}"),
-                "--stage-timeout",
-                "20",
-                "--sequence",
-                sequence,
-                "--out",
-                &p(out),
-                "--receipt",
-                &p("receipt.json"),
-                "--trust-bundle",
-                &p("trust.json"),
-            ])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let start = std::time::Instant::now();
-        while std::net::TcpStream::connect(("127.0.0.1", port as u16)).is_err() {
-            assert!(start.elapsed().as_secs() < 20, "coordinator did not start");
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
-        child
+    // A coordinator for round `sequence` and its URL, ready once it accepts
+    // connections.
+    let coordinate = |sequence: &str, out: &str| {
+        let (child, port) = start_coordinator(&[
+            &p("f.encompute"),
+            "--parties",
+            &p("parties.json"),
+            "--plan",
+            &p("plan.json"),
+            "--key",
+            &p("coord.key"),
+            "--stage-timeout",
+            "20",
+            "--sequence",
+            sequence,
+            "--out",
+            &p(out),
+            "--receipt",
+            &p("receipt.json"),
+            "--trust-bundle",
+            &p("trust.json"),
+        ]);
+        (child, format!("http://127.0.0.1:{port}"))
     };
-    let coordinator = serve("1", "agg.json");
+    let (coordinator, url) = coordinate("1", "agg.json");
     let joins: Vec<_> = ["a", "b", "c"]
         .iter()
         .map(|x| {
@@ -1118,7 +1174,7 @@ fn secure_aggregation_round() {
     assert_eq!(code, 1);
     assert!(out.contains("PRESENT (not checked)"), "{out}");
     // A coordinator offering round 1 again: the party's state refuses it.
-    let mut replay = serve("1", "agg2.json");
+    let (mut replay, url) = coordinate("1", "agg2.json");
     let (code, _, err) = encompute(&[
         "aggregate",
         "join",
@@ -1144,6 +1200,76 @@ fn secure_aggregation_round() {
     let _ = replay.wait();
     assert_ne!(code, 0);
     assert!(err.contains("ENC2102") && err.contains("replay"), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A coordinator whose port is held exits, and its output is recognised as a
+/// taken port: the message the retry of [`start_coordinator`] depends on. Any
+/// other exit before listening is not.
+#[test]
+fn a_coordinator_whose_port_is_taken_is_recognised() {
+    let dir = std::env::temp_dir().join(format!("encompute-cli-port-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = |f: &str| dir.join(f).to_str().unwrap().to_owned();
+    std::fs::write(
+        p("f.eir"),
+        "encompute 0.1\nprogram f precision 0.001 purpose \"t\"\nparty \"coordinator\" \"C\"\n\
+         party \"a\" \"A\"\nparty \"b\" \"B\"\n\
+         asset \"ga\" gradient owners [\"a\"] readers [\"coordinator\"] purposes [\"t\"] release aggregate_only\n\
+         asset \"gb\" gradient owners [\"b\"] readers [\"coordinator\"] purposes [\"t\"] release aggregate_only\n\
+         %0 = input \"x\" [-1.0, 1.0] asset \"ga\" : secret vector<4>\n\
+         %1 = input \"y\" [-1.0, 1.0] asset \"gb\" : secret vector<4>\n\
+         %2 = add %0, %1 : secret vector<4>\noutput \"g\" = %2 to \"coordinator\"\n\
+         aggregate \"g\" sum minimum 2 colluding 1 clip [-1.0, 1.0] scale 1000 modulus 16\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let (code, out, err) = encompute(args);
+        assert_eq!(code, 0, "{args:?}: {out}{err}");
+        out
+    };
+    run(&["compile", &p("f.eir"), "-o", &p("f.encompute")]);
+    let ids: Vec<String> = ["a", "b"]
+        .iter()
+        .map(|x| {
+            let key = p(&format!("{x}.key"));
+            run(&["aggregate", "identity", "--party", x, "--key", &key])
+        })
+        .collect();
+    std::fs::write(p("parties.json"), format!("[{}]", ids.join(","))).unwrap();
+    // The coordinator is run to its end, not through `start_coordinator_on`:
+    // the listener held here would answer its check for a listening port.
+    let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listen = held.local_addr().unwrap().to_string();
+    let serve = |sequence: &str| {
+        let (code, out, err) = encompute(&[
+            "aggregate",
+            "serve",
+            &p("f.encompute"),
+            "--parties",
+            &p("parties.json"),
+            "--key",
+            &p("coord.key"),
+            "--listen",
+            &listen,
+            "--stage-timeout",
+            "5",
+            "--sequence",
+            sequence,
+            "--out",
+            &p("agg.json"),
+            "--receipt",
+            &p("receipt.json"),
+        ]);
+        assert_ne!(code, 0, "{out}{err}");
+        format!("{out}{err}")
+    };
+    let log = serve("1");
+    assert!(port_taken(&log), "not recognised as a taken port: {log}");
+    let log = serve("0");
+    assert!(!port_taken(&log) && log.contains("--sequence"), "{log}");
+    assert!(!std::path::Path::new(&p("agg.json")).exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -1215,45 +1341,30 @@ fn attested_coordinator_round() {
         std::fs::write(p(&format!("{x}.json")), "[0.5, -0.25, 1.0, 0.0]").unwrap();
     }
     std::fs::write(p("parties.json"), format!("[{}]", ids.join(","))).unwrap();
-    let port = 22000 + std::process::id() % 20000;
     let run = |image: &str, seq: &str| {
-        let child = std::process::Command::new(env!("CARGO_BIN_EXE_encompute"))
-            .args([
-                "aggregate",
-                "serve",
-                &p("f.encompute"),
-                "--parties",
-                &p("parties.json"),
-                "--coordinator-policy",
-                &p("coord-policy.json"),
-                "--key",
-                &p("coord.key"),
-                "--listen",
-                &format!("127.0.0.1:{port}"),
-                "--stage-timeout",
-                "5",
-                "--sequence",
-                seq,
-                "--attester",
-                "mock",
-                "--mock-seed",
-                &p("hw.seed"),
-                "--mock-image",
-                image,
-                "--out",
-                &p("agg.json"),
-                "--receipt",
-                &p("receipt.json"),
-            ])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let start = std::time::Instant::now();
-        while std::net::TcpStream::connect(("127.0.0.1", port as u16)).is_err() {
-            assert!(start.elapsed().as_secs() < 20, "coordinator did not start");
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        let (child, port) = start_coordinator(&[
+            &p("f.encompute"),
+            "--parties",
+            &p("parties.json"),
+            "--coordinator-policy",
+            &p("coord-policy.json"),
+            "--key",
+            &p("coord.key"),
+            "--stage-timeout",
+            "5",
+            "--sequence",
+            seq,
+            "--attester",
+            "mock",
+            "--mock-seed",
+            &p("hw.seed"),
+            "--mock-image",
+            image,
+            "--out",
+            &p("agg.json"),
+            "--receipt",
+            &p("receipt.json"),
+        ]);
         let url = format!("http://127.0.0.1:{port}");
         let joins: Vec<_> = ["a", "b"]
             .iter()

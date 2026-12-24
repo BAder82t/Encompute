@@ -448,8 +448,6 @@ stated.
 - **Group privacy across parties** (ENC-SF-2026-070, documented). A
   person whose records several parties hold is protected at group level
   k, not as one unit.
-- **The Linux wheel may bundle libgomp**, which THIRD_PARTY_NOTICES does
-  not list.
 
 ## Found after 0.3.4 (fixed in 0.3.5)
 

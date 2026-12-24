@@ -193,6 +193,12 @@ this unreleased work. Draft notes:
   that exception. With jsonwebtoken 12 an empty HMAC secret is refused when
   development tokens are signed or checked, and tokens with unknown critical
   header extensions are rejected.
+- **Every wheel carries its license files.** The wheels held only `LICENSE`.
+  They now also hold `LICENSING.md` and `THIRD_PARTY_NOTICES.md`, in
+  `dist-info/licenses`. The notices list libgomp, which the Linux wheels
+  bundle, with the GPL-3.0 and GCC Runtime Library Exception texts. The
+  commercial audit, the release workflow and the PyPI workflow fail a wheel
+  that lacks one of the files or bundles a library the notices do not list.
 - **Advisories, December.** `curve25519-dalek` 5.1.0 (RUSTSEC-2026-0620),
   with every crate on `ed25519-dalek` 3.0, and `serde_json` 1.0.157
   (RUSTSEC-2026-0649, -0650, -0659). The Python locks move `certifi` to
@@ -202,6 +208,10 @@ this unreleased work. Draft notes:
   `perl-base` and `libpcre2-8-0` upgrade): Debian 12 is oldstable, and the
   fixed glibc, util-linux, PAM, zlib, zstd, apt and tzdata packages were only
   in `oldstable-security`.
+- **Python license check.** It accepts `Apache-2.0 WITH LLVM-exception`, which
+  PyTorch 2.15.0 names among its licenses, as `deny.toml` already does for the
+  Rust crates. The nightly release check failed on it since the move to that
+  version. The check now has its own tests and blocks pull requests.
 - **Job terms.** A project's member organizations, in a standard or a
   governed project, can agree which jobs it runs at all: execution spec IDs,
   purposes, submitting organizations, evaluator receipt keys, a total
