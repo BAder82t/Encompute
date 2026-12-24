@@ -4,7 +4,7 @@ What Encompute 0.3 does not do, does slowly, or does only under
 assumptions. Read this before you put real data through it. These are
 documented limitations, not vulnerabilities: see [SECURITY.md](SECURITY.md)
 for what to report. This file describes the 0.3 line as released. The
-supported release is v0.3.5 (see [SECURITY.md](SECURITY.md)).
+supported release is v0.3.6 (see [SECURITY.md](SECURITY.md)).
 
 Design notes, platform support and upgrade steps are in the docs:
 [support matrix](docs/support-matrix.md),
@@ -18,12 +18,12 @@ Design notes, platform support and upgrade steps are in the docs:
 - Never return decrypted CKKS results to the evaluator: [security model](#security-model).
 - Central DP trusts the coordinator to add the noise: [differential privacy](#differential-privacy).
 - The privacy unit is what the data owner declares: [differential privacy](#differential-privacy).
-- A `--state` restored from an older copy can spend budget again: [residuals](#security-advisories-and-residuals).
+- A `--state` restored from an older copy is detected only with a state anchor (0.3.6): [residuals](#security-advisories-and-residuals).
 - The database and anchor restored together are not detected: [residuals](#security-advisories-and-residuals).
 - Exact FHE is slow and its keys are large: [encrypted computation](#encrypted-computation).
 - PyTorch runs in plaintext inside the TEE: [Confidential AI](#confidential-ai).
 - No Encompute service terminates TLS: [scale and deployment](#scale-and-deployment).
-- The client's secret key is stored unencrypted: [security model](#security-model).
+- The client's secret key is unencrypted by default; a passphrase is optional (0.3.6): [security model](#security-model).
 
 ## Security advisories and residuals
 
@@ -36,13 +36,13 @@ Fixed bugs are not described here.
 in the [0.3.3 release notes](docs/release-notes-0.3.3.md), the
 [0.3.5 release notes](docs/release-notes-0.3.5.md) and
 [docs/security-findings.md](docs/security-findings.md). Earlier 0.3 releases
-get no security fixes: upgrade to 0.3.5 (from 0.3.3 or 0.3.4 there is no
+get no security fixes: upgrade to 0.3.6 (from 0.3.3, 0.3.4 or 0.3.5 there is no
 migration; from 0.3.0 follow the upgrade steps in
 [docs/deployment.md](docs/deployment.md)). 0.3.1 and 0.3.2 were failed
 release attempts and must not be used.
 
-What remains after GHSA-rm8x (0.3.3 to 0.3.5 have the same control-plane
-security code). v0.3.5 does not provide comprehensive protection against
+What remains after GHSA-rm8x (0.3.3 to 0.3.6 have the same control-plane
+security code). v0.3.6 does not provide comprehensive protection against
 every form of database-administrator compromise:
 
 - **The database and the anchor restored together to an older state are not
@@ -90,8 +90,22 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   cumulative epsilon then understate the spend: only the owner's `--state`
   holds the full count. Keep `--state` and the coordinator's receipts; a
   party that discards its `--state` loses the count.
-- **A `--state` restored from an older copy can spend budget again.** This
-  is not fixed in 0.3.5. While the coordinator keeps its ledger, a restored
+- **A `--state` restored from an older copy is detected only with a state
+  anchor.** From 0.3.6, `aggregate join --state-anchor` (or
+  `ENCOMPUTE_STATE_ANCHOR`) keeps the state's generation in an anchor the
+  party controls: OpenBao or Vault KV-v2, or a file on another volume. Before
+  it contacts the coordinator, a join refuses (ENC2202) a `--state` older than
+  the anchor, a forked, missing or unanchored one where an anchor exists, and
+  another party's. It does not detect the anchor restored together with the
+  state (the same point as the control plane's anchor), a state restored to
+  before the anchor was turned on and used without it, or changes made by
+  whoever administers the anchor or can write `--state`. The first anchored
+  join trusts the state it finds and prints its SHA-256. An anchor outage
+  stops every join of that party (fail closed). The anchor is opt-in:
+  without it, 0.3.6 behaves as 0.3.5 does, and 0.3.5 and earlier refuse an
+  anchored state. How to turn it on and recover:
+  [guide.md](docs/guide.md#state-anchor). Without an anchor, this holds as
+  in 0.3.5: this is not fixed. While the coordinator keeps its ledger, a restored
   `--state` is safe: the coordinator refuses the round (ENC2201). If the
   ledgers are restored to the same point as the states (one backup of a
   whole single-host environment, or a coordinator rolling back to match an
@@ -99,8 +113,7 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   minimum), nothing detects it and spent budget is spent again; a test saw
   one party's input go into three releases on a budget of two. Keep
   `--state` out of restorable backups, or never restore it to an older
-  copy. Closing this needs an anchor for `--state` outside its own failure
-  domain: design work, not a patch.
+  copy, or use a state anchor.
 - **Joins that share one `--state` run one at a time.** A join holds
   `STATE.lock` for its whole round; a second join waits at most
   `--lock-timeout` seconds (default 600), then fails without sending
@@ -108,9 +121,11 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   budget (fail-closed), so a coordinator or a network that fails every
   round after the inputs can exhaust a budget without releasing anything.
   Pending charges are never dropped, and a refused receipt leaves its asset
-  unresolved until the owner edits `--state` by hand (ENC2202; there is no
-  command for this yet). The lock holds on one host, under one path, on a
-  local disk. How to operate it, including the do-nots:
+  unresolved until the owner runs `encompute aggregate resolve` (0.3.6;
+  `aggregate pending` lists what `--state` counts; ENC2202). The lock holds
+  on one host, under one path, on a local disk; with a state anchor, a copy of
+  the state on another host or path fails its compare-and-set before it sends
+  anything. How to operate it, including the do-nots:
   [guide.md](docs/guide.md#secure-aggregation).
 
 ## Security model
@@ -143,6 +158,15 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   the evaluator. Encompute adds no noise flooding. The same rule applies to
   exact programs, whose decryption failure probability is small but not
   zero.
+- **"128-bit" is measured against the 2018 HE Standard tables.** The 2024
+  Security Guidelines for Implementing Homomorphic Encryption, whose tables
+  OpenFHE 1.6.2 adds, estimate lower. BinFHE `STD128`, the parameter set of
+  the `openfhe-exact` profile, comes to about 124 bits (127 under the
+  earlier model). A CKKS or BGV program whose log2 QP is within 1 to 13 bits
+  of the table limit (for example 431 to 438 at ring dimension 2^14) is
+  below 128 bits by the newer estimate. `explain()` shows a program's log2
+  QP and its limit. Moving to the newer tables changes keys and ciphertexts,
+  and is planned for 0.4.
 - **The evaluator sees program structure.** Operations, public constants and
   weights, shapes, declared input ranges, timing and ciphertext sizes are
   visible to it by design, and DP does not hide the model architecture, the
@@ -155,9 +179,24 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   judge it against; evaluating validity at execution time is planned. An
   authorization without a purpose or policy applies to every purpose or
   policy, and authorizations name no project.
-- **The client's secret key is stored unencrypted.** `secret.key` is written
-  with file mode 0600 and no other protection. Protect it with disk
-  encryption, or keep the key directory in a key store.
+- **The client's secret key is unencrypted unless you ask for a passphrase.**
+  `secret.key` is written with file mode 0600. Since 0.3.6 you can encrypt it
+  at rest: `encompute keys generate --encrypt` for a new key, or
+  `encompute keys encrypt DIR` for an existing one (Argon2id and
+  ChaCha20-Poly1305). Unencrypted is still the default, and nothing changes
+  for a key you leave alone. The passphrase is read from a file
+  (`ENCOMPUTE_SECRET_KEY_PASSPHRASE_FILE`) or from
+  `ENCOMPUTE_SECRET_KEY_PASSPHRASE`, never from an argument. This protects the
+  file at rest: a stolen disk, a backup or a copied key directory. Encrypting
+  an existing key in place does not remove earlier plaintext copies: backups,
+  snapshots and the disk's free blocks can still hold the plaintext key. Use
+  `encompute keys generate --encrypt` to avoid ever writing a plaintext copy. It does not
+  protect a running client. Anyone who can read the process's environment, the
+  passphrase file or the process's memory gets the key. A passphrase in the
+  environment is visible to the process owner and to root. A weak passphrase
+  can be guessed offline against a copy of the file, so use a long random
+  one. 0.3.5 and older cannot read the encrypted file. Without a passphrase, protect the key with disk
+  encryption or keep the key directory in a key store.
 - **No FHE key rotation and no threshold decryption.** One client holds each
   secret key.
 
@@ -200,10 +239,25 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   control planes are not documented or tested. Replicas sharing one state
   anchor are not supported (a lost compare-and-set reloads and retries),
   and the whole anchor is rewritten on each update.
-- **No built-in TLS.** No Encompute service terminates TLS, and the Compose
-  deployment provides none. The control plane connects to PostgreSQL
-  without TLS, and the evaluator speaks plain HTTP. Terminate TLS in front
-  of every service and keep the database on a private network.
+- **No TLS server; TLS clients for two connections only.** No Encompute
+  service terminates TLS, the Compose deployment provides none, and the
+  evaluator speaks plain HTTP. Terminate TLS in front of every service.
+  Since 0.3.6 the control plane's PostgreSQL client and the key broker's
+  OpenBao or Vault client speak TLS themselves (rustls with the ring
+  provider, no OpenSSL). The control plane reads `sslmode`, `sslrootcert`,
+  `sslcert` and `sslkey` from `ENCOMPUTE_DATABASE_URL`; without `sslmode`
+  the connection stays plaintext, as before. The key broker reads
+  `BAO_CACERT` (or `VAULT_CACERT`), `BAO_CLIENT_CERT` and `BAO_CLIENT_KEY`.
+  Production mode still starts with a database connection that does not
+  verify the server, but prints a start-up warning for anything weaker than
+  `sslmode=verify-full`. Version 0.4 will refuse it unless
+  `ENCOMPUTE_ALLOW_UNVERIFIED_DATABASE_TLS` or
+  `ENCOMPUTE_ALLOW_PLAINTEXT_DATABASE` is set. What is tested: the database
+  client against an in-process stand-in server (expired, wrong CA, wrong
+  name, no TLS, client certificate) and, in CI, against a real PostgreSQL 16
+  that requires TLS and a client certificate; the key broker's client
+  against a stand-in HTTPS server. It is not tested against an OpenBao
+  server that terminates TLS, and not against a managed PostgreSQL service.
 - **The anchor's sets of ended jobs, withdrawn approvals, removed project
   memberships and removed roles grow without bound.** Every spend,
   cancellation, withdrawal and removal rewrites and re-signs the whole
@@ -234,22 +288,60 @@ What remains after GHSA-j974 (every version with `aggregate join`):
   knows another client's key tag (it is in every ciphertext) can upload keys
   under it first; the victim's upload is then refused until that entry is
   evicted. The victim never gets a wrong result.
-- **Evaluator upload grants are reusable** until they expire, and are not
-  bound to a client.
-- **Production mode accepts plain secret environment variables.** `*_FILE`
-  is preferred, but the plain variable is also accepted (for example
-  `ENCOMPUTE_DATABASE_URL`, `BAO_TOKEN`).
-- **The evaluator program table has no eviction.** Uploaded programs stay in
-  memory until the evaluator restarts.
-- **The CLI's SecAgg coordinator reports to the control plane directly,**
-  without an outbox: if the control plane is unreachable, its privacy
-  events are not retried later.
+- **The evaluator remembers spent upload grants in memory, on one node, and
+  its upload grants are not bound to a client.** An upload grant is the
+  job's grant. It admits one program upload and one key upload: a refused
+  upload leaves it unspent, and a spent one is refused (409) until it
+  expires. The evaluator forgets the spent ones when it restarts, so a
+  grant can be spent again after a restart, until it expires (at most an
+  hour). Several evaluator replicas behind one address would each keep
+  their own memory: one grant could be spent once on each. Whoever holds
+  the grant can use it; it does not name a client. Refusing grants issued
+  before a restart, as 0.4 does, needs a new grant request to the control
+  plane, which is a protocol change that 0.3 does not make.
+- **Production mode still accepts plain secret environment variables.**
+  `*_FILE` (a mounted secret) is preferred, but the plain variable (for
+  example `ENCOMPUTE_DATABASE_URL`, `BAO_TOKEN`) is also accepted. Since
+  0.3.6 the control plane prints one start-up warning for each plain secret
+  variable in use, naming the variable and never its value, and a key
+  broker using an OpenBao root key does the same for `BAO_TOKEN` or
+  `VAULT_TOKEN`. If both the
+  file and the plain variable are set, the file is used and the warning
+  says the plain one is ignored. Version 0.4 will refuse plain secrets in
+  production mode.
+- **The evaluator's program table is bounded by count and idle time, and
+  not by memory.** It holds at most `ENCOMPUTE_MAX_PROGRAMS` programs
+  (default 256) and drops one unused for `ENCOMPUTE_PROGRAM_IDLE_SECS`
+  (default 24 hours; 0 turns the age bound off). The least recently used
+  program is evicted first; a program that is evicted is reported as not
+  loaded, and the next job uploads it again with its own grant. A job
+  whose program was evicted after the job uploaded it (its grant is
+  spent) fails closed and is submitted again. The bound counts programs,
+  not their size.
+- **The CLI's SecAgg coordinator keeps an outbox only for what follows a
+  release.** From 0.3.6 the coordinator writes the commits and the round's
+  completion to `control-outbox.json` in its `--ledger` directory before
+  the release, delivers them, and keeps what the control plane does not
+  accept for the next start or `encompute aggregate flush`. A message the
+  control plane refuses for good holds back every later one until it is
+  removed with `aggregate flush --discard ID`. Each entry is bound to the
+  coordinator's service key; removing or reordering whole entries is not
+  detected. Under another service key the outbox reads as damaged, and no
+  coordinator starts on that `--ledger`: run `encompute aggregate flush`
+  until it is empty before changing the key. A coordinator that stops after
+  it queued a round's messages and before the release (or whose release
+  write fails) still has them delivered: the spend counts as committed, and
+  the control plane records a round that released nothing. A
+  coordinator without `--ledger` has no outbox and, as before, reports the
+  failure. A reservation is still sent first and is never queued: if the
+  control plane does not record it, nothing is released. Queued messages
+  are not delivered until a coordinator starts or `flush` runs, so the
+  control plane can lag until then. Queued messages of an earlier round may
+  arrive after a later round's messages.
 - **Evaluator machine profiles are self-reported, and the scheduler's gate
   estimate is a constant** (55 ms per gate for every evaluator, whatever its
   hardware). They steer scheduling estimates only, never a security
   decision.
-- **The Linux wheel may bundle libgomp,** which THIRD_PARTY_NOTICES does not
-  list. (Not yet checked against a built Linux wheel.)
 
 ## Attestation and TEEs
 

@@ -20,8 +20,16 @@
 //! uploads carry the job's grant (`Encompute-Job-Grant`), as jobs do, and
 //! the grant must name the uploaded program before it is compiled; the key
 //! lookup needs one too, and `/v1/info` lists only the program a presented
-//! grant names. Without one (local development) they need none. Job IDs are 128-bit
-//! random: a result is fetched by its unguessable ID.
+//! grant names. A grant admits one program upload and one key upload: a
+//! refused upload leaves it unspent, a spent one is refused (409) until it
+//! expires, and the evaluator remembers spent grants in memory only.
+//! Without a control plane (local development) uploads need no grant. Job
+//! IDs are 128-bit random: a result is fetched by its unguessable ID.
+//!
+//! The program table is bounded ([`crate::progtable`]):
+//! `ENCOMPUTE_MAX_PROGRAMS` (default 256) and `ENCOMPUTE_PROGRAM_IDLE_SECS`
+//! (default 86400; 0 = no age bound); an evicted program is "not loaded" and
+//! its client uploads it again.
 //!
 //! Upload limits (bytes, environment, read by [`Limits::from_env`]):
 //! `ENCOMPUTE_MAX_PROGRAM_BYTES` (default 64 MiB), `ENCOMPUTE_MAX_KEY_BYTES`
@@ -42,6 +50,7 @@ use serde_json::json;
 use encompute_attestation::AttestationRecord;
 use encompute_verification::{http, EvaluatorSigner, WorkloadAttestationRef};
 
+use crate::control::UploadKind;
 use crate::engine::{Engine, Local};
 use crate::session::{execution_proof, issue_receipt, BackendKind, Backends};
 
@@ -341,6 +350,25 @@ impl Evaluator {
             "Evaluation-key sets held.",
             c.entries.to_string(),
         );
+        let ps = self.engine.program_stats();
+        m(
+            "encompute_programs_loaded",
+            "gauge",
+            "Uploaded programs held.",
+            ps.loaded.to_string(),
+        );
+        m(
+            "encompute_programs_max",
+            "gauge",
+            "The configured bound (ENCOMPUTE_MAX_PROGRAMS).",
+            ps.max_programs.to_string(),
+        );
+        m(
+            "encompute_program_evictions_total",
+            "counter",
+            "Programs evicted (least recently used, or idle too long).",
+            ps.evictions.to_string(),
+        );
         m(
             "encompute_key_cache_max_bytes",
             "gauge",
@@ -381,8 +409,7 @@ impl Evaluator {
                 }
             }
             (Method::Post, ["v1", "programs", pid, "keys"]) => self
-                .authorize_upload(grant, Some(pid))
-                .and_then(|_| self.engine.register_keys(pid, body))
+                .upload_keys(pid, body, grant)
                 .map(|k| ok_json(json!({ "key_id": k }))),
             (Method::Post, ["v1", "programs", pid, "jobs"]) => self.job(pid, body, grant),
             (Method::Get, ["v1", "jobs", jid, what @ ("result" | "receipt" | "proof")]) => {
@@ -421,18 +448,34 @@ impl Evaluator {
         }
     }
 
+    /// Registers evaluation keys. With a control plane the grant must name
+    /// the program, and admits one key upload: it is spent when the keys are
+    /// registered, and a refused upload leaves it unspent.
+    fn upload_keys(&self, pid: &str, body: &[u8], grant: Option<&str>) -> Result<String> {
+        let Some(c) = &self.control else {
+            return self.engine.register_keys(pid, body);
+        };
+        let permit = c.begin_upload(grant, UploadKind::Keys, Some(pid))?;
+        let key_id = self.engine.register_keys(pid, body)?;
+        permit.spend();
+        Ok(key_id)
+    }
+
     fn add_uploaded_program(&self, body: &[u8], grant: Option<&str>) -> Result<Reply> {
         // With a control plane, the grant must name this program before
         // anything is compiled or loaded: a refused upload changes nothing.
         // The program ID is the hash of the parsed program's canonical text,
         // so it is known before compiling.
         self.authorize_upload(grant, None)?;
+        let mut permit = None;
         let text = std::str::from_utf8(body)
             .map_err(|_| Error::new(Code::Parse, "program must be UTF-8 .eir text"))?;
         let expected = match &self.control {
             Some(c) => {
                 let pid = crate::session::program_id(&encompute_ir::parse(text)?);
-                c.authorize_upload(grant, Some(&pid))?;
+                // The grant admits one program upload, spent below when the
+                // program is loaded.
+                permit = Some(c.begin_upload(grant, UploadKind::Program, Some(&pid))?);
                 Some(pid)
             }
             None => None,
@@ -443,6 +486,9 @@ impl Evaluator {
                 Code::WrongProgram,
                 "the program compiled to another ID than the one granted",
             ));
+        }
+        if let Some(p) = permit {
+            p.spend();
         }
         Ok(ok_json(json!({ "program_id": i.program_id })))
     }
@@ -467,13 +513,16 @@ impl Evaluator {
             })?),
             None => None,
         };
-        let (out, times) = self.engine.execute(pid, body)?;
+        // The program's description is taken before the job runs: a program
+        // evicted while its job runs no longer throws the finished result
+        // away (review finding OB-F5).
         let info = self
             .engine
             .programs()
             .into_iter()
             .find(|p| p.program_id == pid)
             .ok_or_else(crate::engine::unknown_program)?;
+        let (out, times) = self.engine.execute(pid, body)?;
         let proof = execution_proof(
             &info.spec,
             info.transcript_hash.as_deref(),

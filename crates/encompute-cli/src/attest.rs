@@ -432,6 +432,13 @@ impl BrokerFile {
                 let (mount, key) = rest
                     .split_once('/')
                     .ok_or_else(|| Error::new(Code::KeyRelease, "openbao:MOUNT/KEY"))?;
+                // A customer-managed root key is a production setting: a
+                // plain token variable is warned about, by name only.
+                if let (_, Some(w)) =
+                    encompute_runtime::keybroker::plain_token_warning(&|n| std::env::var(n).ok())
+                {
+                    eprintln!("warning: {w}");
+                }
                 Box::new(OpenBaoTransit::from_env(mount, key)?)
             }
             Some(("development", file)) => {

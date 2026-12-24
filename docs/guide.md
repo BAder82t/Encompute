@@ -40,20 +40,20 @@ revealing what each needs to keep private: confidentiality policies are
 enforced by attested key release, secure aggregation and differential
 privacy, and every step leaves verifiable evidence.
 
-> **Security update: use v0.3.5.** The current supported release is
-> [`v0.3.5`](https://github.com/BAder82t/Encompute/releases/tag/v0.3.5).
+> **Use v0.3.6.** The current supported release is
+> [`v0.3.6`](https://github.com/BAder82t/Encompute/releases/tag/v0.3.6).
 > Security advisory
 > [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
 > (medium) covers privacy-budget accounting and governance-state rollback
 > protection in the control plane. Per the advisory, `encompute-control`
 > `>= 0.3.0-rc.1, < 0.3.1` is affected (the supported stable version
 > affected is 0.3.0, and the four 0.3.0 release candidates share the flaws);
-> the fixed version is 0.3.3, and 0.3.4 and 0.3.5 contain the same fixes.
+> the fixed version is 0.3.3, and 0.3.4, 0.3.5 and 0.3.6 contain the same fixes.
 > Advisory GHSA-j974-rrjp-mqwq (High) covers the privacy-budget check of
-> `aggregate join`: `>= 0.3.0-rc.1, < 0.3.5` is affected and 0.3.5 fixes it. `v0.3.1` and `v0.3.2` were incomplete,
+> `aggregate join`: `>= 0.3.0-rc.1, < 0.3.5` is affected and 0.3.5 fixes it; 0.3.6 can also detect a restored `--state` (opt-in). `v0.3.1` and `v0.3.2` were incomplete,
 > unsupported release attempts: they have no completed GitHub release or
 > signed release artifacts, and their container image tags must not be used.
-> Upgrade to v0.3.5.
+> Upgrade to v0.3.6.
 
 Security: see the advisory
 [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
@@ -64,10 +64,10 @@ matrices in this repository are not independent external audits. Earlier
 documents describe a review of 0.3.0-rc.3 as independent or external; those
 descriptions are kept as history and have not been re-verified. Findings from
 earlier reviews are kept in [docs/security-findings.md](security-findings.md).
-v0.3.5 has the documented residual limits of v0.3.3: see [KNOWN_LIMITATIONS.md](../KNOWN_LIMITATIONS.md)
+v0.3.6 has the documented residual limits of v0.3.3: see [KNOWN_LIMITATIONS.md](../KNOWN_LIMITATIONS.md)
 and the advisory's "What 0.3.3 does not fix".
 
-**Status: release 0.3.5** (security patch; see [release notes](release-notes-0.3.5.md)).
+**Status: release 0.3.6** (patch; see [release notes](release-notes-0.3.6.md)).
 What you can rely on is in the
 [support matrix](support-matrix.md); what Encompute does not do is in
 [known limitations](../KNOWN_LIMITATIONS.md). See also the
@@ -269,6 +269,49 @@ encompute aggregate join fedavg.encompute --parties parties.json --coordinator U
     --party hospital-a --key a.key --values gradient-a.json --state a.round
 ```
 
+### Reporting to a control plane
+
+With `ENCOMPUTE_CONTROL_URL` (and `ENCOMPUTE_SERVICE_ID` and
+`ENCOMPUTE_SERVICE_KEY_FILE`) set, `aggregate serve` reports the round to the
+control plane: a privacy reservation for each charged asset, then the
+release, then the commits and the round's duration. Map each budgeted asset
+with `--control-asset LEDGER_ASSET=CONTROL_ASSET_ID`.
+
+The reservations come first and are never queued. A coordinator tries each
+three times; if the control plane does not record one, nothing is released.
+
+The messages after the release are different: the aggregate's spend is
+already reserved. The coordinator writes them (the commits and the round's
+completion) to `control-outbox.json` in `--ledger` before it releases the
+aggregate, then delivers them; if they cannot be written, nothing is
+released. What the control plane does not accept stays in the file, and the
+round succeeds. The file is
+one JSON document, replaced atomically (written, fsynced and renamed) under a
+lock, with mode 0600. It is delivered in order at the next `aggregate serve`
+start, and by
+
+```sh
+encompute aggregate flush --ledger LEDGER_DIR        # deliver; --list shows what waits
+encompute aggregate flush --ledger LEDGER_DIR --discard MSG_ID   # drop one, unsent
+```
+
+`flush` uses the coordinator's service key (`ENCOMPUTE_SERVICE_ID`,
+`ENCOMPUTE_SERVICE_KEY_FILE`, and `ENCOMPUTE_CONTROL_URL` to deliver).
+
+An entry is removed only after the control plane accepted it. Delivery stops
+at the first message the control plane does not accept, so none overtakes
+another, and the command then exits with an error. Each message has an ID
+derived from its round, kind and payload under the coordinator's service key,
+so a message sent twice (after a crash, or from a restored copy of the file)
+is applied once, and nobody without the key can compute an ID first. The
+control plane applies a privacy event by its event ID. A message the control
+plane refuses for good (its asset was revoked, say) holds back the rest until
+`--discard` removes it. An outbox that is empty, cut short, edited, holds an
+entry made under another key or of a kind that is never queued, or is
+unreadable is reported by name and left as it is:
+`serve` does not start and `flush` delivers nothing until it is restored or
+moved aside. A coordinator without `--ledger` has no outbox.
+
 The protocol is Bonawitz et al.'s secure aggregation (malicious-coordinator
 variant): the coordinator sees masked vectors only, even if it colludes
 with up to the declared `colluding` parties; dropouts are tolerated down to
@@ -283,7 +326,8 @@ still costs budget (one that fails earlier costs nothing), and joins that share 
 `--state` run one at a time (`--lock-timeout`, default 600 seconds). Keep `--state` out of backups
 that can be restored to an older copy, and never restore it to one: if
 the coordinator's ledger is restored to the same point, nothing detects
-it and spent budget is spent again. Secure
+it and spent budget is spent again, unless the state is anchored
+(0.3.6; see [State anchor](#state-anchor)). Secure
 aggregation hides contributions, not what the aggregate reveals: that needs
 differential privacy.
 
@@ -332,9 +376,71 @@ fixed in 0.3.5):
   `--state` is refused before contributing, not only a round charging the
   owner's own asset, so one refused receipt also stops the owner's rounds of
   other aggregation specs naming that asset. The owner checks the ledger and
-  resolves it by editing `--state` (ENC2202 in [errors.md](errors.md)); there
-  is no command for this yet. An invalid or withheld receipt leaves the
-  charge counted but marks nothing unresolved.
+  resolves it with `encompute aggregate resolve --state STATE --asset ASSET
+  --party PARTY --key KEY` (0.3.6; ENC2202 in [errors.md](errors.md)), which
+  keeps every pending charge. `encompute aggregate pending --state STATE`
+  lists the pending charges and the unresolved assets and writes nothing. An
+  invalid or withheld receipt leaves the charge counted but marks nothing
+  unresolved.
+
+### State anchor
+
+Since 0.3.6, `--state` can be anchored: its generation is kept somewhere a
+restored copy of `--state` does not reach, and a join refuses an older copy
+before it sends anything (ENC2202).
+
+- Turn it on with `aggregate join --state-anchor SPEC` or
+  `ENCOMPUTE_STATE_ANCHOR=SPEC` (a fine-tuning worker that runs
+  `aggregate join` inherits the variable). `SPEC` is `bao-kv:MOUNT` (OpenBao or
+  Vault KV-v2) or `file:PATH` (a file on another volume; a path in the
+  directory of `--state` is refused, and one on the same device is warned
+  about: a snapshot of the device restores both). It is sticky: once a state
+  is anchored, a join without its anchor is refused, and `encompute migrate`
+  never rewrites it. 0.3.5 and earlier refuse an anchored state.
+- `bao-kv:MOUNT` takes the address from `BAO_ADDR` (or `VAULT_ADDR`; https, or
+  http on loopback only) and the token from `BAO_TOKEN_FILE` (owner-only
+  permissions) or `BAO_TOKEN`. A private CA is trusted with `BAO_CACERT`
+  (it replaces the public roots); a client certificate with `BAO_CLIENT_CERT`
+  and `BAO_CLIENT_KEY`. The key is
+  `MOUNT/data/encompute/parties/PARTY/IDENTITY/state-generation`, where
+  IDENTITY is the public key `aggregate identity` prints. The token needs
+  `create`, `read` and `update` on that path and no `delete`; set
+  `cas_required=true` on it.
+- The first anchored join binds the state it finds (a 0.3.5 state keeps every
+  pending charge) and prints its SHA-256: check that it is your latest
+  `--state`. Every later write makes the file durable, then advances the
+  anchor by compare-and-set; the write of a round's charge advances it before
+  the masked input leaves. An anchor that cannot be reached stops the join
+  (fail closed).
+- Refused, with "Nothing was sent": a `--state` older than the anchor, another
+  state at the same generation (a fork, or an edit), one written without its
+  anchor, a missing or unanchored one where the anchor holds a generation, one
+  of another party, and a second copy in use at the same time on another host
+  or path (it loses the compare-and-set at its first write).
+- Not detected: the anchor restored together with the state; a state restored
+  to before the anchor was turned on and used without it; whoever administers
+  the anchor lowering or deleting it; whoever can write `--state` building a
+  state one write ahead and chained to the anchor. The party's operator is
+  trusted. With the anchor, a missing or discarded `--state` is refused until the
+  anchor's custodian resets the anchor; without the anchor, a fresh `--state`
+  starts over.
+- Recovery. Restore the copy of `--state` whose SHA-256 the message names.
+  Never delete the anchor. Resetting it is the custodian's decision (it is in
+  the Vault audit log) and loses the charges since the copy you restore.
+- Editing an anchored `--state` by hand reads as a fork. Use
+  `encompute aggregate resolve` to resolve an asset. If you must edit the
+  file, keep it one write ahead and chained: add 1 to `.anchor.generation` and
+  set `.anchor.previous` to `sha256:` followed by the `sha256sum` of the file
+  before the edit; the next join accepts it and advances the anchor.
+- A first join that stopped before it reached the anchor leaves `--state` at
+  generation 1 and the anchor empty. That state opens only against the anchor
+  named in its `.anchor.where` (a file anchor is recorded by its full path).
+  If you corrected the anchor's address since, the join is refused: configure
+  the anchor as before, or set `.anchor.where` to the new location. That one
+  edit is enough here.
+- A file anchor needs a filesystem that can sync a directory. On a network or
+  FUSE mount that refuses this, every join stops before anything is sent: put
+  the anchor on another volume, or use an OpenBao anchor.
 
 ## Differential privacy
 
@@ -604,6 +710,30 @@ encompute run score.encompute --remote https://EVALUATOR --keys score.keys --inp
 encompute verify result.receipt.json --model score.encompute \
   --request exchange/request.bin --response exchange/response.bin --trust-evaluator KEY
 ```
+
+#### Encrypting `secret.key` (optional)
+
+By default `secret.key` is a file with mode 0600 and no other protection. You
+can encrypt it under a passphrase:
+
+```sh
+printf '%s\n' "$LONG_RANDOM_PASSPHRASE" > pass.txt && chmod 600 pass.txt
+encompute keys generate score.encompute -o score.keys --passphrase-file pass.txt
+encompute keys encrypt score.keys --passphrase-file pass.txt   # an existing key, in place
+encompute keys decrypt score.keys --passphrase-file pass.txt   # remove the encryption
+```
+
+The passphrase is never a command-line argument. Every command that reads the
+key (`run --remote`, a scheduled job, the Python SDK) takes it from
+`ENCOMPUTE_SECRET_KEY_PASSPHRASE_FILE` (a file, preferred) or from
+`ENCOMPUTE_SECRET_KEY_PASSPHRASE`. Without it, or with a wrong one, the command
+stops with ENC1605 and says nothing about the key. A passphrase file must not
+be writable by group or others, and one trailing newline is ignored. An
+empty passphrase is refused. `encrypt` and `decrypt` write a new file next to
+the key and rename it over the old one, so the key is never missing or half
+written. `encompute migrate` and `encompute audit` recognise the encrypted file
+without the passphrase. 0.3.5 and older cannot read it. The key derivation uses
+64 MiB and three passes, so opening the key takes a fraction of a second.
 
 `verify` exits 0 only when every binding was checked (the trusted
 evaluator key, the artifact, the backend, the transcript, the evidence

@@ -5,11 +5,12 @@ ciphertexts, receipts, trust bundles, privacy ledgers, training records,
 database rows. This page says, for each one, which versions can read it,
 what needs a migration, and what fails closed.
 
-It describes release 0.3.5. [Changes since 0.3.0-rc.3](#changes-since-030-rc3)
+It describes release 0.3.6. [Changes since 0.3.0-rc.3](#changes-since-030-rc3)
 lists what an rc.3 installation must rebuild, re-key or upgrade,
 [Changes in 0.3.3](#changes-in-033) what a 0.3.0 installation must do, and
 [Changes in 0.3.4](#changes-in-034) what a 0.3.3 installation must do, and
-[Changes in 0.3.5](#changes-in-035) what a 0.3.4 installation must do. For which
+[Changes in 0.3.5](#changes-in-035) what a 0.3.4 installation must do, and
+[Changes in 0.3.6](#changes-in-036) what a 0.3.5 installation must do. For which
 capabilities are supported at all,
 see [support-matrix.md](support-matrix.md). For API and CLI stability, see
 [api-stability.md](api-stability.md).
@@ -186,7 +187,7 @@ model (a new package, a new spec). Existing adapters keep their lineage.
 |---|---|
 | Versions | Plan, spec, round, receipt and protocol versions are all 1; protocol `secagg-bonawitz17` (`crates/encompute-secagg/src/round.rs`). |
 | On mismatch | Spec or protocol (`encagg1:`): ENC2106. Round (`encround1:`): ENC2102. Aggregation receipt: ENC2104. |
-| Party state (`aggregate join --state`) | JSON: the global `sequence` and the ledger `checkpoints` as before, plus `sequences`, the last round joined per aggregation spec ID. The older global `sequence` stays a floor for every spec. A file holding only a number (the oldest format) still reads. Updates take an exclusive lock on `STATE.lock` and replace the file atomically. From 0.3.5 it may also hold `pending` (the charge of every round whose input the party sent, one entry per round, never dropped) and `unresolved` (assets whose receipt was refused), each omitted when empty; an older version does not count or honour them, so do not go back to one with such a state. Sequences above 2^53 − 1 are refused (ENC2102). |
+| Party state (`aggregate join --state`) | JSON: the global `sequence` and the ledger `checkpoints` as before, plus `sequences`, the last round joined per aggregation spec ID. The older global `sequence` stays a floor for every spec. A file holding only a number (the oldest format) still reads. Updates take an exclusive lock on `STATE.lock` and replace the file atomically. From 0.3.5 it may also hold `pending` (the charge of every round whose input the party sent, one entry per round, never dropped) and `unresolved` (assets whose receipt was refused), each omitted when empty; an older version does not count or honour them, so do not go back to one with such a state. Sequences above 2^53 − 1 are refused (ENC2102). From 0.3.6 an anchored state (`aggregate join --state-anchor`) is format 2: `format: 2` and `anchor` (party, identity key, generation, the SHA-256 of the file it replaced), the number moved to `sequence_floor` and a fence string in `sequence`, so 0.3.5 and earlier refuse it (ENC2102) before they send anything. Without `--state-anchor`, 0.3.6 writes the 0.3.5 format. `encompute migrate` reads both, reports them current and never rewrites an anchored state. |
 | Migration | None. A round is short-lived: start a new round with the new version. Aggregation receipts are signed and stay readable. An rc.3 `--state` file is read as is and gains `sequences` on the next join. |
 
 ### Attestation and key broker state
@@ -343,6 +344,21 @@ version. The only format that grows is a party's `--state` file.
 | Database, state anchor, privacy ledgers, receipts | Nothing | Nothing: there is no migration. Back up the database and the anchor before the upgrade |
 | A `--state` restored from an older copy | Not changed: not detected if the ledgers are restored to the same point | Keep `--state` out of restorable backups; see [KNOWN_LIMITATIONS.md](../KNOWN_LIMITATIONS.md) |
 | Going back to 0.3.4 | The formats are the same, except `--state` above | Unsupported: it brings back the advisory |
+
+## Changes in 0.3.6
+
+| Artifact | What changed | What to do |
+|---|---|---|
+| State anchor (0.3.6), `aggregate join --state-anchor` | Opt-in. An anchored `--state` is format 2; 0.3.5 and 0.3.4 refuse it (ENC2102) and leave it unchanged. Unanchored, 0.3.6 reads and writes `--state` as 0.3.5 does. `encompute migrate` recognises 0.3.5 states (`sequences`, `pending`, `unresolved`) and format 2, and never writes an anchored state | Upgrading from 0.3.5 is a drop-in. Going back from an anchored state is unsupported: only the anchor's custodian can reset the anchor, and a hand-stripped file gives up the protection |
+| Encrypted `secret.key` (0.3.6), `encompute keys generate --encrypt` or `encompute keys encrypt` | Opt-in. The file starts with `ENCSKPW1` instead of `ENCM`. 0.3.5 and older cannot read it: `run --remote`, `migrate` and the SDK stop with ENC1601 "not an Encompute envelope" and leave the file unchanged. 0.3.6 reads an unencrypted `secret.key` exactly as before | Run `encompute keys decrypt DIR` with 0.3.6 before going back to 0.3.5 or older. Keys generated without `--encrypt` are the same format as 0.3.5 |
+| `encompute migrate` | Recognises an encrypted `secret.key` as a current key file from its header, and never opens or rewrites it. 0.3.5 reported a real 0.3.5 party state as "not an Encompute artifact"; 0.3.6 recognises it | Nothing |
+| SecAgg coordinator outbox | A coordinator with `--ledger` may write `control-outbox.json` there: the control-plane messages after a release that could not be delivered. Message IDs are stable, so a resend is counted once. 0.3.5 does not read or write it | Run `encompute aggregate flush --ledger DIR` before going back to 0.3.5, or the queued messages stay undelivered |
+| Evaluator uploads | A job's grant admits one program upload and one key upload (409 Conflict once spent). The program table is bounded (`ENCOMPUTE_MAX_PROGRAMS`, `ENCOMPUTE_PROGRAM_IDLE_SECS`) and an evicted program is uploaded again. The wire format did not change | Nothing: 0.3.5 clients upload each kind once per job |
+| Database connection string | `sslmode=prefer` now uses TLS when the server offers it (0.3.5 always connected without TLS), and an invalid `sslmode` is refused when the string is read. `sslrootcert`, `sslcert` and `sslkey` are honoured | Set `sslmode=verify-full` and `sslrootcert`; check that a server that offers TLS has a certificate the client accepts under `prefer` |
+| OpenBao or Vault clients | The key broker's client and the state anchor's client read `BAO_CACERT` (or `VAULT_CACERT`), `BAO_CLIENT_CERT` and `BAO_CLIENT_KEY`. With none set they are unchanged | Nothing |
+| Python wheels | They contain `LICENSE`, `LICENSING.md` and `THIRD_PARTY_NOTICES.md`. The notices cover the GNU OpenMP runtime (libgomp) bundled in the Linux wheels | Nothing |
+| Compiled artifacts (`.encompute`) | They record the version that compiled them, now 0.3.6. By the same check as in 0.3.5, 0.3.6 refuses one compiled by 0.3.5 (ENC1401). This is from reading the code, not from a run against the released 0.3.5 binaries | Recompile from the source with `encompute compile`, on parties and coordinators alike |
+| Database, receipts, ledgers, wire protocol | Nothing | Nothing: there is no migration |
 
 ## Known inconsistencies
 

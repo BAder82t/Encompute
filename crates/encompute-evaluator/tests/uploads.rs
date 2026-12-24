@@ -95,10 +95,30 @@ fn post(url: &str, path: &str, body: &[u8], grant: Option<&str>) -> u16 {
 }
 
 fn grant(control: &ServiceSigner, evaluator: &str, program_id: &str) -> String {
+    grant_for_job(control, "job_1", evaluator, program_id)
+}
+
+fn grant_for_job(
+    control: &ServiceSigner,
+    job_id: &str,
+    evaluator: &str,
+    program_id: &str,
+) -> String {
+    let now = encompute_verification::service::now();
+    grant_until(control, job_id, evaluator, program_id, now + 600)
+}
+
+fn grant_until(
+    control: &ServiceSigner,
+    job_id: &str,
+    evaluator: &str,
+    program_id: &str,
+    expires_at: u64,
+) -> String {
     let now = encompute_verification::service::now();
     let mut g = JobGrant {
         version: JOB_GRANT_VERSION,
-        job_id: "job_1".into(),
+        job_id: job_id.into(),
         organization: "modelco".into(),
         project: "prj_1".into(),
         plan_id: "pln_1".into(),
@@ -108,7 +128,7 @@ fn grant(control: &ServiceSigner, evaluator: &str, program_id: &str) -> String {
         backend: "mock".into(),
         profile: "p".into(),
         issued_at: now,
-        expires_at: now + 600,
+        expires_at,
         issuer: "control-plane".into(),
         issuer_public_key: control.public_key_hex(),
         signature: String::new(),
@@ -355,4 +375,137 @@ fn local_info_lists_every_program() {
         200
     );
     assert_eq!(get(&url, &path, None).0, 200);
+}
+
+/// An upload grant is a job grant, and it admits one program upload and one
+/// key upload (INV-440). A second program upload with a spent grant is
+/// refused (409) and loads nothing new; another job's grant is not affected.
+#[test]
+fn a_spent_upload_grant_is_refused() {
+    let f = fixture();
+    let control = ServiceSigner::from_seed("control-plane", &[5; 32]).unwrap();
+    let url = controlled(&control);
+    let pid = &f.ids.program_id;
+    let keys = format!("/v1/programs/{pid}/keys");
+    let one = grant_for_job(&control, "job_a", "evaluator-1", pid);
+    let two = grant_for_job(&control, "job_b", "evaluator-1", pid);
+    assert_eq!(
+        post(&url, "/v1/programs", f.eir.as_bytes(), Some(&one)),
+        200
+    );
+    // Replaying the spent grant: refused, with an existing error code.
+    assert_eq!(
+        post(&url, "/v1/programs", f.eir.as_bytes(), Some(&one)),
+        409
+    );
+    // The program upload spent the program upload only: the keys go in once.
+    assert_eq!(post(&url, &keys, &f.keys, Some(&one)), 200);
+    assert_eq!(post(&url, &keys, &f.keys, Some(&one)), 409);
+    // Lookups and the listing are not uploads: they stay open to the grant.
+    let (status, info) = get(&url, "/v1/info", Some(&one));
+    assert_eq!((status, listed(&info)), (200, vec![pid.clone()]));
+    let key_id = Envelope::decode(&f.keys).unwrap().header.key_id.unwrap();
+    assert_eq!(get(&url, &format!("{keys}/{key_id}"), Some(&one)).0, 200);
+    // Another job's grant is its own.
+    assert_eq!(
+        post(&url, "/v1/programs", f.eir.as_bytes(), Some(&two)),
+        200
+    );
+    assert_eq!(post(&url, &keys, &f.keys, Some(&two)), 200);
+}
+
+/// A grant is valid through its expiry second, and its spent uploads are
+/// remembered through it too (review finding OB-F6): a spent grant used in
+/// its last second is never admitted again.
+#[test]
+fn a_spent_grant_stays_spent_through_its_last_second() {
+    let f = fixture();
+    let control = ServiceSigner::from_seed("control-plane", &[5; 32]).unwrap();
+    let url = controlled(&control);
+    let now = encompute_verification::service::now;
+    // Only an answer given within the last second counts: one that lands
+    // after it is refused as expired, with or without the fix (review
+    // finding N6). Such an attempt is repeated with a new grant.
+    for attempt in 0..5 {
+        let last = now() + 1;
+        let job = format!("job_e{attempt}");
+        let g = grant_until(&control, &job, "evaluator-1", &f.ids.program_id, last);
+        let first = post(&url, "/v1/programs", f.eir.as_bytes(), Some(&g));
+        if now() > last {
+            continue;
+        }
+        assert_eq!(first, 200);
+        while now() < last {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let again = post(&url, "/v1/programs", f.eir.as_bytes(), Some(&g));
+        if now() > last {
+            continue;
+        }
+        assert_eq!(
+            again, 409,
+            "a spent grant was not refused as spent in its last second"
+        );
+        return;
+    }
+    panic!("no attempt answered within the grant's last second");
+}
+
+/// A refused upload leaves the grant unspent (INV-440): the client can fix
+/// its request and use the same grant.
+#[test]
+fn a_refused_upload_leaves_the_grant_unspent() {
+    let f = fixture();
+    let control = ServiceSigner::from_seed("control-plane", &[5; 32]).unwrap();
+    let url = controlled(&control);
+    let pid = &f.ids.program_id;
+    let keys = format!("/v1/programs/{pid}/keys");
+    let g = grant_for_job(&control, "job_a", "evaluator-1", pid);
+    // Garbage program, keys before the program: both refused, nothing spent.
+    assert_eq!(post(&url, "/v1/programs", b"not a program", Some(&g)), 400);
+    assert_eq!(post(&url, &keys, &f.keys, Some(&g)), 404);
+    assert_eq!(post(&url, &keys, b"garbage", Some(&g)), 404);
+    assert_eq!(post(&url, "/v1/programs", f.eir.as_bytes(), Some(&g)), 200);
+    assert_eq!(post(&url, &keys, b"garbage", Some(&g)), 400);
+    assert_eq!(post(&url, &keys, &f.keys, Some(&g)), 200);
+    assert_eq!(post(&url, &keys, &f.keys, Some(&g)), 409);
+}
+
+/// Concurrent uploads with one grant: exactly one is admitted (INV-440).
+#[test]
+fn one_grant_admits_one_of_many_concurrent_uploads() {
+    let f = fixture();
+    let control = ServiceSigner::from_seed("control-plane", &[5; 32]).unwrap();
+    let url = controlled(&control);
+    let pid = f.ids.program_id.clone();
+    let g = grant_for_job(&control, "job_a", "evaluator-1", &pid);
+    let statuses: Vec<u16> = (0..8)
+        .map(|_| {
+            let (url, g, eir) = (url.clone(), g.clone(), f.eir.clone());
+            std::thread::spawn(move || post(&url, "/v1/programs", eir.as_bytes(), Some(&g)))
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+        .map(|h| h.join().unwrap())
+        .collect();
+    assert_eq!(
+        statuses.iter().filter(|s| **s == 200).count(),
+        1,
+        "{statuses:?}"
+    );
+    assert!(
+        statuses.iter().all(|s| *s == 200 || *s == 409),
+        "{statuses:?}"
+    );
+}
+
+/// Without a control plane there is no grant to spend: local development
+/// uploads stay repeatable.
+#[test]
+fn local_uploads_stay_repeatable() {
+    let f = fixture();
+    let url = start(Evaluator::new(Backends::MOCK, Limits::default()));
+    for _ in 0..3 {
+        assert_eq!(post(&url, "/v1/programs", f.eir.as_bytes(), None), 200);
+    }
 }

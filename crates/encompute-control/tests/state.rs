@@ -347,6 +347,114 @@ fn secagg_privacy_events_arrive_once_through_messages() {
     assert_eq!(v["entries"], 1);
 }
 
+/// Another service account that sends a message first under the ID of a
+/// coordinator's privacy event (review finding OB-F1) does not make the
+/// event a "duplicate": the ledger applies it by its event ID. And an event
+/// already applied, re-sent after its asset was revoked, is still answered
+/// as a duplicate (a coordinator's outbox never blocks on it).
+#[test]
+fn a_message_id_claimed_by_another_sender_does_not_stand_in_for_a_privacy_event() {
+    let Some(w) = world() else { return };
+    let t = &w.t;
+    let d = w.dataset_a.clone();
+    let sa =
+        Arc::new(encompute_verification::ServiceSigner::from_seed("secagg-2", &[32; 32]).unwrap());
+    let other =
+        Arc::new(encompute_verification::ServiceSigner::from_seed("secagg-x", &[33; 32]).unwrap());
+    for (id, s) in [("secagg-2", &sa), ("secagg-x", &other)] {
+        t.ok(
+            &w.platform,
+            "POST",
+            "/v1/organizations/platform/service-accounts",
+            Some(json!({"id": id, "kind": "secagg", "public_key": s.public_key_hex()})),
+        );
+    }
+    t.ok(
+        &w.a_owner,
+        "POST",
+        &format!("/v1/privacy/{d}/spenders"),
+        Some(json!({"service": "secagg-2"})),
+    );
+    let ev: encompute_privacy::PrivacyEvent =
+        serde_json::from_value(reserve("round-9-release", 200)).unwrap();
+    let seal = |s: &encompute_verification::ServiceSigner,
+                id: &str,
+                kind: &str,
+                payload: serde_json::Value| {
+        serde_json::to_value(
+            encompute_verification::service::seal_with_id(
+                s,
+                kind,
+                "control-plane",
+                encompute_verification::service::Scope {
+                    round: Some("round-9".into()),
+                    ..Default::default()
+                },
+                &payload,
+                300,
+                Some(id.to_owned()),
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    let commit: encompute_privacy::PrivacyEvent =
+        serde_json::from_value(json!({"kind": "commit", "event_id": "round-9-release",
+                                      "output_commitment": "c".repeat(64)}))
+        .unwrap();
+    let entries = || {
+        t.ok(&w.a_auditor, "GET", &format!("/v1/privacy/{d}"), None)["entries"]
+            .as_u64()
+            .unwrap()
+    };
+    let mut sent = vec![];
+    // For the reservation and then its commit: the other account claims the
+    // ID first with a message any account may send; the coordinator's event
+    // under that ID is applied, not answered as a duplicate.
+    for (n, (id, e)) in [
+        ("msg_0123456789abcdef0123456789abcdef", &ev),
+        ("msg_fedcba9876543210fedcba9876543210", &commit),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let claimed = t.ok(
+            &As::Service(other.clone()),
+            "POST",
+            "/v1/messages",
+            Some(seal(
+                &other,
+                id,
+                "secagg.round.completed",
+                json!({"duration_ms": 1}),
+            )),
+        );
+        assert_eq!(claimed["recorded"], true);
+        let event = seal(&sa, id, "privacy.event", json!({"asset": d, "event": e}));
+        let r = t.ok(
+            &As::Service(sa.clone()),
+            "POST",
+            "/v1/messages",
+            Some(event.clone()),
+        );
+        assert_eq!(r["duplicate"], false, "{r}");
+        assert_eq!(entries(), n as u64 + 1);
+        sent.push(event);
+    }
+    // Re-sent after the asset was revoked: each a duplicate, nothing added.
+    t.ok(&w.a_owner, "POST", &format!("/v1/assets/{d}/revoke"), None);
+    for event in sent {
+        let again = t.ok(
+            &As::Service(sa.clone()),
+            "POST",
+            "/v1/messages",
+            Some(event),
+        );
+        assert_eq!(again["duplicate"], true, "{again}");
+    }
+    assert_eq!(entries(), 2);
+}
+
 #[test]
 fn revocation_racing_submissions_leaves_no_usable_job() {
     let Some(w) = world() else { return };

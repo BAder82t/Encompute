@@ -41,7 +41,7 @@ Semantic versioning. Release candidates carry `-rc.N`:
 | first candidate | `v0.3.0-rc.1` | `0.3.0-rc.1` | `0.3.0rc1` |
 | next candidate | `v0.3.0-rc.2` | `0.3.0-rc.2` | `0.3.0rc2` |
 | release | `v0.3.0` | `0.3.0` | `0.3.0` |
-| patch | `v0.3.5` | `0.3.5` | `0.3.5` |
+| patch | `v0.3.6` | `0.3.6` | `0.3.6` |
 
 `v0.3.1` and `v0.3.2` exist only as failed release attempts. Neither has a
 GitHub release or signed artifacts. Their tags are immutable, kept as
@@ -62,9 +62,11 @@ supported (the public image tags `0.3.1` and `0.3.2` belong to them).
 `v0.3.3` carries the same product code with the corrected helper and the
 rehearsal below. `v0.3.4` adds dependency, container
 image and CI updates and the re-checked exceptions (expiring 2027-03-29) to
-the same security code. `v0.3.5`, the current release, fixes advisory
+the same security code. `v0.3.5` fixes advisory
 GHSA-j974-rrjp-mqwq in `aggregate join` and keeps the dependencies and
-exceptions of 0.3.4.
+exceptions of 0.3.4. `v0.3.6`, the current release, adds the opt-in state
+anchor, native TLS clients, an optional passphrase for `secret.key` and
+the other changes listed in the [release notes](release-notes-0.3.6.md).
 
 The Python version is the PEP 440 spelling of the same version.
 `scripts/release/check-version.sh <tag>` checks that the tag, `Cargo.toml`,
@@ -215,7 +217,7 @@ release); `--list` prints each row's command.
 | DP | `cargo test -p encompute-privacy`, runtime `--test privacy`, `test_privacy.py`, example 09 | |
 | patient DP-SGD | `test_dpsgd.py`, example 16 | |
 | HF/PEFT | `test_huggingface.py`, example 17 | |
-| control plane | `cargo test -p encompute-control -p encompute-keybroker -p encompute-verification` | `ENCOMPUTE_TEST_DATABASE_URL`, `ENCOMPUTE_TEST_BAO_ADDR`, `ENCOMPUTE_TEST_BAO_TOKEN` |
+| control plane | `cargo test -p encompute-control -p encompute-keybroker -p encompute-verification` | `ENCOMPUTE_TEST_DATABASE_URL`, `ENCOMPUTE_TEST_BAO_ADDR`, `ENCOMPUTE_TEST_BAO_TOKEN`, and the TLS PostgreSQL of `scripts/tls-test-db.sh` (`release-check.sh` starts it when unset) |
 | tenant isolation | `cargo test -p encompute-control --test isolation` (every route unauthenticated, wrong role, other tenant; the cross-tenant attack suite) | same services |
 | backup/restore | `scripts/release/backup-drill.sh` when present; else `scripts/enterprise-e2e.sh` (backup, restore, an older backup refused); else `deploy/docker-compose/smoke.sh` (backup, destroy, restore) | OpenFHE and the services and `pg_dump`/`psql`; or docker and the `:dev` images |
 | assurance | `assurance-report` (every security invariant) | |
@@ -567,6 +569,14 @@ together by digest:
   content-hashed name and rewrites the extension's RPATH; the result depends
   on the runner's libgomp. Compare the extension inside the wheel, not the
   wheel file.
+  Every wheel carries `LICENSE`, `LICENSING.md` and `THIRD_PARTY_NOTICES.md`
+  in `dist-info/licenses` (the notices list OpenFHE and, for the Linux
+  wheels, libgomp with its GPL-3.0 and GCC Runtime Library Exception texts).
+  The pinned maturin 1.7.4 only adds `LICENSE*`, and 1.8 or later reject the
+  `license-files` form that 1.7.4 reads, so
+  `scripts/release/add-wheel-licenses.py` adds them after the build. The
+  commercial audit runs its `--check` on every wheel; a wheel without
+  `THIRD_PARTY_NOTICES.md` fails the audit.
 - **Container images.** Layer timestamps are rewritten to `SOURCE_DATE_EPOCH`,
   but `apt-get install` takes whatever Debian serves on the day, so image
   digests change between builds even from the same base digest. The release's
@@ -619,8 +629,8 @@ an encrypted CKKS evaluation. It also has to pass the commercial dependency
 audit.
 
 ```sh
-gh workflow run pypi.yml -f tag=v0.3.5                  # dry run
-gh workflow run pypi.yml -f tag=v0.3.5 -f publish=true  # upload, after approval
+gh workflow run pypi.yml -f tag=v0.3.6                  # dry run
+gh workflow run pypi.yml -f tag=v0.3.6 -f publish=true  # upload, after approval
 ```
 
 If we don't have `publish=true` we will just do a dry run and upload

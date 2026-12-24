@@ -209,11 +209,31 @@ fn a_control_plane_coordinator_needs_every_budgeted_mapping_before_the_round() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A free local port (bound, then released).
+/// A free local port (bound, then released), never one given to another
+/// test of this binary. The coordinator binds it later, and an outgoing
+/// connection of a test running in parallel can take it meanwhile: the
+/// coordinator then exits with "Address already in use", and the callers
+/// start it again on another port (see [`port_taken`]).
 fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
+    static GIVEN: std::sync::Mutex<std::collections::BTreeSet<u16>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    loop {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        if GIVEN.lock().unwrap_or_else(|e| e.into_inner()).insert(port) {
+            return port;
+        }
+    }
 }
+
+/// Whether a coordinator's output says its port was taken before it bound
+/// it: a race of the test harness, not of the coordinator.
+fn port_taken(log: &str) -> bool {
+    log.contains("Address already in use")
+}
+
+/// How many ports a test tries before it gives up starting a coordinator.
+const PORT_ATTEMPTS: usize = 5;
 
 /// The output of a child process that is bounded by its own timeouts; it
 /// is killed if it runs past `limit`.
@@ -289,40 +309,57 @@ fn concurrent_joins_on_a_forked_ledger_never_release_an_uncounted_round() {
     };
     // A coordinator serving round `seq` on ledger directory `ledger`.
     let serve = |seq: u64, ledger: &str| -> (Child, u16, String) {
-        let port = free_port();
         let out = p(&format!("agg-{seq}.json"));
-        let args = [
-            "aggregate",
-            "serve",
-            &p("f.encompute"),
-            "--parties",
-            &p("parties.json"),
-            "--key",
-            &p("coord.key"),
-            "--listen",
-            &format!("127.0.0.1:{port}"),
-            "--sequence",
-            &seq.to_string(),
-            "--stage-timeout",
-            "20",
-            "--ledger",
-            &p(ledger),
-            "--out",
-            &out,
-            "--receipt",
-            &p(&format!("receipt-{seq}.json")),
-        ];
-        let c = spawn(args.iter().map(|a| a.to_string()).collect());
-        // Listening before any party joins.
-        let start = Instant::now();
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+        for _ in 0..PORT_ATTEMPTS {
+            let port = free_port();
+            let args = [
+                "aggregate",
+                "serve",
+                &p("f.encompute"),
+                "--parties",
+                &p("parties.json"),
+                "--key",
+                &p("coord.key"),
+                "--listen",
+                &format!("127.0.0.1:{port}"),
+                "--sequence",
+                &seq.to_string(),
+                "--stage-timeout",
+                "20",
+                "--ledger",
+                &p(ledger),
+                "--out",
+                &out,
+                "--receipt",
+                &p(&format!("receipt-{seq}.json")),
+            ];
+            let mut c = spawn(args.iter().map(|a| a.to_string()).collect());
+            // Listening before any party joins.
+            let start = Instant::now();
+            let mut exited = false;
+            while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+                if c.try_wait().unwrap().is_some() {
+                    exited = true;
+                    break;
+                }
+                assert!(
+                    start.elapsed() < Duration::from_secs(30),
+                    "round {seq} never listened"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            if !exited {
+                return (c, port, out);
+            }
+            // Only a port taken meanwhile is retried; any other exit fails.
+            let (_, so, se) = finish(c, Duration::from_secs(5));
+            let log = format!("{so}{se}");
             assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "round {seq} never listened"
+                port_taken(&log),
+                "round {seq} exited before listening: {log}"
             );
-            std::thread::sleep(Duration::from_millis(50));
         }
-        (c, port, out)
+        panic!("round {seq}: every port tried was taken before the coordinator bound it");
     };
     let join = |x: &str, port: u16| {
         let args = [
@@ -480,10 +517,6 @@ impl Consortium {
         out
     }
 
-    fn spawn(&self, args: &[String]) -> Child {
-        self.spawn_env(args, &[])
-    }
-
     fn spawn_env(&self, args: &[String], env: &[(String, String)]) -> Child {
         Command::new(env!("CARGO_BIN_EXE_encompute"))
             .args(args)
@@ -520,7 +553,9 @@ impl Consortium {
     }
 
     /// [`Self::serve_opts`], or the coordinator's output if it exits
-    /// before listening (it refuses to open the round).
+    /// before listening (it refuses to open the round). A coordinator whose
+    /// port was taken before it bound it is started again on another port:
+    /// it writes nothing before it binds (no control plane, no outbox here).
     fn try_serve(
         &self,
         seq: u64,
@@ -529,7 +564,53 @@ impl Consortium {
         extra: &[String],
         env: &[(String, String)],
     ) -> Result<(Child, u16, String), String> {
-        let port = free_port();
+        let mut log = String::new();
+        for _ in 0..PORT_ATTEMPTS {
+            match self.try_serve_on(free_port(), seq, ledger, stage_timeout, extra, env) {
+                Err(l) if port_taken(&l) => log = l,
+                r => return r,
+            }
+        }
+        Err(log)
+    }
+
+    /// [`Self::try_serve`] on `port`, once.
+    fn try_serve_on(
+        &self,
+        port: u16,
+        seq: u64,
+        ledger: &str,
+        stage_timeout: u64,
+        extra: &[String],
+        env: &[(String, String)],
+    ) -> Result<(Child, u16, String), String> {
+        let (args, out) = self.serve_args(port, seq, ledger, stage_timeout, extra);
+        let mut c = self.spawn_env(&args, env);
+        let start = Instant::now();
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            if c.try_wait().unwrap().is_some() {
+                let (_, so, se) = finish(c, Duration::from_secs(5));
+                return Err(format!("{so}{se}"));
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "round {seq} never listened"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok((c, port, out))
+    }
+
+    /// The arguments of a coordinator serving round `seq` on `port`, and its
+    /// output path.
+    fn serve_args(
+        &self,
+        port: u16,
+        seq: u64,
+        ledger: &str,
+        stage_timeout: u64,
+        extra: &[String],
+    ) -> (Vec<String>, String) {
         let out = self.p(&format!("agg-{seq}.json"));
         let mut args = vec![
             "aggregate".into(),
@@ -553,23 +634,15 @@ impl Consortium {
             self.p(&format!("receipt-{seq}.json")),
         ];
         args.extend(extra.iter().cloned());
-        let mut c = self.spawn_env(&args, env);
-        let start = Instant::now();
-        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-            if c.try_wait().unwrap().is_some() {
-                let (_, so, se) = finish(c, Duration::from_secs(5));
-                return Err(format!("{so}{se}"));
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "round {seq} never listened"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        Ok((c, port, out))
+        (args, out)
     }
 
     fn join(&self, x: &str, port: u16, extra: &[&str]) -> Child {
+        self.join_env(x, port, extra, &[])
+    }
+
+    /// [`Self::join`], with environment variables for that process only.
+    fn join_env(&self, x: &str, port: u16, extra: &[&str], env: &[(String, String)]) -> Child {
         let mut args = vec![
             "aggregate".into(),
             "join".into(),
@@ -591,7 +664,7 @@ impl Consortium {
             args.extend(["--timeout".into(), "60".into()]);
         }
         args.extend(extra.iter().map(|a| a.to_string()));
-        self.spawn(&args)
+        self.spawn_env(&args, env)
     }
 
     /// Round `seq` on `ledger`, every party joining once: the joins'
@@ -627,6 +700,34 @@ impl Drop for Consortium {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+/// The harness's own race: a port taken between [`free_port`] and the
+/// coordinator's bind. The coordinator's error is what [`port_taken`]
+/// recognises (on every OS the message says "Address already in use"), so
+/// `serve` starts the round again on another port. Any other exit still
+/// fails the test. The coordinator is started directly here: the harness
+/// waits for a connection to its port, which a listener held by this test
+/// would answer.
+#[test]
+fn a_coordinator_whose_port_was_taken_is_started_on_another() {
+    let c = Consortium::new("porttaken", "3.0");
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port();
+    let (args, out) = c.serve_args(port, 1, "L", 20, &[]);
+    let (ok, so, se) = finish(c.spawn_env(&args, &[]), Duration::from_secs(30));
+    let log = format!("{so}{se}");
+    assert!(
+        !ok,
+        "a coordinator bound port {port}, which a listener holds: {log}"
+    );
+    assert!(port_taken(&log), "not recognised as a taken port: {log}");
+    assert!(!std::path::Path::new(&out).exists());
+    let (mut coord, got, _) = c.serve(1, "L");
+    assert_ne!(got, port);
+    let _ = coord.kill();
+    let _ = coord.wait();
+    drop(taken);
 }
 
 /// Round `seq` on L, its ledgers moved aside once the coordinator has shown
@@ -1044,6 +1145,8 @@ struct Faults {
     /// Each party's proxy rule, in [`PARTIES`] order.
     rules: [Rule; 3],
     join_args: [Vec<String>; 3],
+    /// Environment variables for each party's join process only.
+    join_env: [Vec<(String, String)>; 3],
     serve_args: Vec<String>,
     serve_env: Vec<(String, String)>,
     stage_timeout: u64,
@@ -1057,6 +1160,7 @@ impl Faults {
         Self {
             rules: [forward_all(), forward_all(), forward_all()],
             join_args: Default::default(),
+            join_env: Default::default(),
             serve_args: vec![],
             serve_env: vec![],
             stage_timeout: 8,
@@ -1113,10 +1217,10 @@ impl Consortium {
         let mut joins: Vec<Child> = PARTIES
             .iter()
             .zip(&proxies)
-            .zip(&f.join_args)
-            .map(|((&x, px), extra)| {
+            .zip(f.join_args.iter().zip(&f.join_env))
+            .map(|((&x, px), (extra, env))| {
                 let extra: Vec<&str> = extra.iter().map(String::as_str).collect();
-                self.join(x, px.port, &extra)
+                self.join_env(x, px.port, &extra, env)
             })
             .collect();
         during(&proxies, &mut joins);
@@ -1484,4 +1588,876 @@ fn a_state_restored_from_an_older_copy_is_covered_by_the_ledger_kept() {
     assert_coordinator_refused(&r3);
     spent += a_released(&r3);
     assert_within_budget(spent);
+}
+
+// --- the party-state freshness anchor (INV-426, INV-427, INV-428) -----------------
+
+impl Consortium {
+    /// Where party `x`'s file anchor lives: another directory than its state.
+    fn anchor_file(&self, x: &str) -> String {
+        std::fs::create_dir_all(self.dir.join("anchors")).unwrap();
+        self.p(&format!("anchors/{x}.mark"))
+    }
+
+    /// `--state-anchor` for party `x`.
+    fn anchor_args(&self, x: &str) -> Vec<String> {
+        vec![
+            "--state-anchor".into(),
+            format!("file:{}", self.anchor_file(x)),
+        ]
+    }
+
+    /// Every party anchored.
+    fn all_anchored(&self) -> Faults {
+        let mut f = Faults::none();
+        for (i, x) in PARTIES.iter().enumerate() {
+            f.join_args[i] = self.anchor_args(x);
+        }
+        f
+    }
+
+    /// Only hospital-a anchored.
+    fn a_anchored(&self) -> Faults {
+        let mut f = Faults::none();
+        f.join_args[0] = self.anchor_args("a");
+        f
+    }
+
+    /// Only hospital-a anchored, in OpenBao's KV-v2 engine (`bao-kv:secret`,
+    /// the dev server's mount) at `addr` with `token`.
+    fn a_anchored_on_openbao(&self, addr: &str, token: &str) -> Faults {
+        let mut f = Faults::none();
+        f.join_args[0] = vec!["--state-anchor".into(), "bao-kv:secret".into()];
+        f.join_env[0] = vec![
+            ("BAO_ADDR".into(), addr.into()),
+            ("BAO_TOKEN".into(), token.into()),
+        ];
+        f
+    }
+
+    fn cli(&self, args: &[&str]) -> (i32, String, String) {
+        encompute(args)
+    }
+
+    fn copy_dir(&self, from: &str, to: &str) {
+        let _ = std::fs::remove_dir_all(self.p(to));
+        std::fs::create_dir_all(self.p(to)).unwrap();
+        for e in std::fs::read_dir(self.p(from)).unwrap() {
+            let e = e.unwrap();
+            std::fs::copy(e.path(), self.dir.join(to).join(e.file_name())).unwrap();
+        }
+    }
+}
+
+/// The adversary of the design's section 1: after round 1 every party's
+/// state and the coordinator's ledgers are saved; round 2 runs; the states
+/// and the ledgers are restored to the saved point (a coordinator rolling
+/// back to match owners it knows restored, with enough colluding parties).
+/// Returns hospital-a's releases and the round-3 run.
+fn restore_everything(anchored: bool) -> (u32, Run, Consortium) {
+    if anchored {
+        restore_everything_with("restore-anchored", |c| c.a_anchored())
+    } else {
+        restore_everything_with("restore-plain", |_| Faults::none())
+    }
+}
+
+/// [`restore_everything`], every round joined under `faults`.
+fn restore_everything_with(
+    name: &str,
+    faults: impl Fn(&Consortium) -> Faults,
+) -> (u32, Run, Consortium) {
+    let c = Consortium::with_program(name, &program_quorum("1.2"));
+    let r1 = c.round_via(1, "L", &faults(&c), |_, _| {});
+    assert!(r1.released && r1.joins[0].0, "{}", r1.log);
+    let mut spent = a_released(&r1);
+    for x in PARTIES {
+        std::fs::copy(c.p(&format!("{x}.state")), c.p(&format!("{x}.state.saved"))).unwrap();
+    }
+    c.copy_dir("L", "L.saved");
+    let r2 = c.round_via(2, "L", &faults(&c), |_, _| {});
+    assert!(r2.released && r2.joins[0].0, "{}", r2.log);
+    spent += a_released(&r2);
+    for x in PARTIES {
+        std::fs::copy(c.p(&format!("{x}.state.saved")), c.p(&format!("{x}.state"))).unwrap();
+    }
+    std::fs::remove_dir_all(c.p("L")).unwrap();
+    c.copy_dir("L.saved", "L");
+    let r3 = c.round_via(3, "L", &faults(&c), |_, _| {});
+    spent += a_released(&r3);
+    (spent, r3, c)
+}
+
+/// INV-426, adversarial and end to end. Without an anchor, the restored
+/// states and ledgers put hospital-a's input into three releases on a budget
+/// of two (the residual of 0.3.5): the control that shows the attack is real.
+#[test]
+fn a_state_restored_with_its_ledgers_spends_budget_again_without_an_anchor() {
+    let (spent, r3, _c) = restore_everything(false);
+    assert!(r3.released && r3.joins[0].0, "{}", r3.log);
+    assert!(spent > A_AFFORDS, "the attack no longer shows: {spent}");
+}
+
+/// INV-426. The same script with hospital-a's state anchored: hospital-a is
+/// refused (ENC2202) before it sends a request, and its spend stays within
+/// its budget.
+#[test]
+fn a_state_restored_with_its_ledgers_is_refused_by_its_anchor() {
+    let (spent, r3, c) = restore_everything(true);
+    let (ok, out, err) = &r3.joins[0];
+    assert!(!ok, "{out}{err}\n{}", r3.log);
+    assert!(
+        err.contains("ENC2202") && err.contains("older copy"),
+        "{err}"
+    );
+    assert!(err.contains("Nothing was sent"), "{err}");
+    assert!(!r3.masked[0], "{}", r3.log);
+    assert_within_budget(spent);
+    // The refused join wrote nothing: the state is still the restored copy.
+    assert_eq!(c.pending("a"), 1, "{}", c.state("a"));
+}
+
+/// INV-426 on a real OpenBao (the services CI job, with
+/// `ENCOMPUTE_TEST_BAO_ADDR` and `ENCOMPUTE_TEST_BAO_TOKEN`; skipped without
+/// them unless `ENCOMPUTE_REQUIRE_SERVICES`): the restore attack with
+/// hospital-a's state anchored in KV-v2 (`bao-kv:secret`) is refused the same
+/// way, before a request is sent, and the spend stays within the budget.
+#[test]
+fn a_state_restored_with_its_ledgers_is_refused_by_its_openbao_anchor() {
+    let (addr, token) = match (
+        std::env::var("ENCOMPUTE_TEST_BAO_ADDR"),
+        std::env::var("ENCOMPUTE_TEST_BAO_TOKEN"),
+    ) {
+        (Ok(a), Ok(t)) => (a, t),
+        _ if std::env::var("ENCOMPUTE_REQUIRE_SERVICES").is_ok() => {
+            panic!("ENCOMPUTE_REQUIRE_SERVICES is set but ENCOMPUTE_TEST_BAO_ADDR is not")
+        }
+        _ => {
+            eprintln!("SKIPPED: set ENCOMPUTE_TEST_BAO_ADDR and ENCOMPUTE_TEST_BAO_TOKEN");
+            return;
+        }
+    };
+    let (spent, r3, c) = restore_everything_with("restore-openbao", |c| {
+        c.a_anchored_on_openbao(&addr, &token)
+    });
+    let (ok, out, err) = &r3.joins[0];
+    assert!(!ok, "{out}{err}\n{}", r3.log);
+    assert!(
+        err.contains("ENC2202") && err.contains("older copy"),
+        "{err}"
+    );
+    assert!(err.contains("Nothing was sent"), "{err}");
+    assert!(!r3.masked[0], "{}", r3.log);
+    assert_within_budget(spent);
+    assert_eq!(c.pending("a"), 1, "{}", c.state("a"));
+}
+
+/// INV-426 negative: another party's state over hospital-a's is refused; a's
+/// own state at the same generation is accepted (the control).
+#[test]
+fn another_partys_state_is_refused() {
+    let c = Consortium::with_program("otherparty", &program_quorum("3.0"));
+    // Every party anchored, so b.state is an anchored state of hospital-b.
+    let r1 = c.round_via(1, "L", &c.all_anchored(), |_, _| {});
+    assert!(r1.released && r1.joins.iter().all(|j| j.0), "{}", r1.log);
+    std::fs::copy(c.p("a.state"), c.p("a.state.mine")).unwrap();
+    std::fs::copy(c.p("b.state"), c.p("a.state")).unwrap();
+    let r2 = c.round_via(2, "L", &c.all_anchored(), |_, _| {});
+    let (ok, out, err) = &r2.joins[0];
+    assert!(!ok && err.contains("ENC2202"), "{out}{err}");
+    assert!(err.contains("belongs to hospital-b"), "{err}");
+    assert!(!r2.masked[0], "{}", r2.log);
+    // Control: its own state at that generation is accepted.
+    std::fs::copy(c.p("a.state.mine"), c.p("a.state")).unwrap();
+    let r3 = c.round_via(3, "L", &c.all_anchored(), |_, _| {});
+    assert!(r3.joins[0].0 && r3.masked[0], "{}", r3.log);
+}
+
+/// INV-428 negative: an anchored state is refused without its anchor, with an
+/// empty one, and with another party's; with its own it is accepted.
+#[test]
+fn an_anchored_state_needs_its_anchor() {
+    let c = Consortium::with_program("needsanchor", &program_quorum("3.0"));
+    let r1 = c.round_via(1, "L", &c.a_anchored(), |_, _| {});
+    assert!(r1.released && r1.joins[0].0, "{}", r1.log);
+    // No flag.
+    let r2 = c.round_via(2, "L", &Faults::none(), |_, _| {});
+    let (ok, _, err) = &r2.joins[0];
+    assert!(!ok && err.contains("pass --state-anchor"), "{err}");
+    assert!(!r2.masked[0]);
+    // An empty anchor (another file); and hospital-b's anchor.
+    let mut f = Faults::none();
+    f.join_args[0] = vec![
+        "--state-anchor".into(),
+        format!("file:{}", c.anchor_file("empty")),
+    ];
+    let r3 = c.round_via(3, "L", &f, |_, _| {});
+    let (ok, _, err) = &r3.joins[0];
+    assert!(!ok && err.contains("no anchor"), "{err}");
+    let mut f = Faults::none();
+    f.join_args[0] = c.anchor_args("b");
+    let r4 = c.round_via(4, "L", &f, |_, _| {});
+    let (ok, _, err) = &r4.joins[0];
+    assert!(!ok && err.contains("ENC2202"), "{err}");
+    assert!(!r4.masked[0]);
+    // Control: its own anchor, by the flag and by the environment variable.
+    let r5 = c.round_via(5, "L", &c.a_anchored(), |_, _| {});
+    assert!(r5.joins[0].0 && r5.masked[0], "{}", r5.log);
+    // And by ENCOMPUTE_STATE_ANCHOR, set for that process only.
+    let (coord, port, _) = c.serve(6, "L");
+    let env = [(
+        "ENCOMPUTE_STATE_ANCHOR".to_owned(),
+        format!("file:{}", c.anchor_file("a")),
+    )];
+    let joins: Vec<Child> = PARTIES
+        .iter()
+        .map(|&x| {
+            let e: &[(String, String)] = if x == "a" { &env } else { &[] };
+            c.join_env(x, port, &[], e)
+        })
+        .collect();
+    let joins: Vec<_> = joins
+        .into_iter()
+        .map(|j| finish(j, Duration::from_secs(120)))
+        .collect();
+    let _ = finish(coord, Duration::from_secs(120));
+    assert!(joins[0].0, "{joins:?}");
+}
+
+/// INV-427 negative and end to end. An anchor that cannot be read sends
+/// nothing; an anchor that cannot be advanced at the charge (write 2) leaves
+/// the masked input unsent and the charge counted, and the next join, with
+/// the anchor back, accepts the state one write ahead. Control: a reachable
+/// anchor forwards the masked input.
+#[test]
+fn an_unreachable_anchor_sends_nothing() {
+    let c = Consortium::with_program("unreachable", &program_quorum("1.2"));
+    let r1 = c.round_via(1, "L", &c.a_anchored(), |_, _| {});
+    assert!(r1.released && r1.joins[0].0 && r1.masked[0], "{}", r1.log);
+    let mut spent = a_released(&r1);
+    // At opening: the anchor path is a directory (unreadable as a file).
+    let mark = c.anchor_file("a");
+    let saved = std::fs::read(&mark).unwrap();
+    std::fs::remove_file(&mark).unwrap();
+    std::fs::create_dir(&mark).unwrap();
+    let r2 = c.round_via(2, "L", &c.a_anchored(), |px, _| {
+        let _ = px;
+    });
+    let (ok, _, err) = &r2.joins[0];
+    assert!(!ok && err.contains("ENC2202"), "{err}");
+    assert!(err.contains("state anchor unavailable"), "{err}");
+    assert!(err.contains("nothing was sent"), "{err}");
+    spent += a_released(&r2);
+    std::fs::remove_dir(&mark).unwrap();
+    std::fs::write(&mark, &saved).unwrap();
+    // At write 2: the anchor's temporary file is taken once the inbox is seen.
+    let go = Arc::new(AtomicBool::new(false));
+    let g = go.clone();
+    let hold: Rule = Arc::new(move |l: &str| {
+        if l.starts_with("GET /v1/inbox/") && !g.load(Ordering::SeqCst) {
+            Act::Hold
+        } else {
+            Act::Forward
+        }
+    });
+    let mut f = c.a_anchored();
+    f.rules[0] = hold;
+    let tmp = format!("{mark}.tmp");
+    let r3 = c.round_via(3, "L", &f, |px, _| {
+        wait_until("hospital-a waiting for its inbox", || {
+            px[0].saw("GET /v1/inbox/")
+        });
+        std::fs::create_dir(&tmp).unwrap();
+        go.store(true, Ordering::SeqCst);
+    });
+    std::fs::remove_dir(&tmp).unwrap();
+    let (ok, _, err) = &r3.joins[0];
+    assert!(!ok && err.contains("state anchor unavailable"), "{err}");
+    assert!(err.contains("masked input was not sent"), "{err}");
+    assert!(
+        !r3.masked[0],
+        "the input left without its anchor\n{}",
+        r3.log
+    );
+    spent += a_released(&r3);
+    // The charge is in the file (one write ahead of the anchor).
+    assert_eq!(c.pending("a"), 2, "{}", c.state("a"));
+    // The anchor is back: the next join accepts the state one write ahead
+    // (no "older copy"), counts the charge the file holds, and is refused for
+    // the budget, which affords two rounds.
+    let r4 = c.round_via(4, "L", &c.a_anchored(), |_, _| {});
+    spent += a_released(&r4);
+    assert_a_refused(&r4, Some("counting 1 round(s)"));
+    assert!(!r4.joins[0].2.contains("older copy"), "{}", r4.log);
+    assert_within_budget(spent);
+}
+
+/// INV-427 end to end. hospital-a's join is killed after its masked input
+/// passed; the next join, anchored, is accepted (no false refusal) and both
+/// rounds are counted.
+#[test]
+fn a_killed_join_recovers_with_its_charge_counted() {
+    let c = Consortium::with_program("killedanchored", &program_quorum("1.2"));
+    let r1 = c.round_via(1, "L", &c.a_anchored(), |_, _| {});
+    assert!(r1.released && r1.joins[0].0, "{}", r1.log);
+    let mut f = c.a_anchored();
+    f.rules[0] = on("GET /v1/survivors", Act::Hold);
+    f.move_aside = true;
+    let r2 = c.round_via(2, "L", &f, |px, joins| {
+        wait_until("hospital-a's round-2 input", || {
+            px[0].passed("POST /v1/masked")
+        });
+        joins[0].kill().unwrap();
+    });
+    assert!(r2.released && r2.masked[0], "{}", r2.log);
+    assert_eq!(c.pending("a"), 2, "{}", c.state("a"));
+    for x in ["b", "c"] {
+        c.resolve(x);
+    }
+    // Round 3: accepted by the anchor (state and anchor agree after the kill)
+    // and refused for the budget it already spent (ENC2201, counting 1).
+    let r3 = c.round_via(3, "L", &c.a_anchored(), |_, _| {});
+    let (ok, _, err) = &r3.joins[0];
+    assert!(!ok && err.contains("ENC2201"), "{err}");
+    assert!(!err.contains("older copy"), "a false refusal: {err}");
+}
+
+/// INV-428 end to end: the first anchored join binds a state that 0.3.5 wrote
+/// and keeps every pending charge; the same state without the flag stays
+/// format 1.
+#[test]
+fn a_0_3_5_state_binds_and_keeps_its_charges() {
+    let c = Consortium::with_program("bind", &program_quorum("3.0"));
+    let r1 = c.honest(1);
+    assert!(r1.released && r1.joins[0].0, "{}", r1.log);
+    let before = std::fs::read(c.p("a.state")).unwrap();
+    let st = c.state("a");
+    assert!(
+        st.get("format").is_none() && st.get("anchor").is_none(),
+        "{st}"
+    );
+    assert_eq!(c.pending("a"), 1);
+    let r2 = c.round_via(2, "L", &c.a_anchored(), |_, _| {});
+    assert!(r2.released && r2.joins[0].0, "{}", r2.log);
+    let st = c.state("a");
+    assert_eq!(st["format"], 2, "{st}");
+    assert!(st["sequence"].is_string(), "{st}");
+    assert_eq!(c.pending("a"), 2, "a charge was lost in the bind");
+    assert!(
+        r2.joins[0].2.contains("state anchor created"),
+        "{:?}",
+        r2.joins[0]
+    );
+    // The first anchored write chained to the bytes 0.3.5 wrote.
+    assert_ne!(std::fs::read(c.p("a.state")).unwrap(), before);
+    // Control: unanchored, the same flow stays format 1.
+    let d = Consortium::with_program("bindplain", &program_quorum("3.0"));
+    for seq in [1, 2] {
+        let r = d.honest(seq);
+        assert!(r.released && r.joins[0].0, "{}", r.log);
+    }
+    assert!(d.state("a").get("format").is_none(), "{}", d.state("a"));
+}
+
+/// A2: `aggregate pending` and `aggregate resolve`, on an anchored state. A
+/// receipt from another ledger leaves every asset unresolved; `pending`
+/// lists them without writing; `resolve` is a chained write that advances
+/// the anchor, and the next round is joined. Negative controls: an asset that
+/// is not unresolved, a stale anchored state, and an unresolved asset still
+/// blocking until resolved.
+#[test]
+fn pending_and_resolve_on_an_anchored_state() {
+    let c = Consortium::new("resolve", "3.0");
+    let all = |c: &Consortium| c.all_anchored();
+    for seq in [1, 2] {
+        let r = c.round_via(seq, "L", &all(&c), |_, _| {});
+        assert!(r.released && r.joins.iter().all(|j| j.0), "{}", r.log);
+    }
+    let mut f = all(&c);
+    f.move_aside = true;
+    let r3 = c.round_via(3, "L", &f, |_, _| {});
+    assert!(r3.joins.iter().all(|j| !j.0), "{}", r3.log);
+    let st = c.state("a");
+    assert!(st["unresolved"]["gradient-a"].is_string(), "{st}");
+    let a_state = c.p("a.state");
+    // `pending` reads, lists, and writes nothing.
+    let before = std::fs::read(&a_state).unwrap();
+    let (code, out, err) = c.cli(&[
+        "aggregate",
+        "pending",
+        "--state",
+        &a_state,
+        "--state-anchor",
+        &format!("file:{}", c.anchor_file("a")),
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("Pending") && out.contains("3"), "{out}");
+    assert!(
+        out.contains("gradient-a") && out.contains("checked against its anchor"),
+        "{out}"
+    );
+    assert_eq!(std::fs::read(&a_state).unwrap(), before);
+    // Negative: an asset that is not unresolved (every receipt asset is, here).
+    let key = c.p("a.key");
+    let anchor = format!("file:{}", c.anchor_file("a"));
+    let resolve = |asset: &str| {
+        c.cli(&[
+            "aggregate",
+            "resolve",
+            "--state",
+            &a_state,
+            "--asset",
+            asset,
+            "--party",
+            "hospital-a",
+            "--key",
+            &key,
+            "--state-anchor",
+            &anchor,
+        ])
+    };
+    let (code, _, err) = resolve("gradient-z");
+    assert_ne!(code, 0);
+    assert!(err.contains("not unresolved"), "{err}");
+    assert_eq!(std::fs::read(&a_state).unwrap(), before);
+    // Resolve it: a chained write, the anchor advances, the charges stay.
+    let gen_before = c.state("a")["anchor"]["generation"].as_u64().unwrap();
+    let (code, out, err) = resolve("gradient-a");
+    assert_eq!(code, 0, "{out}{err}");
+    let st = c.state("a");
+    assert!(st["unresolved"].get("gradient-a").is_none(), "{st}");
+    assert!(
+        st["unresolved"].get("gradient-b").is_some(),
+        "only a was resolved: {st}"
+    );
+    assert_eq!(st["anchor"]["generation"].as_u64().unwrap(), gen_before + 1);
+    assert_eq!(c.pending("a"), 3, "{st}");
+    // The anchor moved with it: the pre-resolve file is now an older copy.
+    std::fs::write(&a_state, &before).unwrap();
+    let (code, _, err) = resolve("gradient-a");
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("ENC2202") && err.contains("older copy"),
+        "{err}"
+    );
+    // Unanchored states resolve too (no anchor, a plain write).
+    let p = Consortium::new("resolveplain", "3.0");
+    for seq in [1, 2] {
+        assert!(p.round(seq, "L").2);
+    }
+    let r = release_on_a_ledger_moved_aside(&p, 3);
+    assert!(r.iter().all(|j| !j.0));
+    let (code, out, err) = p.cli(&[
+        "aggregate",
+        "resolve",
+        "--state",
+        &p.p("b.state"),
+        "--asset",
+        "gradient-b",
+        "--party",
+        "hospital-b",
+        "--key",
+        &p.p("b.key"),
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(p.state("b")["unresolved"].get("gradient-b").is_none());
+    assert_eq!(p.pending("b"), 3);
+}
+
+/// A3: `aggregate resolve` writes nothing when it will refuse: a missing
+/// `--state` creates neither a state nor an anchor, and an asset that is not
+/// unresolved leaves a 0.3.5 state as it was (format 1, no anchor).
+#[test]
+fn resolve_that_will_refuse_writes_no_state_and_no_anchor() {
+    let c = Consortium::with_program("resolvenowrite", &program_quorum("3.0"));
+    let r1 = c.honest(1);
+    assert!(r1.released && r1.joins[0].0, "{}", r1.log);
+    let key = c.p("a.key");
+    let anchor_file = c.anchor_file("a");
+    let anchor = format!("file:{anchor_file}");
+    let resolve = |state: &str| {
+        c.cli(&[
+            "aggregate",
+            "resolve",
+            "--state",
+            state,
+            "--asset",
+            "gradient-a",
+            "--party",
+            "hospital-a",
+            "--key",
+            &key,
+            "--state-anchor",
+            &anchor,
+        ])
+    };
+    // A mistyped --state: no state file, no anchor.
+    let missing = c.p("typo.state");
+    let (code, _, err) = resolve(&missing);
+    assert_ne!(code, 0);
+    assert!(err.contains("no such state file"), "{err}");
+    assert!(!std::path::Path::new(&missing).exists());
+    assert!(!std::path::Path::new(&anchor_file).exists());
+    // A 0.3.5-shaped state, an asset that is not unresolved.
+    let a_state = c.p("a.state");
+    let before = std::fs::read(&a_state).unwrap();
+    assert!(c.state("a").get("format").is_none());
+    let (code, _, err) = resolve(&a_state);
+    assert_ne!(code, 0);
+    assert!(err.contains("not unresolved"), "{err}");
+    assert_eq!(std::fs::read(&a_state).unwrap(), before);
+    assert!(!std::path::Path::new(&anchor_file).exists());
+}
+
+// --- the coordinator's outbox ---------------------------------------------
+
+/// How a [`FakeControl`] answers.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Plane {
+    /// Accepts every message.
+    Up,
+    /// Refuses every message (503).
+    Down,
+    /// Accepts the reservations only: it goes down after the release.
+    ReservesOnly,
+}
+
+#[derive(Default)]
+struct Received {
+    /// Messages applied, in order: (kind, message ID, event ID if any,
+    /// whether it was a reservation).
+    applied: Vec<(String, String, Option<String>, bool)>,
+    /// Messages recognised as already applied.
+    duplicates: usize,
+    /// Messages refused.
+    refused: usize,
+}
+
+/// A control plane that records signed messages the way the real one does:
+/// a message once by its ID and a privacy event once by its event ID (the
+/// signature is not checked here). The real receiver's dedup is tested in
+/// encompute-control; this one lets the CLI's traffic be counted.
+struct FakeControl {
+    port: u16,
+    mode: Arc<Mutex<Plane>>,
+    got: Arc<Mutex<Received>>,
+}
+
+impl FakeControl {
+    fn new(mode: Plane) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mode = Arc::new(Mutex::new(mode));
+        let got: Arc<Mutex<Received>> = Arc::default();
+        let (m, g) = (mode.clone(), got.clone());
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(c) = conn else { continue };
+                let (m, g) = (m.clone(), g.clone());
+                std::thread::spawn(move || fake_control_one(c, &m, &g));
+            }
+        });
+        Self { port, mode, got }
+    }
+
+    fn set(&self, mode: Plane) {
+        *self.mode.lock().unwrap() = mode;
+    }
+
+    fn kinds(&self) -> Vec<String> {
+        let g = self.got.lock().unwrap();
+        g.applied.iter().map(|a| a.0.clone()).collect()
+    }
+
+    /// Applied privacy events: (reservations, commits).
+    fn events(&self) -> (usize, usize) {
+        let g = self.got.lock().unwrap();
+        let ev = g.applied.iter().filter(|a| a.2.is_some());
+        let reserves = ev.clone().filter(|a| a.3).count();
+        (reserves, ev.count() - reserves)
+    }
+
+    fn completions(&self) -> usize {
+        self.kinds()
+            .iter()
+            .filter(|k| *k == "secagg.round.completed")
+            .count()
+    }
+
+    fn env(&self, c: &Consortium) -> Vec<(String, String)> {
+        std::fs::write(c.p("service.key"), [7u8; 32]).unwrap();
+        vec![
+            (
+                "ENCOMPUTE_CONTROL_URL".into(),
+                format!("http://127.0.0.1:{}", self.port),
+            ),
+            ("ENCOMPUTE_SERVICE_ID".into(), "coordinator".into()),
+            ("ENCOMPUTE_SERVICE_KEY_FILE".into(), c.p("service.key")),
+        ]
+    }
+
+    /// A round's faults: the coordinator reports to this control plane.
+    fn faults(&self, c: &Consortium) -> Faults {
+        let mut f = Faults::none();
+        f.serve_env = self.env(c);
+        for x in PARTIES {
+            f.serve_args
+                .extend(["--control-asset".into(), format!("gradient-{x}=ctl-{x}")]);
+        }
+        f
+    }
+
+    /// `encompute aggregate flush` against this control plane.
+    fn flush(&self, c: &Consortium, extra: &[&str]) -> (i32, String, String) {
+        let o = Command::new(env!("CARGO_BIN_EXE_encompute"))
+            .args(["aggregate", "flush", "--ledger", &c.p("L")])
+            .args(extra)
+            .envs(self.env(c))
+            .output()
+            .unwrap();
+        (
+            o.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&o.stdout).into(),
+            String::from_utf8_lossy(&o.stderr).into(),
+        )
+    }
+}
+
+fn fake_control_one(mut client: std::net::TcpStream, mode: &Mutex<Plane>, got: &Mutex<Received>) {
+    let mut req = vec![];
+    let mut buf = [0u8; 8192];
+    let head_end = loop {
+        if let Some(i) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+            break i + 4;
+        }
+        match client.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => req.extend_from_slice(&buf[..n]),
+        }
+    };
+    let head = String::from_utf8_lossy(&req[..head_end]).into_owned();
+    let len = head
+        .lines()
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse::<usize>().ok())
+        .unwrap_or(0);
+    while req.len() < head_end + len {
+        match client.read(&mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(n) => req.extend_from_slice(&buf[..n]),
+        }
+    }
+    let m: serde_json::Value = serde_json::from_slice(&req[head_end..]).unwrap_or_default();
+    let kind = m["kind"].as_str().unwrap_or_default().to_owned();
+    let id = m["message_id"].as_str().unwrap_or_default().to_owned();
+    let event = &m["payload"]["event"];
+    let event_id = event["event_id"].as_str().map(str::to_owned);
+    let reserve = event["kind"] == "reserve";
+    let accept = match *mode.lock().unwrap() {
+        Plane::Up => true,
+        Plane::Down => false,
+        Plane::ReservesOnly => kind == "privacy.event" && reserve,
+    };
+    let mut g = got.lock().unwrap();
+    let (status, body) = if !accept {
+        g.refused += 1;
+        ("503 Service Unavailable", "{}".to_owned())
+    } else {
+        let again = g
+            .applied
+            .iter()
+            .any(|a| a.1 == id || (event_id.is_some() && a.2 == event_id && a.3 == reserve));
+        if again {
+            g.duplicates += 1;
+            ("200 OK", r#"{"duplicate":true}"#.to_owned())
+        } else {
+            g.applied.push((kind, id, event_id, reserve));
+            ("200 OK", r#"{"duplicate":false}"#.to_owned())
+        }
+    };
+    drop(g);
+    let _ = client.write_all(
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .as_bytes(),
+    );
+}
+
+fn outbox_entries(c: &Consortium) -> Vec<serde_json::Value> {
+    match std::fs::read(c.p("L/control-outbox.json")) {
+        Ok(b) => serde_json::from_slice::<serde_json::Value>(&b).unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .clone(),
+        Err(_) => vec![],
+    }
+}
+
+/// A round whose control plane goes down once the release is written: the
+/// round is released and succeeds, the commits and the completion are
+/// queued in the outbox (mode 0600, in order), and a negative control (the
+/// receiver) shows they had not arrived. `aggregate flush` then delivers
+/// them once, in order; running it again, or from a copy of the old file,
+/// delivers nothing twice.
+#[test]
+fn events_lost_when_the_control_plane_is_down_after_the_release_are_queued_and_flushed_once() {
+    let c = Consortium::with_program("outboxflush", &program_quorum("3.0"));
+    let plane = FakeControl::new(Plane::ReservesOnly);
+    let r = c.round_via(1, "L", &plane.faults(&c), |_, _| {});
+    assert!(
+        r.released && r.log.contains("AGGREGATION COMPLETE"),
+        "{}",
+        r.log
+    );
+    assert!(r.log.contains("queued in"), "{}", r.log);
+    // Negative control: the receiver has the reservations only. Without the
+    // outbox the commits and the completion would be gone for good.
+    assert_eq!(plane.events(), (3, 0));
+    assert_eq!(plane.completions(), 0);
+    let queued = outbox_entries(&c);
+    let kinds: Vec<&str> = queued.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "privacy.event",
+            "privacy.event",
+            "privacy.event",
+            "secagg.round.completed"
+        ]
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(c.p("L/control-outbox.json"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let saved = std::fs::read(c.p("L/control-outbox.json")).unwrap();
+    // Still down: flush delivers nothing, keeps everything and fails.
+    plane.set(Plane::Down);
+    let (code, out, err) = plane.flush(&c, &[]);
+    assert_ne!(code, 0, "{out}{err}");
+    assert_eq!(outbox_entries(&c).len(), 4);
+    // Back up: delivered in order, each removed once accepted.
+    plane.set(Plane::Up);
+    let (code, out, err) = plane.flush(&c, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(out.contains("4 delivered, 0 still queued"), "{out}");
+    assert_eq!(plane.events(), (3, 3));
+    assert_eq!(plane.completions(), 1);
+    assert_eq!(
+        plane.kinds().last().map(String::as_str),
+        Some("secagg.round.completed")
+    );
+    assert!(outbox_entries(&c).is_empty());
+    // A second flush has nothing to send.
+    let (code, out, err) = plane.flush(&c, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    // A replay (an old copy of the file, as after a crash between the
+    // control plane accepting an entry and the file being rewritten) is
+    // recognised by the receiver: nothing is counted twice.
+    std::fs::write(c.p("L/control-outbox.json"), &saved).unwrap();
+    let (code, out, err) = plane.flush(&c, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(plane.events(), (3, 3));
+    assert_eq!(plane.completions(), 1);
+    assert_eq!(plane.got.lock().unwrap().duplicates, 4);
+}
+
+/// The next coordinator start delivers what the last round queued, before
+/// its own messages.
+#[test]
+fn the_next_coordinator_start_delivers_the_outbox_first() {
+    let c = Consortium::with_program("outboxstart", &program_quorum("3.0"));
+    let plane = FakeControl::new(Plane::ReservesOnly);
+    let r1 = c.round_via(1, "L", &plane.faults(&c), |_, _| {});
+    assert!(r1.released, "{}", r1.log);
+    assert_eq!(outbox_entries(&c).len(), 4);
+    plane.set(Plane::Up);
+    let r2 = c.round_via(2, "L", &plane.faults(&c), |_, _| {});
+    assert!(r2.released && !r2.log.contains("queued in"), "{}", r2.log);
+    assert!(outbox_entries(&c).is_empty());
+    assert_eq!(plane.events(), (6, 6));
+    assert_eq!(plane.completions(), 2);
+    // Round 1's three commits and completion come before round 2's first
+    // reservation.
+    let kinds = plane.kinds();
+    let order: Vec<(String, bool)> = plane
+        .got
+        .lock()
+        .unwrap()
+        .applied
+        .iter()
+        .map(|a| (a.0.clone(), a.3))
+        .collect();
+    assert_eq!(kinds.len(), 14);
+    assert_eq!(
+        order[3..7].iter().filter(|(_, r)| *r).count(),
+        0,
+        "{order:?}"
+    );
+    assert_eq!(order[6].0, "secagg.round.completed");
+}
+
+/// A reservation the control plane does not record still stops the release
+/// and queues nothing: the outbox never makes a gating message optional.
+#[test]
+fn a_refused_reservation_still_refuses_the_release_and_queues_nothing() {
+    let c = Consortium::with_program("outboxgate", &program_quorum("3.0"));
+    let plane = FakeControl::new(Plane::Down);
+    let r = c.round_via(1, "L", &plane.faults(&c), |_, _| {});
+    assert!(!r.released, "{}", r.log);
+    assert!(!r.log.contains("AGGREGATION COMPLETE"), "{}", r.log);
+    assert!(r.log.contains("did not record"), "{}", r.log);
+    assert!(!std::path::Path::new(&c.p("L/control-outbox.json")).exists());
+    assert_eq!(plane.events(), (0, 0));
+}
+
+/// A damaged outbox is reported by name, by the flush command and by a
+/// coordinator start (before it listens); it is never replaced or emptied.
+#[test]
+fn a_damaged_outbox_is_reported_and_left_as_it_was() {
+    let c = Consortium::with_program("outboxdamaged", &program_quorum("3.0"));
+    let plane = FakeControl::new(Plane::ReservesOnly);
+    let r = c.round_via(1, "L", &plane.faults(&c), |_, _| {});
+    assert!(r.released, "{}", r.log);
+    plane.set(Plane::Up);
+    let good = std::fs::read(c.p("L/control-outbox.json")).unwrap();
+    let damaged: Vec<Vec<u8>> = vec![
+        b"".to_vec(),
+        b"not json".to_vec(),
+        good[..good.len() / 2].to_vec(),
+        String::from_utf8(good.clone())
+            .unwrap()
+            .replacen("duration_ms", "duration_ns", 1)
+            .into_bytes(),
+    ];
+    for bytes in damaged {
+        std::fs::write(c.p("L/control-outbox.json"), &bytes).unwrap();
+        let (code, out, err) = plane.flush(&c, &[]);
+        assert_ne!(code, 0, "{out}{err}");
+        assert!(
+            err.contains("control-outbox.json") && err.contains("damaged"),
+            "{err}"
+        );
+        let f = plane.faults(&c);
+        let log = c
+            .try_serve(2, "L", 5, &f.serve_args, &f.serve_env)
+            .expect_err("a coordinator started with a damaged outbox");
+        assert!(log.contains("damaged"), "{log}");
+        assert_eq!(std::fs::read(c.p("L/control-outbox.json")).unwrap(), bytes);
+    }
+    // Nothing was delivered from the damaged files.
+    assert_eq!(plane.completions(), 0);
+    // The undamaged file still delivers.
+    std::fs::write(c.p("L/control-outbox.json"), &good).unwrap();
+    let (code, out, err) = plane.flush(&c, &[]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(plane.completions(), 1);
 }

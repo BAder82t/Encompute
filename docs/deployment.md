@@ -70,9 +70,30 @@ identity. The signatures stay valid through proxies and brokers.
 
 **TLS is the operator's job.** No Encompute service terminates TLS, and the
 Docker Compose deployment provides none. Put a TLS proxy or load balancer in
-front of every service. The control plane connects to PostgreSQL without
-TLS: keep the database on a private network that only the control plane can
-reach.
+front of every service.
+
+The control plane's database connection can use TLS itself. Put the
+settings in the connection string (`ENCOMPUTE_DATABASE_URL_FILE`):
+`sslmode` (`disable`, `prefer`, `require`, `verify-ca` or `verify-full`),
+`sslrootcert` (a CA bundle file, or `system` for the public roots, which is
+accepted only with `sslmode=verify-full`),
+`sslcert` and `sslkey` (a client certificate and its key, for a server that
+asks for one). Use `sslmode=verify-full` with `sslrootcert`: it checks the
+server's certificate chain, host name and expiry. `require` encrypts but
+does not check who answers, unless `sslrootcert` is also set to a CA bundle
+file (`sslrootcert=system` with `require` or `verify-ca` is refused, because
+any publicly certified host would pass). Give each TLS setting once, and
+percent-encode reserved characters such as `?`, `#`, `@` and `/` in the
+password: a string whose `sslmode` cannot be read reliably is refused. The
+`sslkey` file (and `BAO_CLIENT_KEY`) must be readable by its owner only, mode
+0600: libpq refuses a group- or world-readable key, and 0.3.6 does not check
+it, so set the mode yourself. Without
+`sslmode` the connection is plaintext, as in earlier versions, so keep that
+database on a private network that only the control plane can reach.
+Production mode starts with any setting, but prints a start-up warning
+when the connection does not verify the server. Version 0.4 will refuse it
+unless `ENCOMPUTE_ALLOW_UNVERIFIED_DATABASE_TLS` or
+`ENCOMPUTE_ALLOW_PLAINTEXT_DATABASE` is set. A unix socket is exempt.
 
 The Compose OpenBao runs in development mode, in memory. It stands in for a
 customer KMS in trials: its root keys disappear when it restarts, and its
@@ -204,6 +225,14 @@ encrypted assets
   file not writable by group or others (0600, or 0644 for a mounted
   secret). A KEK file (`--kek`) must not be accessible to group or others
   (0600).
+
+  For an OpenBao or Vault that uses a private CA (the key broker and `aggregate join --state-anchor` read `BAO_CACERT`; the control plane's own anchor client does not), set `BAO_CACERT` (or
+  `VAULT_CACERT`) to the CA bundle. It replaces the public roots, so the
+  broker trusts only that bundle. If the server asks for a client
+  certificate, set `BAO_CLIENT_CERT` and `BAO_CLIENT_KEY` (both, or
+  neither). A bundle that cannot be read or holds no certificate is an
+  error, never a fall back to other roots. With none of these set the
+  client is unchanged.
 - **Broker state.** `broker.json` holds the wrapped asset keys and the
   release policies. It is authenticated: a generation number and an HMAC
   under a key derived from the KEK. A state file edited outside Encompute (a
@@ -234,6 +263,64 @@ encrypted assets
   organization's context, or no longer decrypts a key version releases
   nothing. There is no fallback to local or plaintext keys. Production
   brokers refuse development stores.
+
+## Upgrading from 0.3.5 to 0.3.6
+
+0.3.6 is a drop-in upgrade. It changes no database schema or wire
+protocol, and `encompute-control migrate` reports schema version 4 before and
+after. Every new protection below is opt-in, except the start-up warnings.
+
+1. Back up the database and the anchor, together, as for any upgrade. Keep
+   each party's `--state` out of backups that could be restored over a newer
+   one, or turn on the state anchor (step 3).
+2. Replace the 0.3.5 binaries or images with 0.3.6 on every party, the
+   coordinator, the evaluators, the key brokers and the control plane, and
+   start them. Without the options below, 0.3.6 reads and writes `--state`
+   and `secret.key` as 0.3.5 does. `encompute migrate --check` now
+   recognises a 0.3.5 `--state` (0.3.5 called it "not an Encompute
+   artifact") and never rewrites it. 0.3.6 refuses a compiled artifact
+   (`.encompute`) of 0.3.5 with ENC1401: upgrade it with `encompute migrate
+   ARTIFACT --out DIR`, which keeps its keys valid when the program, plan and
+   parameters are unchanged (and refuses otherwise), or recompile it.
+3. Optional: anchor each party's `--state` with `aggregate join
+   --state-anchor bao-kv:MOUNT` (or `file:PATH`, or `ENCOMPUTE_STATE_ANCHOR`).
+   An anchored `--state` is written in a new format that 0.3.5 and 0.3.4
+   refuse (ENC2102), so do not go back to them with one. See [State
+   anchor](guide.md#state-anchor) in the guide.
+4. Optional: encrypt a client's `secret.key` with `encompute keys encrypt`
+   (the passphrase from `ENCOMPUTE_SECRET_KEY_PASSPHRASE_FILE`). 0.3.5 and
+   older cannot read it (ENC1601): run `encompute keys decrypt` with 0.3.6
+   before going back.
+5. Database TLS. A connection string with `sslmode=prefer` now uses TLS when
+   the server offers it (0.3.5 always connected without TLS), and an invalid
+   `sslmode` is refused when the connection string is read. Set
+   `sslmode=verify-full` and `sslrootcert` (and `sslcert`, `sslkey`): in
+   production mode 0.3.6 prints a start-up warning for any weaker setting,
+   and 0.4 will refuse it. A string whose `sslmode` cannot be read reliably
+   (an unencoded `?` in the password), a repeated TLS setting and
+   `sslrootcert=system` without `verify-full` are refused. For the key broker
+   or `aggregate join --state-anchor` with an OpenBao or Vault on a private
+   CA, set `BAO_CACERT` and, if the server asks for one, `BAO_CLIENT_CERT` and
+   `BAO_CLIENT_KEY`.
+6. Production mode now prints a start-up warning for each secret read from a
+   plain environment variable, naming the variable and never its value:
+   `ENCOMPUTE_DATABASE_URL`, `ENCOMPUTE_ANCHOR_BAO_TOKEN` and
+   `ENCOMPUTE_METRICS_TOKEN` on the control plane, and `BAO_TOKEN` or `VAULT_TOKEN` on a key broker that uses an
+   OpenBao root key. Move them to the `_FILE` variables: 0.4 will refuse
+   plain secrets in production.
+7. Evaluators now bound their program table (`ENCOMPUTE_MAX_PROGRAMS`,
+   `ENCOMPUTE_PROGRAM_IDLE_SECS`; see Configuration). Clients upload an
+   evicted program again.
+8. A SecAgg coordinator started with `--ledger` writes the messages to the
+   control plane that follow a release to `control-outbox.json` there before
+   the release, and keeps what it cannot deliver. It delivers them at the
+   next `aggregate serve` start, or with `encompute aggregate flush --ledger
+   DIR` (`--list` shows what waits, `--discard ID` removes one the control
+   plane refuses for good); `flush` needs `ENCOMPUTE_SERVICE_ID` and
+   `ENCOMPUTE_SERVICE_KEY_FILE`. Entries are bound to the key that queued
+   them: run `flush` until the outbox is empty before you change the
+   coordinator's service key, or the outbox reads as damaged under the new
+   key and the coordinator does not start.
 
 ## Upgrading from 0.3.4 to 0.3.5
 
@@ -705,6 +792,10 @@ variable is not set, and production mode accepts that too:
 `ENCOMPUTE_DATABASE_URL` and `ENCOMPUTE_ANCHOR_BAO_TOKEN` for the control
 plane, and `BAO_TOKEN` or `VAULT_TOKEN` for key brokers. Prefer the file:
 environment variables are visible to anyone who can inspect the process.
+In production mode, the control plane prints a start-up warning for each plain
+secret variable it uses, naming the variable and never its value; a key broker
+using an OpenBao root key does the same for `BAO_TOKEN` or `VAULT_TOKEN`.
+Version 0.4 will refuse them.
 Signing keys (`ENCOMPUTE_SIGNING_KEY_FILE`, `ENCOMPUTE_SERVICE_KEY_FILE`)
 are read from files only.
 
@@ -714,7 +805,7 @@ are read from files only.
 | `ENCOMPUTE_LISTEN` | default `127.0.0.1:8770` |
 | `ENCOMPUTE_SERVICE_ID` | the control plane's service ID (default `control-plane`) |
 | `ENCOMPUTE_WORKERS` | HTTP worker threads (default 8) |
-| `ENCOMPUTE_DATABASE_URL_FILE` | PostgreSQL URL (a secret) |
+| `ENCOMPUTE_DATABASE_URL_FILE` | PostgreSQL URL (a secret); add `sslmode=verify-full&sslrootcert=...` (and `sslcert`, `sslkey`) for TLS |
 | `ENCOMPUTE_SIGNING_KEY_FILE` | the control plane's Ed25519 seed (a secret) |
 | `ENCOMPUTE_OIDC_ISSUER`, `ENCOMPUTE_OIDC_AUDIENCE` | the identity provider |
 | `ENCOMPUTE_OIDC_JWKS_URL` / `_FILE` | its key set (default: `{issuer}/.well-known/jwks.json`) |
@@ -754,11 +845,19 @@ Evaluator resource limits:
 | `ENCOMPUTE_KEY_CACHE_BYTES` | bound on cached evaluation keys, counted as the uploaded envelope bytes (default 4 GiB). Least recently used keys are evicted; a job in progress keeps its keys until it ends; an evicted key is reported missing and the client uploads it again. With worker processes, each worker has this bound |
 | `ENCOMPUTE_EXACT_EXECUTION` | `reference` runs exact programs instruction by instruction (the correctness oracle) instead of the optimized circuit. For diagnosis only: results are identical, it is slower |
 | `ENCOMPUTE_MAX_KEY_BYTES` | largest evaluation-key upload (default 4 GiB, sized for bootstrapping keys; lower it where keys are smaller) |
+| `ENCOMPUTE_MAX_PROGRAMS` | most uploaded programs held at once (default 256; a value that is not a positive number keeps the default). The least recently used program is evicted first. The bound counts programs, not their size (0.3.6) |
+| `ENCOMPUTE_PROGRAM_IDLE_SECS` | a program unused for this many seconds is dropped (default 86400; `0` means no age bound; a value that is not a number keeps the default) (0.3.6) |
 | `ENCOMPUTE_MAX_PROGRAM_BYTES`, `ENCOMPUTE_MAX_INPUT_BYTES` | largest program upload (default 64 MiB) and inputs envelope (default 256 MiB) |
 
 With a control plane configured, an evaluator accepts program and key
 uploads only with the job's grant, as it does jobs, and the grant must name
-the uploaded program before it is compiled. Whether a key is registered is
+the uploaded program before it is compiled. Since 0.3.6 a grant admits one
+program upload and one key upload: a refused upload leaves it unspent, and
+a spent grant gets 409 Conflict until it expires. The evaluator remembers
+spent grants in memory only, so after a restart a spent grant can be used
+again until it expires (at most an hour), and grants are still not bound to
+a client. A program that was evicted (see `ENCOMPUTE_MAX_PROGRAMS`) fails
+with "program not loaded on this evaluator", and its client uploads it again. Whether a key is registered is
 answered only with a grant for the program, and `GET /v1/info` lists only
 the program a presented grant names. Without a control plane (local
 development) none of this needs a grant. Job IDs are 128-bit random.
@@ -815,7 +914,10 @@ Every refusal is ENC2605.
   Labels are closed sets: never identifiers or values.
 - **Evaluator metrics.** Evaluators also serve `GET /metrics`: requests,
   jobs, and the evaluation-key cache (hits, misses, loads, load seconds,
-  evictions, bytes, entries and the bound). No labels, no key IDs.
+  evictions, bytes, entries and the bound). Since 0.3.6 also the program
+  table: `encompute_programs_loaded` (held now), `encompute_programs_max`
+  (the bound) and `encompute_program_evictions_total` (least recently used,
+  or idle too long). No labels, no key IDs.
 - **Logs.** One JSON object per line, with the service and the request,
   job, project and organization IDs where they apply. Logs never include
   request bodies, tokens, keys or payloads.

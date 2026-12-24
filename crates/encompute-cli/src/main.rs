@@ -2,10 +2,12 @@
 
 mod aggregate;
 mod attest;
+mod bao;
 mod control;
 mod launcher_sim;
 mod migrate;
 mod plan;
+mod state_anchor;
 mod trust;
 
 use std::path::{Path, PathBuf};
@@ -381,6 +383,30 @@ enum KeysCmd {
         output: Option<PathBuf>,
         #[arg(long, default_value = "encrypted")]
         mode: String,
+        /// Encrypt `secret.key` under a passphrase. The passphrase comes from
+        /// --passphrase-file, else ENCOMPUTE_SECRET_KEY_PASSPHRASE_FILE, else
+        /// ENCOMPUTE_SECRET_KEY_PASSPHRASE. Never from an argument.
+        #[arg(long)]
+        encrypt: bool,
+        /// A file holding the passphrase (one trailing newline is ignored).
+        /// Implies --encrypt.
+        #[arg(long)]
+        passphrase_file: Option<PathBuf>,
+    },
+    /// Encrypt an existing unencrypted `secret.key` in place (atomic).
+    /// PATH is the key directory or the `secret.key` file.
+    Encrypt {
+        path: PathBuf,
+        /// A file holding the passphrase; else the environment, as for generate.
+        #[arg(long)]
+        passphrase_file: Option<PathBuf>,
+    },
+    /// Remove the passphrase encryption from `secret.key` in place (atomic).
+    Decrypt {
+        path: PathBuf,
+        /// A file holding the passphrase; else the environment, as for generate.
+        #[arg(long)]
+        passphrase_file: Option<PathBuf>,
     },
     #[command(flatten)]
     Broker(attest::BrokerCmd),
@@ -436,8 +462,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
                             Error::new(Code::WrongKey, format!("{}: {e}", dir.join(f).display()))
                         })
                     };
-                    let mut client =
-                        ClientSession::restore(m.ids(), m.compiled(), &read("secret.key")?)?;
+                    let secret =
+                        encompute_runtime::keyfile::read_secret_key(&dir.join("secret.key"))?;
+                    let mut client = ClientSession::restore(m.ids(), m.compiled(), &secret)?;
                     let eval_keys = read("eval.keys").ok();
                     // Needed to verify execution proofs by re-execution.
                     if let Some(k) = &eval_keys {
@@ -650,14 +677,57 @@ fn run(cli: Cli) -> Result<ExitCode> {
                     model,
                     output,
                     mode,
+                    encrypt,
+                    passphrase_file,
                 },
         } => {
+            // The passphrase first: a missing one stops before any key exists.
+            let pass = if encrypt || passphrase_file.is_some() {
+                Some(key_passphrase(passphrase_file.as_deref())?)
+            } else {
+                None
+            };
             let m = load(&model)?;
             let client = m.new_client(mode.parse()?)?;
             let dir = output
                 .unwrap_or_else(|| model.with_file_name(format!("{}.keys", m.program().name())));
-            write_keys(&dir, &client)?;
-            println!("wrote {} (key {})", dir.display(), &client.key_id()[..16]);
+            write_keys(&dir, &client, pass.as_deref().map(|p| p.as_slice()))?;
+            println!(
+                "wrote {} (key {}{})",
+                dir.display(),
+                &client.key_id()[..16],
+                if pass.is_some() {
+                    ", secret.key encrypted"
+                } else {
+                    ""
+                }
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Keys {
+            cmd:
+                KeysCmd::Encrypt {
+                    path,
+                    passphrase_file,
+                },
+        } => {
+            let file = secret_key_path(&path);
+            let pass = key_passphrase(passphrase_file.as_deref())?;
+            encompute_runtime::keyfile::encrypt_in_place(&file, &pass)?;
+            println!("encrypted {}", file.display());
+            Ok(ExitCode::SUCCESS)
+        }
+        Cmd::Keys {
+            cmd:
+                KeysCmd::Decrypt {
+                    path,
+                    passphrase_file,
+                },
+        } => {
+            let file = secret_key_path(&path);
+            let pass = key_passphrase(passphrase_file.as_deref())?;
+            encompute_runtime::keyfile::decrypt_in_place(&file, &pass)?;
+            println!("decrypted {} (it is no longer encrypted)", file.display());
             Ok(ExitCode::SUCCESS)
         }
         Cmd::Audit {
@@ -1405,29 +1475,64 @@ fn compile(source: &str, output: Option<PathBuf>) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn write_keys(dir: &Path, client: &ClientSession) -> Result<()> {
+/// The passphrase for `secret.key`: the named file, else the environment.
+fn key_passphrase(file: Option<&Path>) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+    use encompute_runtime::keyfile;
+    let pass = match file {
+        Some(f) => Some(keyfile::passphrase_from_file(f)?),
+        None => keyfile::passphrase_from_env()?,
+    };
+    pass.ok_or_else(|| {
+        Error::new(
+            Code::WrongKey,
+            format!(
+                "no passphrase: use --passphrase-file PATH, or set {} to a file holding it \
+                 (or {} to the passphrase)",
+                keyfile::ENV_FILE,
+                keyfile::ENV_VALUE
+            ),
+        )
+    })
+}
+
+/// A key directory or a `secret.key` file, as the path to the file.
+fn secret_key_path(p: &Path) -> PathBuf {
+    if p.is_dir() {
+        p.join("secret.key")
+    } else {
+        p.to_owned()
+    }
+}
+
+fn write_keys(dir: &Path, client: &ClientSession, passphrase: Option<&[u8]>) -> Result<()> {
     let io = |e: std::io::Error| Error::new(Code::Artifact, format!("{}: {e}", dir.display()));
     std::fs::create_dir_all(dir).map_err(io)?;
     let secret = dir.join("secret.key");
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+    let envelope = zeroize::Zeroizing::new(client.secret_key_envelope()?);
+    if let Some(pass) = passphrase {
+        // Sealed first, then swapped in whole: never a plain or partial key.
+        let sealed = encompute_runtime::keyfile::seal(&envelope, pass)?;
+        encompute_runtime::keyfile::write_atomic(&secret, &sealed)?;
+    } else {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        use std::io::Write;
+        let mut f = opts.open(&secret).map_err(io)?;
+        // The mode above applies only to a new file: an existing secret.key
+        // keeps its own, so set it before writing the key.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(io)?;
+        }
+        f.write_all(&envelope).map_err(io)?;
     }
-    use std::io::Write;
-    let envelope = client.secret_key_envelope()?;
-    let mut f = opts.open(&secret).map_err(io)?;
-    // The mode above applies only to a new file: an existing secret.key
-    // keeps its own, so set it before writing the key.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(io)?;
-    }
-    f.write_all(&envelope).map_err(io)?;
     let keys = client
         .evaluation_keys()
         .expect("fresh client has evaluation keys");

@@ -362,6 +362,74 @@ fn openbao_root_key_misconfiguration_is_refused() {
     }
 }
 
+/// A customer-managed root key is a production setting: a plain token
+/// variable is warned about at start, by name and never by value; 0.4
+/// refuses it (INV-450).
+#[test]
+fn a_plain_root_key_token_is_warned_about_by_name() {
+    let d = Dir::new("plaintoken");
+    setup(&d);
+    let wrapped = d.p("kek.wrapped.json");
+    let token_file = d.p("bao.token");
+    std::fs::write(&token_file, "file-token-value\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&token_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let mut args = protect(
+        &d,
+        "prod-policy.json",
+        &[
+            "--root-key",
+            "openbao:transit/modelco",
+            "--wrapped-kek",
+            &wrapped,
+        ],
+    );
+    args.extend(["--organization".to_owned(), "modelco".to_owned()]);
+    // The provider is unreachable: every run is refused, after the warning.
+    let addr = ("BAO_ADDR", "http://127.0.0.1:1");
+    let plain = refused(
+        &strs(&args),
+        &[addr, ("BAO_TOKEN", "plain-token-value")],
+        "ENC2004",
+    );
+    assert!(
+        plain.contains("warning: BAO_TOKEN is set as a plain environment variable"),
+        "{plain}"
+    );
+    assert!(
+        plain.contains("BAO_TOKEN_FILE") && plain.contains("0.4"),
+        "{plain}"
+    );
+    assert!(!plain.contains("plain-token-value"), "{plain}");
+    let both = refused(
+        &strs(&args),
+        &[
+            addr,
+            ("BAO_TOKEN_FILE", &token_file),
+            ("BAO_TOKEN", "plain-token-value"),
+        ],
+        "ENC2004",
+    );
+    assert!(
+        both.contains("warning: both BAO_TOKEN_FILE and BAO_TOKEN are set"),
+        "{both}"
+    );
+    assert!(
+        !both.contains("plain-token-value") && !both.contains("file-token-value"),
+        "{both}"
+    );
+    let file_only = refused(
+        &strs(&args),
+        &[addr, ("BAO_TOKEN_FILE", &token_file)],
+        "ENC2004",
+    );
+    assert!(!file_only.contains("warning:"), "{file_only}");
+    assert!(!file_only.contains("file-token-value"), "{file_only}");
+}
+
 // --- OpenBao ----------------------------------------------------------------------
 
 fn bao() -> Option<(String, String)> {

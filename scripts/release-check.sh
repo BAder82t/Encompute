@@ -140,6 +140,10 @@ release_wheel() {
   rm -rf target/release-check-wheels target/maturin
   (unset CONDA_PREFIX; VIRTUAL_ENV="$PWD/.venv" PATH="$PWD/.venv/bin:$PATH" \
     maturin build -q --release --locked ${f[@]+"${f[@]}"} -m crates/encompute-py/Cargo.toml -o target/release-check-wheels) &&
+    # LICENSE, LICENSING.md and THIRD_PARTY_NOTICES.md into dist-info/licenses,
+    # as the release workflow does (the pinned maturin cannot); the commercial
+    # row fails a wheel that lacks any of them.
+    python3 scripts/release/add-wheel-licenses.py target/release-check-wheels/*.whl &&
     touch "$LOG/.release-wheel"
 }
 openfhe_sdk() {
@@ -218,6 +222,13 @@ check "Fine-tuning E2E" pytest_ python/tests/test_finetune.py \
 check "Examples" env EXAMPLES_REQUIRE="15 16 17 18" examples/run-all.sh standard
 
 # --- Enterprise ------------------------------------------------------------------
+# The database-TLS tests need a TLS PostgreSQL that requires a client
+# certificate: start the throwaway one (scripts/tls-test-db.sh) unless given.
+if [ "$SERVICES" = 1 ] && [ -z "${ENCOMPUTE_TEST_TLS_DATABASE:-}" ]; then
+  TLS_PKI="$(mktemp -d)"
+  trap 'scripts/tls-test-db.sh down "$TLS_PKI" >/dev/null 2>&1; rm -rf "$LOG" "$TLS_PKI"' EXIT
+  if scripts/tls-test-db.sh up "$TLS_PKI" >/dev/null; then eval "$(scripts/tls-test-db.sh env "$TLS_PKI")"; fi
+fi
 if [ "$SERVICES" = 1 ]; then
   check "control plane" env ENCOMPUTE_REQUIRE_SERVICES=1 cargo test -q -p encompute-control -p encompute-keybroker -p encompute-verification
   check "tenant isolation" env ENCOMPUTE_REQUIRE_SERVICES=1 cargo test -q -p encompute-control --test isolation

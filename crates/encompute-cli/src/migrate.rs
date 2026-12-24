@@ -116,6 +116,12 @@ impl Kind {
         }
     }
 
+    /// An anchored party state (version 2): current, but written only by
+    /// `aggregate join --state-anchor`, never by migrate.
+    fn is_anchored(self, v: u32) -> bool {
+        self == Kind::PartyState && v == 2
+    }
+
     /// The version this build writes.
     fn current(self) -> u32 {
         use encompute_runtime as rt;
@@ -353,6 +359,14 @@ fn detect_dir(path: &Path) -> Result<(Kind, u32, Tree)> {
             if name == "evaluator.pub" {
                 continue;
             }
+            // A passphrase-encrypted key: its header is checked, it is never
+            // opened, and it follows the current key format.
+            if name == "secret.key" && encompute_runtime::keyfile::is_encrypted(bytes) {
+                encompute_runtime::keyfile::check_header(bytes)
+                    .map_err(|e| corrupt(Kind::Keys, &path.join(name), e.message))?;
+                version.get_or_insert(Kind::Keys.current());
+                continue;
+            }
             let v = envelope_version(Kind::Keys, &path.join(name), bytes)?;
             check_known(Kind::Keys, path, v)?;
             version = Some(v);
@@ -398,6 +412,11 @@ fn ledger_version(kind: Kind, path: &Path, b: &[u8]) -> Result<u32> {
 }
 
 fn detect_file(path: &Path, b: &[u8]) -> Result<(Kind, u32)> {
+    if encompute_runtime::keyfile::is_encrypted(b) {
+        encompute_runtime::keyfile::check_header(b)
+            .map_err(|e| corrupt(Kind::Keys, path, e.message))?;
+        return Ok((Kind::Keys, Kind::Keys.current()));
+    }
     if b.starts_with(encompute_protocol::MAGIC) {
         return Ok((Kind::Envelope, envelope_version(Kind::Envelope, path, b)?));
     }
@@ -423,6 +442,12 @@ fn detect_file(path: &Path, b: &[u8]) -> Result<(Kind, u32)> {
         if let Some((kind, ptr)) = classify(&v) {
             let version = match ptr {
                 Some(ptr) => version_of(kind, path, v.pointer(ptr).unwrap_or(&Value::Null))?,
+                // Party state: version 1 is JSON as 0.3.5 writes it, 2 is the
+                // anchored form (`format: 2`).
+                None if kind == Kind::PartyState => match v.get("format") {
+                    None => kind.current(),
+                    Some(f) => version_of(kind, path, f)?,
+                },
                 None => kind.current(),
             };
             return Ok((kind, version));
@@ -460,7 +485,23 @@ fn classify(v: &Value) -> Option<(Kind, Option<&'static str>)> {
             (Kind::AttestationPolicy, Some("/version"))
         } else if has("evidence") && has("version") && o.len() == 2 {
             (Kind::AttestationRecord, Some("/version"))
-        } else if !o.is_empty() && o.keys().all(|k| k == "sequence" || k == "checkpoints") {
+        } else if !o.is_empty()
+            && o.keys().all(|k| {
+                // Every key `aggregate join` writes (0.3.5: `sequences`,
+                // `pending` and `unresolved` too).
+                matches!(
+                    k.as_str(),
+                    "sequence"
+                        | "checkpoints"
+                        | "sequences"
+                        | "pending"
+                        | "unresolved"
+                        | "sequence_floor"
+                        | "format"
+                        | "anchor"
+                )
+            })
+        {
             (Kind::PartyState, None)
         } else {
             return None;
@@ -471,6 +512,9 @@ fn classify(v: &Value) -> Option<(Kind, Option<&'static str>)> {
 /// Refuses versions newer than this build, and versions it never knew.
 fn check_known(kind: Kind, path: &Path, v: u32) -> Result<()> {
     let cur = kind.current();
+    if kind.is_anchored(v) {
+        return Ok(());
+    }
     if v > cur {
         return Err(Error::new(
             Code::Incompatible,
@@ -506,7 +550,7 @@ fn check_known(kind: Kind, path: &Path, v: u32) -> Result<()> {
 
 fn assess(f: &Found) -> Result<Status> {
     check_known(f.kind, &f.path, f.version)?;
-    if f.version == f.kind.current() {
+    if f.version == f.kind.current() || f.kind.is_anchored(f.version) {
         return check_current(f);
     }
     if let Some(why) = f.kind.kept_as_is(f.version) {
@@ -525,6 +569,13 @@ fn check_current(f: &Found) -> Result<Status> {
         Kind::Model => return model_current(f),
         Kind::Keys => {
             for (name, b) in &f.tree {
+                // Encrypted secret.key (a file of its own has the name "").
+                if (name == "secret.key" || name.is_empty())
+                    && encompute_runtime::keyfile::is_encrypted(b)
+                {
+                    encompute_runtime::keyfile::check_header(b).map_err(bad)?;
+                    continue;
+                }
                 if name == "evaluator.pub" {
                     let hex = String::from_utf8_lossy(b);
                     EvaluatorIdentity::from_public_key_hex(hex.trim()).map_err(bad)?;
@@ -595,7 +646,9 @@ fn check_current(f: &Found) -> Result<Status> {
                 .map_err(|e| corrupt(kind, path, e))?;
         }
         Kind::PartyState => {
-            PartyStateFile::read(path)?;
+            let text = std::str::from_utf8(bytes())
+                .map_err(|_| bad(Error::new(kind.code(), "not UTF-8")))?;
+            crate::aggregate::check_party_state(path, text).map_err(bad)?;
         }
     }
     Ok(Status::Current)
@@ -805,7 +858,13 @@ pub fn migrate(a: &MigrateArgs) -> Result<ExitCode> {
     let (state, detail, written, code) = match &status {
         Status::Current => (
             "current",
-            "current; nothing to do".to_owned(),
+            if f.kind.is_anchored(f.version) {
+                "current; nothing to do (anchored: `aggregate join` checks its freshness against \
+                 the anchor, and migrate never rewrites it)"
+                    .to_owned()
+            } else {
+                "current; nothing to do".to_owned()
+            },
             None,
             ExitCode::SUCCESS,
         ),

@@ -285,12 +285,15 @@ Rules:
   linked with it. The audit reports OpenFHE's `Decrypt(` symbols and does
   not fail on them. The guarantee is that the evaluator never receives a
   secret key, not that it cannot run decryption code.
-- **`secret.key` is stored unencrypted.** `encompute keys generate`
-  writes the secret-key envelope to `secret.key` with mode 0600 on Unix
-  (`write_keys`, `crates/encompute-cli/src/main.rs`). There is no
-  passphrase and no AEAD. The mode is applied only when the file is
-  created; an existing file keeps its permissions. Protecting the file is
-  the client machine's job.
+- **`secret.key` is stored unencrypted unless you ask for a passphrase.**
+  `encompute keys generate` writes the secret-key envelope to `secret.key`
+  with mode 0600 on Unix (`write_keys`,
+  `crates/encompute-cli/src/main.rs`). The mode is applied only when the
+  file is created; an existing file keeps its permissions. Since 0.3.6,
+  `keys generate --encrypt` (or `keys encrypt`) seals the file under a
+  passphrase with Argon2id (64 MiB, 3 passes) and ChaCha20-Poly1305. That
+  protects the file at rest, not a running client. Unencrypted is still
+  the default, and then protecting the file is the client machine's job.
 - There is no FHE key rotation and no threshold decryption.
 
 ## 4. Ciphertext integrity and binding

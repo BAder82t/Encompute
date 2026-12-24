@@ -55,20 +55,20 @@ license for commercial use of its technology. The script
 `scripts/audit-commercial-build.sh` is used to make sure that no code from
 TFHE-rs is linked into a production build.
 
-> **Security update: use v0.3.5.** The current supported release is
-> [`v0.3.5`](https://github.com/BAder82t/Encompute/releases/tag/v0.3.5).
+> **Use v0.3.6.** The current supported release is
+> [`v0.3.6`](https://github.com/BAder82t/Encompute/releases/tag/v0.3.6).
 > Security advisory
 > [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
 > (medium) covers privacy-budget accounting and governance-state rollback
 > protection in the control plane. Per the advisory, `encompute-control`
 > `>= 0.3.0-rc.1, < 0.3.1` is affected (the supported stable version
 > affected is 0.3.0, and the four 0.3.0 release candidates share the flaws);
-> the fixed version is 0.3.3, and 0.3.4 and 0.3.5 contain the same fixes.
+> the fixed version is 0.3.3, and 0.3.4, 0.3.5 and 0.3.6 contain the same fixes.
 > Advisory GHSA-j974-rrjp-mqwq (High) covers the privacy-budget check of
-> `aggregate join`: `>= 0.3.0-rc.1, < 0.3.5` is affected and 0.3.5 fixes it. `v0.3.1` and `v0.3.2` were incomplete,
+> `aggregate join`: `>= 0.3.0-rc.1, < 0.3.5` is affected and 0.3.5 fixes it; 0.3.6 can also detect a restored `--state` (opt-in). `v0.3.1` and `v0.3.2` were incomplete,
 > unsupported release attempts: they have no completed GitHub release or
 > signed release artifacts, and their container image tags must not be used.
-> Upgrade to v0.3.5.
+> Upgrade to v0.3.6.
 
 ## Install
 
@@ -77,11 +77,11 @@ They require Python 3.11 or later, on macOS (Apple silicon) or on Linux x86_64
 with glibc 2.28 or later.
 
 ```sh
-pip install "encompute==0.3.5" numpy
+pip install "encompute==0.3.6" numpy
 ```
 
 The macOS wheel on PyPI is the same file as the signed wheel of the
-[v0.3.5 release](https://github.com/BAder82t/Encompute/releases/tag/v0.3.5).
+[v0.3.6 release](https://github.com/BAder82t/Encompute/releases/tag/v0.3.6).
 The Linux wheel on PyPI is built from the same tag for glibc 2.28; the
 release's own Linux wheel needs glibc 2.38. Each file on PyPI has a provenance
 attestation showing that this repository's `pypi` workflow uploaded it. To
@@ -130,7 +130,7 @@ The full tables and the commands to reproduce them are in
 
 ## Status
 
-`v0.3.5` is the current supported release. Attested key release on Google
+`v0.3.6` is the current supported release. Attested key release on Google
 Confidential Space has been rehearsed locally and in CI. A live run on GCP is
 pending.
 
@@ -143,15 +143,15 @@ matrices in this repository are not independent external audits. Earlier
 documents describe a review of 0.3.0-rc.3 as independent or external; those
 descriptions are kept as history and have not been re-verified. Findings from
 earlier reviews are kept in [docs/security-findings.md](docs/security-findings.md).
-v0.3.5 has the documented residual limits of v0.3.3: see [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)
-and the advisory's "What 0.3.3 does not fix". The fix in 0.3.5 was reviewed
-internally with AI assistance, not independently.
+v0.3.6 has the documented residual limits of v0.3.3: see [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md)
+and the advisory's "What 0.3.3 does not fix". The fixes in 0.3.5 and 0.3.6 were reviewed
+internally with AI assistance. No external review has been done.
 
 What is supported is in the [support matrix](docs/support-matrix.md) and what
 Encompute does not do is in the [known limitations](KNOWN_LIMITATIONS.md).
 See also the [threat model](docs/threat-model.md),
 [cryptography](docs/cryptography.md), [API stability](docs/api-stability.md),
-[release notes](docs/release-notes-0.3.5.md) and [changelog](CHANGELOG.md).
+[release notes](docs/release-notes-0.3.6.md) and [changelog](CHANGELOG.md).
 
 ## License
 

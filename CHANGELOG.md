@@ -1,5 +1,130 @@
 # Changelog
 
+## 0.3.6 (the party-state anchor, native TLS clients and other fixable limitations)
+
+A patch release of the 0.3 line. It adds opt-in protections and removes limits
+that could be fixed without a protocol or schema change. Without the new
+options, 0.3.6 reads and writes `--state` and `secret.key` as 0.3.5 does. No
+database schema or wire protocol changed; the CLI gains new commands and
+options. Compiled artifacts record the
+version that compiled them: 0.3.6 refuses one compiled by 0.3.5 (`ENC1401`)
+until it is upgraded with `encompute migrate --out` or recompiled (see
+"Recompiling" in [docs/release-notes-0.3.6.md](docs/release-notes-0.3.6.md)). The changes were
+reviewed internally with AI assistance. No external review has been done.
+
+### Security
+
+- **A `--state` restored from an older copy can be detected (opt-in).** This
+  was the open residual of advisory GHSA-j974-rrjp-mqwq. With
+  `encompute aggregate join --state-anchor bao-kv:MOUNT` (OpenBao or Vault
+  KV-v2, with compare-and-set) or `--state-anchor file:PATH`, or
+  `ENCOMPUTE_STATE_ANCHOR`, the state's generation is kept where a restored
+  copy of `--state` does not reach it. A join refuses an older, forked,
+  other-party or unanchored copy with `ENC2202` before it sends anything. A
+  malformed anchor option is `ENC2605`. A private CA is trusted with
+  `BAO_CACERT`, and a client certificate with `BAO_CLIENT_CERT` and
+  `BAO_CLIENT_KEY`. The anchor is sticky: once a state is anchored, a join
+  without its anchor is refused. An anchored state is written in a new format
+  that 0.3.5 and 0.3.4 refuse (`ENC2102`); without `--state-anchor` the format
+  is 0.3.5's. What it does not detect: the anchor restored together with the
+  state, a state restored to before the anchor was turned on and used without
+  it, and changes by whoever administers the anchor or can write `--state`.
+  See [docs/guide.md](docs/guide.md#state-anchor) and
+  [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md). INV-426 to INV-430.
+- **An optional passphrase for `secret.key`.** `encompute keys generate
+  --encrypt` (or `--passphrase-file PATH`), `encompute keys encrypt PATH` and
+  `encompute keys decrypt PATH`. The passphrase comes from
+  `ENCOMPUTE_SECRET_KEY_PASSPHRASE_FILE` or `ENCOMPUTE_SECRET_KEY_PASSPHRASE`,
+  never from a command-line value. The key is derived with Argon2id (64 MiB,
+  3 passes) and the file is sealed with ChaCha20-Poly1305. Unencrypted stays
+  the default. 0.3.5 and older cannot read an encrypted key (`ENC1601`):
+  decrypt it with 0.3.6 before going back. INV-451 to INV-453.
+- **Native TLS clients.** The control plane's PostgreSQL connection honours
+  `sslmode`, `sslrootcert`, `sslcert` and `sslkey` (rustls with the ring
+  provider). The key broker's OpenBao or Vault client takes `BAO_CACERT` (or
+  `VAULT_CACERT`) and `BAO_CLIENT_CERT` and `BAO_CLIENT_KEY`. Production mode
+  prints a start-up warning when the database connection is not
+  `sslmode=verify-full`. Version 0.4 will refuse it unless
+  `ENCOMPUTE_ALLOW_UNVERIFIED_DATABASE_TLS` or
+  `ENCOMPUTE_ALLOW_PLAINTEXT_DATABASE` is set; 0.3.6 does not read those two
+  variables. INV-460 to INV-462.
+- **Production mode warns about secrets in plain environment variables.** At
+  start-up it prints one warning for each of `ENCOMPUTE_DATABASE_URL`,
+  `ENCOMPUTE_ANCHOR_BAO_TOKEN` and `ENCOMPUTE_METRICS_TOKEN` (control plane),
+  and for `BAO_TOKEN` or `VAULT_TOKEN` (a key broker using an OpenBao root
+  key). It names the
+  variable and never its value. Version 0.4 will refuse plain secrets in
+  production mode. INV-450.
+- **An evaluator job's grant admits one program upload and one key upload.** A
+  spent grant gets 409 Conflict, and a refused upload leaves it unspent.
+  After an evaluator restart a spent grant can be used again until it
+  expires (at most an hour), and grants are still not bound to a client:
+  0.4 changes the protocol. INV-440.
+
+### Added
+
+- `encompute aggregate pending --state STATE` lists the pending charges and
+  the unresolved assets and writes nothing.
+  `encompute aggregate resolve --state STATE --asset ASSET --party PARTY
+  --key KEY` records that the owner checked an unresolved asset's ledger. It
+  clears only that asset's unresolved entry and keeps the pending charges.
+  INV-430.
+- The SecAgg coordinator keeps an outbox. The control-plane messages that
+  follow a release (privacy commits, round completion) are written to
+  `control-outbox.json` in the coordinator's `--ledger` directory before the
+  release and then delivered; what is not delivered waits there for the next
+  `aggregate serve` start or `encompute aggregate flush` (`--discard ID`
+  removes one refused for good). A reservation that gates a release stays
+  synchronous and fails closed. Message IDs are derived under the
+  coordinator's service key: a resend is counted once, and no other sender
+  can compute an ID in advance. INV-465, INV-466.
+- The control plane applies a SecAgg privacy event by its ledger event ID,
+  never by its message ID alone: a message another service account sent
+  first under the same ID no longer stands in for the event. INV-467.
+- The evaluator's program table is bounded: `ENCOMPUTE_MAX_PROGRAMS`
+  (default 256) and `ENCOMPUTE_PROGRAM_IDLE_SECS` (default 86400; `0` means
+  no age bound), least recently used first. An evicted program fails with
+  "program not loaded" and is uploaded again. New metrics:
+  `encompute_programs_loaded`, `encompute_programs_max` and
+  `encompute_program_evictions_total`. INV-441.
+- The Python wheels contain `LICENSE`, `LICENSING.md` and
+  `THIRD_PARTY_NOTICES.md`. The notices cover the GNU OpenMP runtime
+  (libgomp, GPL-3.0 with the GCC Runtime Library Exception 3.1) bundled in
+  the Linux wheels. Its corresponding source is available on request.
+- CI runs the state anchor against OpenBao, and the database TLS tests
+  against a PostgreSQL that requires TLS and a client certificate.
+- New dependencies: `argon2` (with `blake2` and `password-hash`),
+  `tokio-postgres-rustls`, `tokio-rustls` and `x509-cert`; `rcgen` and
+  `x509-parser` for tests only.
+
+### Fixed
+
+- `encompute migrate` in 0.3.5 reported a real 0.3.5 party state as "not an
+  Encompute artifact". 0.3.6 recognises 0.3.5 and anchored states and never
+  rewrites them.
+
+### Changed
+
+- A connection string with `sslmode=prefer` now uses TLS when the server
+  offers it. 0.3.5 always connected without TLS.
+- An invalid `sslmode` value is refused when the connection string is read.
+  So is a connection string whose `sslmode` cannot be read reliably (an
+  unencoded `?` in the password), `sslrootcert=system` without
+  `sslmode=verify-full`, and a TLS setting given twice.
+- One dependency exception is added to `security/exceptions.toml`:
+  Transformers 4.46.3, CVE-2026-145808 (high), marked not affected. The
+  advisory is about the `/load_model` and `/v1/audio/transcriptions`
+  handlers of the `transformers serve` command. 4.46.3 does not have them,
+  and Encompute never runs a Transformers command. The entry expires with
+  the others on 2027-03-29.
+
+### Not in 0.3.6
+
+Refusing upload grants issued before an evaluator restart and binding grants
+to a client (a 0.4 protocol change), the scheduler's constant gate estimate
+(it needs a schema change), and the rest of
+[KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md) stay limitations.
+
 ## 0.3.5 (security fix: the privacy budget of `aggregate join`)
 
 A security release of the 0.3 line. It fixes advisory GHSA-j974-rrjp-mqwq

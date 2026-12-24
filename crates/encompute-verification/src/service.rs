@@ -507,6 +507,21 @@ pub fn seal<T: Serialize>(
     payload: &T,
     ttl_secs: u64,
 ) -> Result<MessageEnvelope> {
+    seal_with_id(signer, kind, recipient, scope, payload, ttl_secs, None)
+}
+
+/// [`seal`] with the message ID chosen by the caller (`msg_` and hex), so
+/// that a message sent again later carries the same ID and its consumer
+/// applies it once. `None`: a random ID.
+pub fn seal_with_id<T: Serialize>(
+    signer: &ServiceSigner,
+    kind: &str,
+    recipient: &str,
+    scope: Scope,
+    payload: &T,
+    ttl_secs: u64,
+    message_id: Option<String>,
+) -> Result<MessageEnvelope> {
     let payload = serde_json::to_value(payload).map_err(|e| auth(format!("payload: {e}")))?;
     let bytes = canonical_json(&payload)?;
     if bytes.len() > MAX_PAYLOAD_BYTES {
@@ -514,12 +529,18 @@ pub fn seal<T: Serialize>(
             "message payload too large: send large data by URI and digest",
         ));
     }
-    let mut id = [0u8; 16];
-    getrandom::getrandom(&mut id).map_err(|e| auth(format!("no randomness: {e}")))?;
+    let message_id = match message_id {
+        Some(id) => id,
+        None => {
+            let mut id = [0u8; 16];
+            getrandom::getrandom(&mut id).map_err(|e| auth(format!("no randomness: {e}")))?;
+            format!("msg_{}", hex(&id))
+        }
+    };
     let t = now();
     let mut m = MessageEnvelope {
         protocol_version: MESSAGE_PROTOCOL,
-        message_id: format!("msg_{}", hex(&id)),
+        message_id,
         kind: kind.into(),
         sender: signer.id().into(),
         recipient: recipient.into(),

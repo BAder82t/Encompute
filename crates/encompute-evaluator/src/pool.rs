@@ -7,15 +7,17 @@
 //! `status u8 (0 ok, 1 error) | len u64 LE | payload`. Payloads naming a
 //! program are `program_id '\n' rest`; error payloads are `code '\n' message`.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::io::{BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Condvar, Mutex};
+use std::time::Instant;
 
 use encompute_ir::{Code, Error, Result};
 
 use crate::engine::{unknown_program, Engine, JobTimes, Local, ProgramInfo};
+use crate::progtable::{ProgramLimits, ProgramStats, ProgramTable};
 use crate::session::Backends;
 
 const ADD_PROGRAM: u8 = 1;
@@ -23,6 +25,7 @@ const REGISTER_KEYS: u8 = 3;
 const EXECUTE: u8 = 4;
 const HAS_KEY: u8 = 5;
 const KEY_CACHE_STATS: u8 = 6;
+const REMOVE_PROGRAM: u8 = 7;
 
 fn io(e: std::io::Error) -> Error {
     Error::new(Code::Backend, format!("worker I/O: {e}"))
@@ -105,7 +108,8 @@ fn split_pid(payload: &[u8]) -> Result<(&str, &[u8])> {
 
 /// Worker main loop: serve frames from stdin until the gateway closes it.
 pub fn run_worker(backends: Backends) -> std::io::Result<()> {
-    let engine = Local::new(backends);
+    // The gateway bounds the programs and tells this worker what to drop.
+    let engine = Local::with_limits(backends, ProgramLimits::unbounded());
     let (stdin, stdout) = (std::io::stdin(), std::io::stdout());
     let (mut input, mut output) = (stdin.lock(), stdout.lock());
     while let Some((op, payload)) = read_frame(&mut input)? {
@@ -124,6 +128,11 @@ pub fn run_worker(backends: Backends) -> std::io::Result<()> {
                 let kid =
                     std::str::from_utf8(kid).map_err(|_| Error::new(Code::Parse, "not UTF-8"))?;
                 Ok(vec![engine.has_key(pid, kid)? as u8])
+            }
+            REMOVE_PROGRAM => {
+                let pid = std::str::from_utf8(&payload)
+                    .map_err(|_| Error::new(Code::Parse, "not UTF-8"))?;
+                Ok(vec![engine.remove_program(pid) as u8])
             }
             KEY_CACHE_STATS => Ok(serde_json::to_vec(&engine.key_cache_stats()).unwrap()),
             EXECUTE => {
@@ -180,6 +189,15 @@ impl Drop for Worker {
     }
 }
 
+/// A worker held as a running job holds it ([`Pool::occupy_worker`]).
+#[doc(hidden)]
+pub struct Occupied<'a>(#[allow(dead_code)] std::sync::MutexGuard<'a, Option<Worker>>);
+
+/// A worker that died (its I/O failed or it exited): it is restarted.
+fn fatal(e: &Error) -> bool {
+    e.message.starts_with("worker I/O") || e.message == "worker exited"
+}
+
 /// A pool of worker processes behind one [`Engine`].
 pub struct Pool {
     backends: Backends,
@@ -188,8 +206,25 @@ pub struct Pool {
     workers: Vec<Mutex<Option<Worker>>>,
     free: Mutex<VecDeque<usize>>,
     freed: Condvar,
-    /// Replayed into restarted workers.
-    programs: Mutex<Vec<(ProgramInfo, String)>>,
+    /// Replayed into restarted workers. Bounded (INV-441): an evicted
+    /// program is dropped from every worker and not replayed.
+    programs: Mutex<ProgramTable<(ProgramInfo, String)>>,
+    /// Per worker: programs the gateway evicted that the worker may still
+    /// hold. A free worker drops them at once; a busy one before its next
+    /// operation, under its own slot, so nothing waits for a running job
+    /// (review finding OB-F4). Lock order: a worker's slot, then
+    /// `uploading`, then `programs`, then a `pending` set; `uploading` and
+    /// `pending` are never held while taking another.
+    pending: Vec<Mutex<BTreeSet<String>>>,
+    /// Programs being uploaded now. A drop queued for one of them is skipped:
+    /// the upload may have loaded it into a free worker already, before it
+    /// enters `programs` (review finding N1). An upload enters `programs`
+    /// before it leaves this set, so a drop that checks this set and then
+    /// `programs` never misses it.
+    uploading: Mutex<BTreeSet<String>>,
+    /// Held while an upload changes the workers' programs: uploads go one
+    /// at a time. Taken before any worker slot.
+    membership: Mutex<()>,
     /// Registered key envelopes, replayed into restarted workers. Bounded
     /// like the workers' caches: a key evicted here is uploaded again.
     keys: crate::keycache::KeyCache<(String, Vec<u8>)>,
@@ -199,6 +234,16 @@ impl Pool {
     /// Start `n` workers running `exe worker --backend …`. Each gets
     /// `OMP_NUM_THREADS = cores / n` unless the variable is already set.
     pub fn start(backends: Backends, exe: PathBuf, n: usize) -> Result<Self> {
+        Self::start_with_limits(backends, exe, n, ProgramLimits::from_env())
+    }
+
+    /// [`Pool::start`] with the program table's bounds given.
+    pub fn start_with_limits(
+        backends: Backends,
+        exe: PathBuf,
+        n: usize,
+        limits: ProgramLimits,
+    ) -> Result<Self> {
         let cores = std::thread::available_parallelism().map_or(1, |c| c.get());
         let pool = Self {
             backends,
@@ -207,7 +252,10 @@ impl Pool {
             workers: (0..n.max(1)).map(|_| Mutex::new(None)).collect(),
             free: Mutex::new((0..n.max(1)).collect()),
             freed: Condvar::new(),
-            programs: Mutex::new(vec![]),
+            programs: Mutex::new(ProgramTable::new(limits)),
+            pending: (0..n.max(1)).map(|_| Mutex::new(BTreeSet::new())).collect(),
+            uploading: Mutex::new(BTreeSet::new()),
+            membership: Mutex::new(()),
             keys: crate::keycache::KeyCache::new(crate::keycache::max_bytes_from_env()),
         };
         for w in &pool.workers {
@@ -226,6 +274,29 @@ impl Pool {
             .iter()
             .map(|w| w.lock().unwrap().as_ref().map(|w| w.child.id()))
             .collect()
+    }
+
+    /// How many workers hold the program now (for tests), drops still
+    /// pending included: a worker without it answers a key lookup with the
+    /// not-loaded error.
+    #[doc(hidden)]
+    pub fn workers_holding(&self, pid: &str) -> usize {
+        self.workers
+            .iter()
+            .filter(|w| {
+                w.lock()
+                    .unwrap()
+                    .as_mut()
+                    .is_some_and(|w| w.call(HAS_KEY, &with_pid(pid, b"-")).is_ok())
+            })
+            .count()
+    }
+
+    /// Holds worker `i` as a running job does, until the guard is dropped
+    /// (for tests).
+    #[doc(hidden)]
+    pub fn occupy_worker(&self, i: usize) -> Occupied<'_> {
+        Occupied(self.workers[i].lock().unwrap())
     }
 
     fn spawn(&self) -> Result<Worker> {
@@ -248,7 +319,15 @@ impl Pool {
             stdin,
             stdout,
         };
-        for (_, eir) in self.programs.lock().unwrap().iter() {
+        // Called with this worker's slot held: what the sweep drops is only
+        // queued here, and sent to the other workers later.
+        let eirs: Vec<String> = self.table(|t, now| {
+            t.values(now)
+                .into_iter()
+                .map(|(_, eir)| eir.clone())
+                .collect()
+        });
+        for eir in eirs {
             w.call(ADD_PROGRAM, eir.as_bytes())?;
         }
         // Oldest registration first. A key the new worker refuses (OpenFHE
@@ -258,7 +337,7 @@ impl Pool {
         for e in self.keys.values() {
             let (pid, env) = &*e;
             if let Err(e) = w.call(REGISTER_KEYS, &with_pid(pid, env)) {
-                if e.message.starts_with("worker I/O") || e.message == "worker exited" {
+                if fatal(&e) {
                     return Err(e);
                 }
                 eprintln!("worker restart: a key set was not replayed: {}", e.message);
@@ -267,15 +346,17 @@ impl Pool {
         Ok(w)
     }
 
-    /// Run `op` on worker `i`, restarting it once if it died.
+    /// Run `op` on worker `i`, restarting it once if it died. The drops
+    /// pending for it go first.
     fn call_on(&self, i: usize, op: u8, payload: &[u8]) -> Result<Vec<u8>> {
         let mut slot = self.workers[i].lock().unwrap();
         if slot.is_none() {
             *slot = Some(self.spawn()?);
         }
-        let r = slot.as_mut().unwrap().call(op, payload);
+        let w = slot.as_mut().unwrap();
+        let r = self.apply_drops(i, w).and_then(|()| w.call(op, payload));
         if let Err(e) = &r {
-            if e.message.starts_with("worker I/O") || e.message == "worker exited" {
+            if fatal(e) {
                 // Failure isolation: drop the process; the next call restarts it.
                 *slot = None;
                 return Err(Error::new(
@@ -294,6 +375,83 @@ impl Pool {
             first.get_or_insert(v);
         }
         Ok(first.unwrap_or_default())
+    }
+
+    /// Runs `f` on the gateway's program table after dropping the programs
+    /// idle too long; those are queued for the workers
+    /// ([`Pool::drop_from_workers`]).
+    fn table<R>(
+        &self,
+        f: impl FnOnce(&mut ProgramTable<(ProgramInfo, String)>, Instant) -> R,
+    ) -> R {
+        let now = Instant::now();
+        let mut t = self.programs.lock().unwrap();
+        let gone = t.sweep(now);
+        self.queue_drops(gone);
+        f(&mut t, now)
+    }
+
+    /// Queues programs the gateway evicted for every worker.
+    fn queue_drops(&self, gone: Vec<String>) {
+        if gone.is_empty() {
+            return;
+        }
+        for p in &self.pending {
+            p.lock().unwrap().extend(gone.iter().cloned());
+        }
+    }
+
+    /// Drops the programs the gateway evicted from every free worker now,
+    /// so worker memory stays within the gateway's bound (INV-441). A busy
+    /// worker keeps them queued and drops them before its next operation:
+    /// nothing here waits for a running job.
+    fn drop_from_workers(&self) {
+        for (i, w) in self.workers.iter().enumerate() {
+            if self.pending[i].lock().unwrap().is_empty() {
+                continue;
+            }
+            let Ok(mut slot) = w.try_lock() else {
+                continue;
+            };
+            if let Some(worker) = slot.as_mut() {
+                if self.apply_drops(i, worker).is_err() {
+                    // Restarted on its next call, with what the gateway holds.
+                    *slot = None;
+                }
+            }
+        }
+    }
+
+    /// Sends worker `i` (its slot held) the drops queued for it. A program
+    /// uploaded again since it was evicted is kept. A worker that does not
+    /// hold a program has nothing to drop; only a dead worker is an error.
+    fn apply_drops(&self, i: usize, w: &mut Worker) -> Result<()> {
+        let gone = std::mem::take(&mut *self.pending[i].lock().unwrap());
+        for pid in gone {
+            // In this order (see `uploading`).
+            let uploading = self.uploading.lock().unwrap().contains(&pid);
+            if uploading || self.programs.lock().unwrap().contains(&pid) {
+                continue;
+            }
+            if let Err(e) = w.call(REMOVE_PROGRAM, pid.as_bytes()) {
+                if fatal(&e) {
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Counts a use of the program; fails closed when it is not (or no
+    /// longer) loaded.
+    fn touch(&self, pid: &str) -> Result<()> {
+        let held = self.table(|t, now| t.get(pid, now).is_some());
+        self.drop_from_workers();
+        if held {
+            Ok(())
+        } else {
+            Err(unknown_program())
+        }
     }
 
     fn acquire(&self) -> usize {
@@ -318,38 +476,37 @@ impl Engine for Pool {
     }
 
     fn add_program(&self, eir: &str) -> Result<ProgramInfo> {
-        let v = self.broadcast(ADD_PROGRAM, eir.as_bytes())?;
-        let info: ProgramInfo =
-            serde_json::from_slice(&v).map_err(|e| Error::new(Code::Backend, e.to_string()))?;
-        let mut ps = self.programs.lock().unwrap();
-        if !ps.iter().any(|(p, _)| p.program_id == info.program_id) {
-            ps.push((info.clone(), eir.to_owned()));
-        }
+        // One upload at a time. Each worker drops what is pending for it
+        // before it loads the program, so an earlier eviction of the same
+        // program never lands after it.
+        let _changing = self.membership.lock().unwrap();
+        let pid = crate::session::program_id(&encompute_ir::parse(eir)?);
+        self.uploading.lock().unwrap().insert(pid.clone());
+        let loaded = self.broadcast(ADD_PROGRAM, eir.as_bytes()).and_then(|v| {
+            let info: ProgramInfo =
+                serde_json::from_slice(&v).map_err(|e| Error::new(Code::Backend, e.to_string()))?;
+            let evicted = self
+                .table(|t, now| t.insert(&info.program_id, now, || (info.clone(), eir.to_owned())));
+            Ok((info, evicted))
+        });
+        // Only now, after `programs` holds it (or the upload failed).
+        self.uploading.lock().unwrap().remove(&pid);
+        let (info, evicted) = loaded?;
+        self.queue_drops(evicted);
+        self.drop_from_workers();
         Ok(info)
     }
 
     fn programs(&self) -> Vec<ProgramInfo> {
-        let mut v: Vec<_> = self
-            .programs
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|(p, _)| p.clone())
-            .collect();
+        let mut v: Vec<_> =
+            self.table(|t, now| t.values(now).into_iter().map(|(p, _)| p.clone()).collect());
+        self.drop_from_workers();
         v.sort_by(|a, b| a.program_id.cmp(&b.program_id));
         v
     }
 
     fn has_key(&self, pid: &str, kid: &str) -> Result<bool> {
-        if !self
-            .programs
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(p, _)| p.program_id == pid)
-        {
-            return Err(unknown_program());
-        }
+        self.touch(pid)?;
         // Workers evict independently: the key is present only if every
         // worker still holds it (the client then uploads it again).
         for i in 0..self.workers.len() {
@@ -361,6 +518,7 @@ impl Engine for Pool {
     }
 
     fn register_keys(&self, pid: &str, envelope: &[u8]) -> Result<String> {
+        self.touch(pid)?;
         let kid = String::from_utf8(self.broadcast(REGISTER_KEYS, &with_pid(pid, envelope))?)
             .map_err(|_| Error::new(Code::Backend, "bad key ID from worker"))?;
         let key = crate::keycache::CacheKey {
@@ -375,12 +533,17 @@ impl Engine for Pool {
     }
 
     fn execute(&self, pid: &str, envelope: &[u8]) -> Result<(Vec<u8>, JobTimes)> {
+        self.touch(pid)?;
         let i = self.acquire();
         let r = self.call_on(i, EXECUTE, &with_pid(pid, envelope));
         self.release(i);
         let v = r?;
         let (times, out) = split_execute_reply(&v)?;
         Ok((out.to_vec(), times))
+    }
+
+    fn program_stats(&self) -> ProgramStats {
+        self.programs.lock().unwrap().stats()
     }
 
     fn key_cache_stats(&self) -> crate::keycache::CacheStats {
