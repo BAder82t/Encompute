@@ -34,6 +34,13 @@ the threshold. Every party's message is signed and bound to its round;
 the coordinator's own broadcasts are not signed, and its signed aggregation
 receipt binds the round's outcome. Quantization is explicit and checked for
 overflow at compile time. `--state` records each round a party joins; a
-failed round is not rejoined, but replaced by a new one. Secure
+failed round is not rejoined, but replaced by a new one. Under differential
+privacy it also counts the round's charge from just before the party's
+masked input is sent, and never drops it, so a round that fails after that
+still costs budget (one that fails earlier costs nothing), and joins that share a
+`--state` run one at a time (`--lock-timeout`, default 600 seconds). Keep `--state` out of backups
+that can be restored to an older copy, and never restore it to one: if
+the coordinator's ledger is restored to the same point, nothing detects
+it and spent budget is spent again. Secure
 aggregation hides contributions, not what the aggregate reveals: that needs
 differential privacy.

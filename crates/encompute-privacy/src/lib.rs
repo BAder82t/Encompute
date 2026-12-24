@@ -13,7 +13,9 @@ pub mod sampler;
 pub mod scoped;
 
 pub use accountant::{Cost, PrivacyAccountant, Zcdp};
-pub use ledger::{Checkpoint, Entry, Genesis, Ledger, LedgerView, PrivacyEvent, ScopeRef, Scoping};
+pub use ledger::{
+    Checkpoint, Entry, Genesis, Ledger, LedgerView, PendingCharge, PrivacyEvent, ScopeRef, Scoping,
+};
 pub use release::{
     release, sensitivity, sensitivity_scaled, sigma2, verify_privacy_receipt, Charged,
     ChargedScope, PrivacyReceipt, ReleaseSpec, Released,
