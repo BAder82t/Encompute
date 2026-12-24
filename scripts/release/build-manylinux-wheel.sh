@@ -48,6 +48,9 @@ if [ "${1:-}" = "--inside" ]; then
   .venv/bin/pip install -q --require-hashes --no-deps -r /tmp/maturin.txt
   .venv/bin/maturin build --release --locked --features openfhe --auditwheel repair \
     --compatibility manylinux_2_28 -i "$PY" -m crates/encompute-py/Cargo.toml -o /out
+  # LICENSE, LICENSING.md and THIRD_PARTY_NOTICES.md into dist-info/licenses
+  # (the pinned maturin cannot); the check fails a wheel that lacks any.
+  python3 scripts/release/add-wheel-licenses.py /out/*.whl
   chown -R "$HOST_UID:$HOST_GID" /out
   ls -l /out
   exit 0

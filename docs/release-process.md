@@ -441,6 +441,16 @@ arm64, Apple clang 21:
   content-hashed name and rewrites the extension's RPATH; the result depends
   on the runner's libgomp. Compare the extension inside the wheel, not the
   wheel file.
+  Every wheel carries `LICENSE`, `LICENSING.md` and `THIRD_PARTY_NOTICES.md`
+  in `dist-info/licenses` (the notices list OpenFHE and, for the Linux
+  wheels, libgomp with its GPL-3.0 and GCC Runtime Library Exception texts).
+  The pinned maturin 1.7.4 only adds `LICENSE*`, and 1.8 or later reject the
+  `license-files` form that 1.7.4 reads, so
+  `scripts/release/add-wheel-licenses.py` adds them after the build. The
+  commercial audit runs its `--check` on every wheel; a wheel without
+  `THIRD_PARTY_NOTICES.md`, or with a bundled shared library that has no
+  section of its own there, fails the audit. `pypi.yml` runs the same check
+  on both wheels before the upload.
 - **Container images.** Layer timestamps are rewritten to `SOURCE_DATE_EPOCH`,
   but `apt-get install` takes whatever Debian serves on the day, so image
   digests change between builds even from the same base digest. The release's

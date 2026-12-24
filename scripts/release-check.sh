@@ -149,6 +149,10 @@ release_wheel() {
   rm -rf target/release-check-wheels target/maturin
   (unset CONDA_PREFIX; VIRTUAL_ENV="$PWD/.venv" PATH="$PWD/.venv/bin:$PATH" \
     maturin build -q --release --locked ${f[@]+"${f[@]}"} -m crates/encompute-py/Cargo.toml -o target/release-check-wheels) &&
+    # LICENSE, LICENSING.md and THIRD_PARTY_NOTICES.md into dist-info/licenses,
+    # as the release workflow does (the pinned maturin cannot); the commercial
+    # row fails a wheel that lacks any of them.
+    python3 scripts/release/add-wheel-licenses.py target/release-check-wheels/*.whl &&
     touch "$LOG/.release-wheel"
 }
 openfhe_sdk() {

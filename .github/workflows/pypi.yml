@@ -76,6 +76,10 @@ jobs:
           ls wheels/encompute-"${TAG#v}"-cp311-abi3-manylinux_2_28_x86_64.whl
       - name: install and run on glibc 2.28 and on Debian 12
         run: scripts/release/build-manylinux-wheel.sh --arch x86_64 --test wheels/*.whl
+      # This branch's check against the tag's own license files: all three are
+      # in the wheel, and the notices list every library it bundles.
+      - name: license files in the wheel
+        run: ENCOMPUTE_ROOT="$RUNNER_TEMP/tag" python3 scripts/release/add-wheel-licenses.py --check wheels/*.whl
       - name: commercial dependency audit (wheel)
         run: WHEEL="$(ls "$PWD"/wheels/*.whl)" "$RUNNER_TEMP/tag/scripts/audit-commercial-build.sh" target/release
       - name: SBOM
@@ -97,6 +101,10 @@ jobs:
     name: macOS wheel (from the release, signature verified)
     runs-on: ubuntu-24.04
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
       - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
@@ -118,6 +126,10 @@ jobs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com
           rm "wheels/$W.sigstore.json"
           sha256sum wheels/*
+      - name: license files in the wheel
+        run: |
+          git worktree add "$RUNNER_TEMP/tag" "refs/tags/$TAG"
+          ENCOMPUTE_ROOT="$RUNNER_TEMP/tag" python3 scripts/release/add-wheel-licenses.py --check wheels/*.whl
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: pypi-macos-arm64

@@ -305,8 +305,6 @@ not used (measured slower; [cryptography](docs/cryptography.md), section 12).
   estimate is a constant.** The profiles steer scheduling estimates only,
   never a security decision. The estimate uses 55 ms per gate for every
   evaluator, whatever its hardware.
-- **The Linux wheel may bundle libgomp**, which THIRD_PARTY_NOTICES does
-  not list. (Not yet checked against a built Linux wheel.)
 
 Supported platforms, Python versions, the macOS OpenMP note and the
 benchmark machine are in the [support matrix](docs/support-matrix.md) and
