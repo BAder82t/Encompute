@@ -202,6 +202,10 @@ this unreleased work. Draft notes:
   `perl-base` and `libpcre2-8-0` upgrade): Debian 12 is oldstable, and the
   fixed glibc, util-linux, PAM, zlib, zstd, apt and tzdata packages were only
   in `oldstable-security`.
+- **Python license check.** It accepts `Apache-2.0 WITH LLVM-exception`, which
+  PyTorch 2.15.0 names among its licenses, as `deny.toml` already does for the
+  Rust crates. The nightly release check failed on it since the move to that
+  version. The check now has its own tests and blocks pull requests.
 - **Job terms.** A project's member organizations, in a standard or a
   governed project, can agree which jobs it runs at all: execution spec IDs,
   purposes, submitting organizations, evaluator receipt keys, a total

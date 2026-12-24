@@ -176,6 +176,12 @@ jobs:
       - run: scripts/release/check-pins.sh
       - name: third-party notices cover the production crates
         run: cargo fetch --locked && python3 scripts/third_party_notices.py --check
+      # Blocks here: the scans below are only reported, so a license the policy
+      # refuses would otherwise surface in the nightly release check.
+      - name: Python licenses (policy tests, then the pinned packages)
+        run: |
+          python3 -m unittest discover -s scripts/release -p 'test_python_licenses.py'
+          python3 scripts/release/python_licenses.py scripts/release/python/constraints.txt
       - name: scanners
         env:
           TRIVY_VERSION: "0.74.0"

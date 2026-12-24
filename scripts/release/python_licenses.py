@@ -18,7 +18,10 @@ import sys
 import urllib.request
 
 PERMISSIVE = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "PSF-2.0",
-              "CNRI-Python", "Unlicense", "Zlib", "BSL-1.0", "0BSD"}
+              "CNRI-Python", "Unlicense", "Zlib", "BSL-1.0", "0BSD",
+              # Apache-2.0 plus an additional permission, as in deny.toml. The
+              # exception is accepted on Apache-2.0 only.
+              "Apache-2.0 WITH LLVM-exception"}
 REVIEWED = {"MPL-2.0": "file-level copyleft; used unmodified (certifi, tqdm)"}
 # Free-text license fields and trove classifiers, to SPDX.
 ALIASES = {
