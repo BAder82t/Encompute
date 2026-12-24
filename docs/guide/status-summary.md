@@ -2,16 +2,17 @@
 
 The status summary that used to be the README's status block. The authoritative list is the [support matrix](../support-matrix.md); if the two disagree, the support matrix wins.
 
-**Status: the supported release is v0.3.3**, the first completed release
-with the fixes for the security advisory
+**Status: the supported release is v0.3.5**. It fixes the security
+advisory [GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq)
+(v0.3.4 and earlier are affected) and contains the fixes of v0.3.3 for
 [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
-(v0.3.0 is affected; v0.3.1 and v0.3.2 were incomplete, unsupported release
-attempts; `main` is unreleased 0.4 development). Earlier review findings and
+(v0.3.0 is affected). v0.3.1 and v0.3.2 were incomplete, unsupported release
+attempts; `main` is unreleased 0.4 development. Earlier review findings and
 their fixes, some partial, are kept as history in
 [docs/security-findings.md](../security-findings.md). What you can rely on is in the
 [support matrix](../support-matrix.md); what Encompute does not do is in
 [known limitations](../../KNOWN_LIMITATIONS.md). See also the
-[release notes for v0.3.3](https://github.com/BAder82t/Encompute/blob/v0.3.3/docs/release-notes-0.3.3.md), [changelog](../../CHANGELOG.md),
+[release notes for v0.3.5](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/release-notes-0.3.5.md), [changelog](../../CHANGELOG.md),
 [performance](../performance.md), [compatibility](../compatibility.md),
 [API stability](../api-stability.md), [threat model](../threat-model.md),
 [cryptography](../cryptography.md) and [error codes](../errors.md).

@@ -67,7 +67,7 @@ services:
     <<: *service
     # Native TLS (the database connection below) is in images built from this
     # source and in the first release that contains it; the released images,
-    # up to v0.3.3, predate it. Name the image, by digest, in .env or the
+    # up to v0.3.5, predate it. Name the image, by digest, in .env or the
     # environment.
     image: ${ENCOMPUTE_CONTROL_IMAGE:?set ENCOMPUTE_CONTROL_IMAGE to the control plane image by digest - it must contain native TLS, see docs/production-deployment.md}
     depends_on:
@@ -108,7 +108,7 @@ services:
     <<: *service
     # Built from the same source as the control plane: a client uploads its
     # program and keys with the control plane's one-time upload grant, which
-    # the released evaluators, up to v0.3.3, refuse (they register and stay
+    # the released evaluators, up to v0.3.5, refuse (they register and stay
     # healthy, but every job fails at its first upload). Name the image, by
     # digest, in .env or the environment.
     image: ${ENCOMPUTE_EVALUATOR_IMAGE:?set ENCOMPUTE_EVALUATOR_IMAGE to the evaluator image by digest - it must be built from the same source as the control plane, see docs/production-deployment.md}
@@ -142,7 +142,7 @@ services:
   keybroker:
     <<: *service
     # As for the control plane: native TLS for the provider connection is not
-    # in the released images, up to v0.3.3.
+    # in the released images, up to v0.3.5.
     image: ${ENCOMPUTE_SERVICES_IMAGE:?set ENCOMPUTE_SERVICES_IMAGE to the services image by digest - it must contain native TLS, see docs/production-deployment.md}
     depends_on:
       control: {condition: service_healthy}

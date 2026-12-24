@@ -4,14 +4,14 @@
 > tag, GitHub release or signed artifact exists, and the control-plane
 > security remediation for this line is still in progress. These notes
 > describe development work, not a release. The supported release is
-> [v0.3.3](https://github.com/BAder82t/Encompute/releases/tag/v0.3.3); see
+> [v0.3.5](https://github.com/BAder82t/Encompute/releases/tag/v0.3.5); see
 > [SECURITY.md](../SECURITY.md).
 
 This describes work toward the 0.4 line, **governed cross-organization
 computation**. It is not claimed production-ready, and the new
 authorization, key, revocation and log surface has not had an independent
 security review. The stable release is
-[0.3.3](https://github.com/BAder82t/Encompute/blob/v0.3.3/docs/release-notes-0.3.3.md).
+[0.3.5](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/release-notes-0.3.5.md).
 
 ## What is in it
 

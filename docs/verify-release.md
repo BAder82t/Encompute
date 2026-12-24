@@ -15,12 +15,12 @@ release; each one takes a few seconds.
 
 You need `sha256sum` (or `shasum` on macOS), [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
 2.4 or later, and the [GitHub CLI](https://cli.github.com/) 2.49 or later.
-The examples use `v0.3.3`, the current supported release; replace it with the
+The examples use `v0.3.5`, the current supported release; replace it with the
 release you verify. Do not use `v0.3.1` or `v0.3.2`: they were incomplete
 release attempts with no signed artifacts (see [SECURITY.md](../SECURITY.md)).
 
 ```sh
-TAG=v0.3.3
+TAG=v0.3.5
 V=${TAG#v}
 REPO=BAder82t/Encompute
 # The only identity allowed to sign a release: the release workflow, on a tag.
@@ -83,16 +83,16 @@ To pin one exact tag instead of any release tag, use
 
 Always pull and run images by digest, from `encompute-$V-images.txt` (and
 `encompute-$V-tee-images.txt` for the Confidential Space workload images).
-For v0.3.3 the files contain:
+For v0.3.5 the files contain:
 
 ```text
-# encompute-0.3.3-images.txt
-ghcr.io/bader82t/encompute-evaluator@sha256:a28d8c5387cf556d96cd7edb3d348b54388a4d18e7e9ad679ffca99633632ab6
-ghcr.io/bader82t/encompute-control@sha256:d95e4e44b5fdf9f1853072490963e6ef3d77c718bbee0d21629a50bc681f996b
-ghcr.io/bader82t/encompute-services@sha256:d27544929cb80b84c7f32a48dd9cbe5a9a5fbdb9b27ec0f3d081c55326a2b2d7
-# encompute-0.3.3-tee-images.txt
-ghcr.io/bader82t/encompute-confidential-space@sha256:60b1a9d19f054b87c8eea328772aaea5770ba9340c6e402032c8d904621a8225
-ghcr.io/bader82t/encompute-training@sha256:29dd67b3b542abd4aa70129567dd76a1ef39232e0d649e7e99e4f7c6b8d7964a
+# encompute-0.3.5-images.txt
+ghcr.io/bader82t/encompute-evaluator@sha256:66423444650398f41b34371067e85a693d13db30896e0f5dbf3454e67b7e6889
+ghcr.io/bader82t/encompute-control@sha256:aa548dfb083de58d63eec9d8133317822e4ee5832331feaab1866f598b19bb1e
+ghcr.io/bader82t/encompute-services@sha256:ae53a06026f5f553723e3ec0195354c83df8d9f1e26cd3ab86dde6c22a1e1a43
+# encompute-0.3.5-tee-images.txt
+ghcr.io/bader82t/encompute-confidential-space@sha256:ae1f79df717b3599fd91c80ff80a8c4ecf3a63a9a9904e373e203fd49d6ef10b
+ghcr.io/bader82t/encompute-training@sha256:4d31192d78632f95bf0867d3c1f7e16997c9a70cdd8b4c2105814a510f3d43ec
 ```
 
 Check them against the signed file you downloaded, not against this page.
@@ -157,7 +157,7 @@ describes.
 
 ## The Linux binaries are the ones the release check reproduced
 
-In v0.3.3, before it signs anything, the release workflow compares the SHA-256 of the
+In v0.3.5, before it signs anything, the release workflow compares the SHA-256 of the
 three binaries inside `encompute-$V-linux-x86_64.tar.gz` with the digests the
 release check recorded for the binaries it built twice and found
 byte-identical (`scripts/release/compare-shipped-digests.sh`). Any mismatch,

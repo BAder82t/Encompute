@@ -9,6 +9,15 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Every page that names the supported release names the one in SECURITY.md.
+  docs:
+    name: docs (links, supported release)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: scripts/check-supported-version.sh
+      - run: scripts/check-doc-links.sh
+
   mock:
     name: rust (no OpenFHE)
     runs-on: ubuntu-24.04
