@@ -132,6 +132,15 @@ The complete list for v0.3.5 is the
   the evaluator. Encompute adds no noise flooding. The same rule applies
   to exact programs, whose decryption failure probability is small but not
   zero.
+- **"128-bit" is measured against the 2018 HE Standard tables.** The 2024
+  Security Guidelines for Implementing Homomorphic Encryption, whose tables
+  OpenFHE 1.6.2 adds, estimate lower. BinFHE `STD128`, the parameter set of
+  the `openfhe-exact` profile, comes to about 124 bits (127 under the
+  earlier model). A CKKS or BGV program whose log2 QP is within 1 to 13 bits
+  of the table limit (for example 431 to 438 at ring dimension 2^14) is
+  below 128 bits by the newer estimate. `explain()` shows a program's log2
+  QP and its limit. Moving to the newer tables changes keys and ciphertexts,
+  and is planned for 0.4.
 - **The evaluator sees program structure.** Operations, public constants
   and weights, shapes, declared input ranges, timing and ciphertext sizes
   are visible to it by design. Encrypted model weights are not supported.
