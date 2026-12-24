@@ -97,7 +97,10 @@ for want in ${REQUIRE_IMAGES:-}; do
   [ $found = 1 ] || fail "container scan $want" "not in IMAGES (REQUIRE_IMAGES)"
 done
 
-# 3. Python licenses.
+# 3. Python licenses: the policy's own tests, then the pinned packages.
+if python3 -m unittest discover -s scripts/release -p 'test_python_licenses.py' > "$OUT/python-licenses-tests.txt" 2>&1; then
+  row "Python license policy tests" "PASS ($(grep -E '^Ran ' "$OUT/python-licenses-tests.txt"))"
+else fail "Python license policy tests" "see $OUT/python-licenses-tests.txt"; fi
 if python3 scripts/release/python_licenses.py "$lock" --json "$OUT/python-licenses.json" > "$OUT/python-licenses.txt" 2>&1; then
   row "Python licenses" "PASS ($(tail -n 1 "$OUT/python-licenses.txt"))"
 else fail "Python licenses" "$(tail -n 1 "$OUT/python-licenses.txt") (see $OUT/python-licenses.txt)"; fi
