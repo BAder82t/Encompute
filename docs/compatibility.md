@@ -5,12 +5,13 @@ ciphertexts, receipts, trust bundles, privacy ledgers, training records,
 database rows. This page says, for each one, which versions can read it,
 what needs a migration, and what fails closed.
 
-It describes release 0.3.6. [Changes since 0.3.0-rc.3](#changes-since-030-rc3)
+It describes release 0.3.7. [Changes since 0.3.0-rc.3](#changes-since-030-rc3)
 lists what an rc.3 installation must rebuild, re-key or upgrade,
 [Changes in 0.3.3](#changes-in-033) what a 0.3.0 installation must do, and
 [Changes in 0.3.4](#changes-in-034) what a 0.3.3 installation must do, and
 [Changes in 0.3.5](#changes-in-035) what a 0.3.4 installation must do, and
-[Changes in 0.3.6](#changes-in-036) what a 0.3.5 installation must do. For which
+[Changes in 0.3.6](#changes-in-036) what a 0.3.5 installation must do, and
+[Changes in 0.3.7](#changes-in-037) what a 0.3.6 installation must do. For which
 capabilities are supported at all,
 see [support-matrix.md](support-matrix.md). For API and CLI stability, see
 [api-stability.md](api-stability.md).
@@ -360,6 +361,20 @@ version. The only format that grows is a party's `--state` file.
 | Python wheels | They contain `LICENSE`, `LICENSING.md` and `THIRD_PARTY_NOTICES.md`. The notices cover the GNU OpenMP runtime (libgomp) bundled in the Linux wheels | Nothing |
 | Compiled artifacts (`.encompute`) | They record the version that compiled them, now 0.3.6. By the same check as in 0.3.5, 0.3.6 refuses one compiled by 0.3.5 (ENC1401). This is from reading the code, not from a run against the released 0.3.5 binaries | Recompile from the source with `encompute compile`, on parties and coordinators alike |
 | Database, receipts, ledgers, wire protocol | Nothing | Nothing: there is no migration |
+
+## Changes in 0.3.7
+
+An exception to the rule that a patch release changes no format, made for a
+security fix (ENC-SF-2026-416).
+
+| Artifact | What changed | What to do |
+|---|---|---|
+| Control-plane database | Schema version 5: a signature on each audit event. Applied by `encompute-control migrate` and at the first start. 0.3.6 and earlier refuse it (ENC1602) | Stop every control-plane process and back up the database and the anchor together first: see [deployment.md](deployment.md#upgrading-from-036-to-037) |
+| Control-plane state anchor | Still version 1, with the new fields `audit_unsigned_to` and `audit_unsigned_root`, which 0.3.6 and earlier cannot read | Same as above. Going back needs that backup of both |
+| Audit events already in the database | Kept, without a signature, marked `not_individually_signed` | Nothing; no upgrade can authenticate them |
+| `GET /v1/audit` | Each event gains `signature_status`; a negative `after` is refused | A strict client must accept the new field |
+| Compiled artifacts (`.encompute`) | They record the version that compiled them, now 0.3.7, which refuses one compiled by 0.3.6 (ENC1401) | `encompute migrate --out DIR`, or recompile, on every party that shares the artifact |
+| Keys, ciphertexts, receipts, ledgers, `--state`, wire protocol | Nothing | Nothing |
 
 ## Known inconsistencies
 

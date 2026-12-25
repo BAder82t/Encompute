@@ -1,7 +1,7 @@
 # Support matrix
 
 This is the one authoritative list of what Encompute supports, for release
-0.3.6 (the support statuses are those of 0.3.0; 0.3.3 to 0.3.6 did not
+0.3.7 (the support statuses are those of 0.3.0; 0.3.3 to 0.3.7 did not
 change them). The README's status section points here. If they disagree,
 this page wins, and the README is a bug.
 

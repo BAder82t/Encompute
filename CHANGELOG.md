@@ -1,12 +1,15 @@
 # Changelog
 
-## Unreleased (0.3.7: signed audit events)
+## 0.3.7 (signed audit events)
 
 A security release of the control plane. It changes the database schema
 (version 5) and the state anchor, which earlier 0.3 releases then refuse:
 read "Upgrading from 0.3.6 to 0.3.7" in
 [docs/deployment.md](docs/deployment.md) first. The changes were reviewed
-internally with AI assistance. No external review has been done.
+internally with AI assistance. No external review has been done. Compiled
+artifacts record the version that compiled them: 0.3.7 refuses one compiled by
+0.3.6 (`ENC1401`) until it is upgraded with `encompute migrate --out` or
+recompiled.
 
 ### Security
 
