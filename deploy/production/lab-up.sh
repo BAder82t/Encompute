@@ -11,9 +11,9 @@
 #   COMPOSE_PROJECT_NAME (encompute-prod)   BAO_PROJECT (encompute-bao)   BAO_NETWORK (encompute-bao)
 #   BAO_PORT (8200, loopback)   EDGE_API_PORT/EDGE_EVALUATOR_PORT/EDGE_OPS_PORT/EDGE_KEYBROKER_PORT (8443-8446)
 # The control plane and the key broker speak TLS themselves, which the released
-# images, up to v0.3.5, do not, and the evaluator must accept the control
-# plane's upload grants, which the released evaluators do not: name images
-# built from this source (ENCOMPUTE_CONTROL_IMAGE, ENCOMPUTE_SERVICES_IMAGE and
+# images before v0.3.6 do not, and the evaluator must accept the control
+# plane's upload grants, which the released evaluators, up to v0.3.6, do not:
+# name images built from this source (ENCOMPUTE_CONTROL_IMAGE, ENCOMPUTE_SERVICES_IMAGE and
 # ENCOMPUTE_EVALUATOR_IMAGE), or set LAB_BUILD_IMAGES=1 to build them from this
 # checkout (Dockerfile.control, Dockerfile.services and Dockerfile.evaluator:
 # heavy, tens of minutes cold) and use them by image ID.

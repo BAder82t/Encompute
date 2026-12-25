@@ -1,11 +1,11 @@
 # Changelog
 
 > **Release status.** The current supported release is
-> [v0.3.5](https://github.com/BAder82t/Encompute/releases/tag/v0.3.5)
-> (see [0.3.5](#035-security-fix-the-privacy-budget-of-aggregate-join)
-> below). It fixes the security advisory
+> [v0.3.6](https://github.com/BAder82t/Encompute/releases/tag/v0.3.6)
+> (see [0.3.6](#036-party-state-anchor-and-native-tls-clients)
+> below). It contains the fix of 0.3.5 for the security advisory
 > [GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq)
-> (high), which affects every release before it that has `aggregate join`
+> (high), which affects every release before 0.3.5 that has `aggregate join`
 > (`>= 0.3.0-rc.1, < 0.3.5`), and contains the fixes of 0.3.3 for
 > [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
 > (medium), which affects `encompute-control` `>= 0.3.0-rc.1, < 0.3.1`
@@ -15,9 +15,9 @@
 > on `main` (version `0.4.0-rc.1` in the source): no `v0.4.*` tag or release
 > exists, and its control-plane security remediation is still in progress.
 > The changelog of the supported release as published is at the
-> [`v0.3.5` tag](https://github.com/BAder82t/Encompute/blob/v0.3.5/CHANGELOG.md).
+> [`v0.3.6` tag](https://github.com/BAder82t/Encompute/blob/v0.3.6/CHANGELOG.md).
 
-> **Breaking change in unreleased `main` (not in v0.3.5):** with
+> **Breaking change in unreleased `main` (not in v0.3.6):** with
 > `ENCOMPUTE_ENV=production` the control plane now refuses a database
 > connection that is not `sslmode=verify-full`. See "BREAKING (production
 > mode)" in the second Unreleased section below before upgrading.
@@ -159,7 +159,7 @@ this unreleased work. Draft notes:
   `run_scheduled` are unchanged.
 - **Production topology: the evaluator image is required.**
   `deploy/production/compose.yaml` defaulted the evaluator to an image
-  published with v0.3.0. No released evaluator, up to v0.3.5, accepts the
+  published with v0.3.0. No released evaluator, up to v0.3.6, accepts the
   control plane's upload grants: it registers and reports healthy, but every
   job fails at its first upload (401). `ENCOMPUTE_EVALUATOR_IMAGE` is now
   required, like the control plane and services images, and `lab-up.sh` with
@@ -839,6 +839,22 @@ names the variable to set.
   the public roots; the evaluator talks plain HTTP to the control plane.
 - **Tests:** `scripts/tls-test-db.sh` starts a TLS PostgreSQL that requires a
   client certificate; `scripts/test-full.sh` checks for it (`tls-postgres`).
+
+## 0.3.6 (party-state anchor and native TLS clients)
+
+A patch release of the 0.3 line, published 2026-12-24. It adds an opt-in
+freshness anchor for the `aggregate join` state (`--state-anchor`),
+`aggregate pending` and `aggregate resolve`, a coordinator outbox
+(`aggregate flush`), one-use upload grants and a bounded program table in the
+evaluator, native TLS for the PostgreSQL and OpenBao or Vault clients, an
+optional passphrase for `secret.key`, start-up warnings for secrets in plain
+environment variables, and licence files in the wheels. No database schema or
+wire protocol changed. 0.3.6 refuses an artifact compiled by 0.3.5
+(`ENC1401`) until `encompute migrate --out` upgrades it or it is recompiled.
+The changes were reviewed internally with AI assistance; no external review
+has been done. All changes: the
+[0.3.6 changelog](https://github.com/BAder82t/Encompute/blob/v0.3.6/CHANGELOG.md) and
+[release notes](https://github.com/BAder82t/Encompute/blob/v0.3.6/docs/release-notes-0.3.6.md).
 
 ## 0.3.5 (security fix: the privacy budget of `aggregate join`)
 

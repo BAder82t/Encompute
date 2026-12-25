@@ -20,7 +20,7 @@ it leaves. Read the limits first.
   rehearsed locally and in CI, and the live run on Google Cloud has not
   been done.
 - Several security findings from the 0.3.0-rc.3 review are only partly
-  fixed, and the v0.3.3 and v0.3.5 security updates have documented residual
+  fixed, and the v0.3.3 and v0.3.5 security fixes, which v0.3.6 contains, have documented residual
   limits
   (see [SECURITY.md](../../SECURITY.md) and the advisories
   [GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq) and
@@ -49,7 +49,7 @@ it leaves. Read the limits first.
 
 ## 4. Security history
 
-The supported release is v0.3.5. It fixes the security advisory
+The supported release is v0.3.6. It contains the fix of v0.3.5 for the security advisory
 [GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq)
 (high: the privacy budget of `aggregate join`), which affects v0.3.4 and
 earlier. The fixes for the earlier advisory
@@ -64,7 +64,7 @@ not been re-verified.
 
 - [Findings and their status](../security-findings.md) (history of earlier
   reviews)
-- [Release notes for v0.3.5](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/release-notes-0.3.5.md)
+- [Release notes for v0.3.6](https://github.com/BAder82t/Encompute/blob/v0.3.6/docs/release-notes-0.3.6.md)
 - Report a vulnerability: [SECURITY.md](../../SECURITY.md).
 
 ## 5. Check what you download

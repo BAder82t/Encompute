@@ -503,8 +503,8 @@ an encrypted CKKS evaluation. It also has to pass the commercial dependency
 audit.
 
 ```sh
-gh workflow run pypi.yml -f tag=v0.3.5                  # dry run
-gh workflow run pypi.yml -f tag=v0.3.5 -f publish=true  # upload, after approval
+gh workflow run pypi.yml -f tag=v0.3.6                  # dry run
+gh workflow run pypi.yml -f tag=v0.3.6 -f publish=true  # upload, after approval
 ```
 
 If we don't have `publish=true` we will just do a dry run and upload
