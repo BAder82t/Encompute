@@ -27,10 +27,11 @@ security properties.
 | `validate.sh` | the checklist; `negative/run.sh` proves it fails a bad topology |
 | `lab-up.sh`, `gen-test-certs.sh` | laboratory only: the whole runbook with throwaway certificates (`lab-up.sh down` removes it) |
 
-The control plane and the key broker need images that contain native TLS: the
-published 0.3.x images, including v0.3.5, predate it. The evaluator must accept
-the control plane's upload grants, which the published evaluators, including
-v0.3.5, refuse. This directory is unreleased development on `main`. Set
+Build all three images from this source. The control plane and the key broker
+need native TLS: v0.3.6 is the first release with it, and earlier images do not
+have it. The evaluator must accept this control plane's upload grants, which
+the published evaluators, including v0.3.6, refuse, so this topology does not
+run on published images. This directory is unreleased development on `main`. Set
 `ENCOMPUTE_CONTROL_IMAGE`, `ENCOMPUTE_SERVICES_IMAGE` and
 `ENCOMPUTE_EVALUATOR_IMAGE` to images built from this source, or let the
 laboratory build them from this checkout with `LAB_BUILD_IMAGES=1` (heavy).

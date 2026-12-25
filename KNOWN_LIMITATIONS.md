@@ -5,21 +5,22 @@ assumptions. Read this before you put real data through it. These are
 documented limitations, not vulnerabilities: see [SECURITY.md](SECURITY.md)
 for what to report.
 
-> **Version boundary.** The supported release is **v0.3.5**. This file is on
+> **Version boundary.** The supported release is **v0.3.6**. This file is on
 > `main`, which is unreleased development (version `0.4.0-rc.1` in the
 > source; no `v0.4.*` tag or release exists), so it mixes limitations of the
 > 0.3 line with limitations of work in progress. The file as released is at
-> the [`v0.3.5` tag](https://github.com/BAder82t/Encompute/blob/v0.3.5/KNOWN_LIMITATIONS.md);
-> use it for a v0.3.5 deployment. Anything here that is not in that file, and
+> the [`v0.3.6` tag](https://github.com/BAder82t/Encompute/blob/v0.3.6/KNOWN_LIMITATIONS.md);
+> use it for a v0.3.6 deployment. Anything here that is not in that file, and
 > everything about governed projects, describes unreleased `main`:
-> it is not a v0.3.5 behaviour, and nothing here promises that an unfinished
-> protection will ship. Releases before v0.3.5 get no security fixes (see
+> it is not a v0.3.6 behaviour, and nothing here promises that an unfinished
+> protection will ship. Releases before v0.3.6 get no security fixes (see
 > [SECURITY.md](SECURITY.md)).
 >
 > `main` does not yet contain the fixes that v0.3.3 made for advisory
 > [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
 > (privacy-budget accounting and governance-state rollback protection), whose
-> port to `main` is on hold, or the fix that v0.3.5 made for advisory
+> port to `main` is on hold, or the opt-in state anchor that v0.3.6 added to
+> `aggregate join`. It contains the fix that v0.3.5 made for advisory
 > [GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq)
 > (the privacy-budget check of `aggregate join`). Do not run `main` with real
 > data.
@@ -57,15 +58,15 @@ Related: [support matrix](docs/support-matrix.md),
 
 From the security advisory
 [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
-("What 0.3.3 does not fix"; v0.3.4 and v0.3.5 have the same control-plane security code). v0.3.5 does not
+("What 0.3.3 does not fix"; v0.3.3 to v0.3.6 have the same control-plane security code). v0.3.6 does not
 provide comprehensive protection against every form of database-administrator compromise. These are
-that advisory's residuals only; the residuals of the 0.3.5 fix for
+that advisory's residuals only; the residuals of the fix for
 [GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq)
 (a substitute ledger at least as long as the one shown, and a `--state` restored from an older copy
-together with the ledgers) are in the
-[0.3.5 release notes](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/release-notes-0.3.5.md).
-The complete list for v0.3.5 is the
-[KNOWN_LIMITATIONS.md at the v0.3.5 tag](https://github.com/BAder82t/Encompute/blob/v0.3.5/KNOWN_LIMITATIONS.md):
+together with the ledgers, which 0.3.6 detects only with its opt-in state anchor) are in the
+[0.3.6 release notes](https://github.com/BAder82t/Encompute/blob/v0.3.6/docs/release-notes-0.3.6.md).
+The complete list for v0.3.6 is the
+[KNOWN_LIMITATIONS.md at the v0.3.6 tag](https://github.com/BAder82t/Encompute/blob/v0.3.6/KNOWN_LIMITATIONS.md):
 
 - **The database and the external anchor restored together to an older
   consistent state are not detected.** Privacy spend rolls back to the
@@ -95,8 +96,8 @@ The complete list for v0.3.5 is the
 - **No formal proof of the whole system.** The cryptographic building
   blocks (CKKS, BinFHE, BGV, Ed25519, HPKE, secure aggregation, the
   discrete Gaussian) have published analyses. Their composition in
-  Encompute has none. The assurance suite on `main` tests 179 security invariants
-  (150 in v0.3.5, v0.3.4 and v0.3.3; the rest cover the unreleased governance work)
+  Encompute has none. The assurance suite on `main` tests 187 security invariants
+  (v0.3.6 has 167; v0.3.3 to v0.3.5 have 150)
   with positive, negative, adversarial and end-to-end evidence. A passing
   report means those invariants held for the tested cases. It does not
   prove the system secure.
@@ -470,7 +471,7 @@ The plan validator's partial independence is in
 ## Public-sector governance (unreleased)
 
 Governance is unreleased development on `main` (not part of 0.3 or
-v0.3.5). Its limits are in
+v0.3.6). Its limits are in
 [docs/public-sector.md](docs/public-sector.md#known-limitations-unreleased).
 The ones that matter most are kept in this file, above:
 

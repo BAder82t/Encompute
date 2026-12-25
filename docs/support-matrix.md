@@ -1,18 +1,19 @@
 # Support matrix
 
 This is the one authoritative list of what Encompute supports. The
-supported release is **v0.3.5**; see [SECURITY.md](../SECURITY.md) for which
+supported release is **v0.3.6**; see [SECURITY.md](../SECURITY.md) for which
 versions receive security fixes. The [status summary](guide/status-summary.md)
 is a short version of this page. If they disagree, this page wins, and the
 summary is a bug.
 
 **Version boundary.** The tables below describe the supported 0.3 release
-line (v0.3.5), except where a row or section is marked **unreleased**. This
+line (v0.3.6), except where a row or section is marked **unreleased**. This
 file lives on `main`, which is unreleased development (version `0.4.0-rc.1`
 in the source; no `v0.4.*` tag or release exists), so unreleased rows
 describe work in progress that is not part of any release and carries no
 support status. The matrix as published with the release is at the
-[`v0.3.5` tag](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/support-matrix.md).
+[`v0.3.6` tag](https://github.com/BAder82t/Encompute/blob/v0.3.6/docs/support-matrix.md).
+Release `v0.3.5` is superseded by v0.3.6.
 Releases `v0.3.0` through `v0.3.4` are not supported (all are affected by
 the security advisory
 [GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq);
@@ -103,7 +104,7 @@ maturin develop --release --features openfhe
 | Customer-managed root keys: HashiCorp Vault Transit | **Supported subset** | Same Transit API and the same adapter. Not tested in CI against Vault itself. |
 | Other KMS (AWS KMS, GCP KMS, Azure Key Vault) | **Unsupported** | No adapter yet. |
 | Docker Compose deployment | **Supported** | Control plane, PostgreSQL, OpenFHE evaluator, key broker, SecAgg coordinator, with backup, restore and a smoke test. The bundled OpenBao runs in development mode, in memory: replace it with your own KMS for real keys, or, in unreleased `main` only, use the reference production topology. |
-| Reference production topology ([production-deployment.md](production-deployment.md)) | **Unreleased** (`main` only; not in v0.3.5) | One machine, Docker Compose: a TLS edge (mutual TLS on its operations and key-broker listeners), PostgreSQL that accepts only TLS, an external OpenBao in server mode (not dev mode), secrets as files, health checks, a backup drill, and `deploy/production/validate.sh`, which checks configuration (not security properties) and fails a deliberately misconfigured topology (`deploy/production/negative/run.sh`). The control plane verifies PostgreSQL itself (production requires `sslmode=verify-full`; weaker modes need named opt-outs; a client certificate) and the key broker verifies the vault itself (`BAO_CACERT`): native TLS, no sidecars, in images built from this source (the published v0.3.0 images predate it). Other HTTPS clients (CLI, SDK, identity provider keys, the state-anchor client) still trust only the public roots. No high availability, no secure-aggregation coordinator, no KMS beyond OpenBao and Vault Transit. |
+| Reference production topology ([production-deployment.md](production-deployment.md)) | **Unreleased** (`main` only; not in v0.3.6) | One machine, Docker Compose: a TLS edge (mutual TLS on its operations and key-broker listeners), PostgreSQL that accepts only TLS, an external OpenBao in server mode (not dev mode), secrets as files, health checks, a backup drill, and `deploy/production/validate.sh`, which checks configuration (not security properties) and fails a deliberately misconfigured topology (`deploy/production/negative/run.sh`). The control plane verifies PostgreSQL itself (production requires `sslmode=verify-full`; weaker modes need named opt-outs; a client certificate) and the key broker verifies the vault itself (`BAO_CACERT`): native TLS, no sidecars, in images built from this source (the published v0.3.0 images predate it). Other HTTPS clients (CLI, SDK, identity provider keys, the state-anchor client) still trust only the public roots. No high availability, no secure-aggregation coordinator, no KMS beyond OpenBao and Vault Transit. |
 | Kubernetes, Helm | **Unsupported** | Not provided yet. |
 | Message transport | **Supported subset** | HTTP with an outbox, and in-memory. No message-broker adapter yet. |
 
@@ -114,11 +115,11 @@ maturin develop --release --features openfhe
 | Python SDK (`encompute`) | **Supported** | Compile, run, test, explain, policies, planner, `Project`, `Client`. Requires Python 3.11 or later; CI tests 3.11 and 3.12. See [api-stability.md](api-stability.md) for which names are stable. |
 | `encompute.torch` | **Supported** | Needs the `torch` or `huggingface` extra. |
 | `encompute` CLI | **Supported** | Development-only flags (`--development`, `--mock-root`, `attest mock-root`, `attest simulate-launcher`, `plan --allow-development`) are unsupported in production. |
-| Assurance suite (`assurance-report`) | **Supported** (release gate) | Not published. 150 invariants in v0.3.5 (179 on unreleased `main`). |
+| Assurance suite (`assurance-report`) | **Supported** (release gate) | Not published. 167 invariants in v0.3.6 (187 on unreleased `main`). |
 
 ## Governed projects (unreleased development on `main`, version 0.4.0-rc.1)
 
-None of this is part of v0.3.5 or any release. It is unreleased
+None of this is part of v0.3.6 or any release. It is unreleased
 development: there is no `v0.4.*` tag or release, it has no support status,
 its control-plane security remediation is still in progress, it has had no
 independent security review, and its formats and names may change before

@@ -31,7 +31,7 @@ the Python package from PyPI. In a fresh virtual environment:
 ```sh
 git clone https://github.com/BAder82t/Encompute && cd Encompute
 python3 -m venv hello-env && . hello-env/bin/activate
-pip install "encompute==0.3.5"
+pip install "encompute==0.3.6"
 examples/00_hello_encrypted/run.sh
 ```
 

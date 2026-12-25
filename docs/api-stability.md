@@ -1,6 +1,6 @@
 # API stability
 
-What you can build on, and what may still change. It covers the 0.3 line, as documented for release 0.3.0; v0.3.5 adds one option, `aggregate join --lock-timeout`, and changes how that command behaves (see its [release notes](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/release-notes-0.3.5.md)). Unreleased changes on `main` are marked as such.
+What you can build on, and what may still change. It covers the 0.3 line, as documented for release 0.3.0; v0.3.5 adds one option, `aggregate join --lock-timeout`, and changes how that command behaves (see its [release notes](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/release-notes-0.3.5.md)), and v0.3.6 adds commands and options (see its [release notes](https://github.com/BAder82t/Encompute/blob/v0.3.6/docs/release-notes-0.3.6.md)). Unreleased changes on `main` are marked as such.
 Artifact formats (models, receipts, ledgers, checkpoints) are covered
 separately in [compatibility.md](compatibility.md).
 

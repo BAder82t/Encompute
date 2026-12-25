@@ -7,7 +7,9 @@ what needs a migration, and what fails closed.
 
 It describes the 0.3 line as of release 0.3.0 and, where it says so, the
 unreleased 0.4 development on `main` (for example state anchor version 2),
-which is not part of v0.3.5 or any release. [Changes since 0.3.0-rc.3](#changes-since-030-rc3)
+which is not part of v0.3.6 or any release. What changed in 0.3.6 (the
+anchored party state, the encrypted `secret.key`) is in
+[this page at the `v0.3.6` tag](https://github.com/BAder82t/Encompute/blob/v0.3.6/docs/compatibility.md#changes-in-036). [Changes since 0.3.0-rc.3](#changes-since-030-rc3)
 lists what an rc.3 installation must rebuild, re-key or upgrade. For which
 capabilities are supported at all,
 see [support-matrix.md](support-matrix.md). For API and CLI stability, see

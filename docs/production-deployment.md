@@ -1,10 +1,9 @@
 # Reference production topology
 
-> **Unreleased.** This page, `deploy/production` and the native TLS they rely
-> on exist only on `main` (unreleased development; no `v0.4.*` release
-> exists). They are not part of v0.3.5 and are not upgrade instructions for a
+> **Unreleased.** This page and `deploy/production` exist only on `main`
+> (unreleased development; no `v0.4.*` release exists). They are not part of v0.3.6 and are not upgrade instructions for a
 > 0.3.x deployment. For the supported release, use the
-> [v0.3.5 deployment guide](https://github.com/BAder82t/Encompute/blob/v0.3.5/docs/deployment.md).
+> [v0.3.6 deployment guide](https://github.com/BAder82t/Encompute/blob/v0.3.6/docs/deployment.md).
 
 This page describes one blessed topology for running Encompute with TLS in
 front of every client, PostgreSQL that accepts only TLS and that the control
@@ -92,8 +91,8 @@ The two opt-outs are independent: neither admits the other's modes. A unix-socke
 host is exempt. Development mode is not restricted. Both opt-outs take `true` or
 `false` and refuse to start on anything else.
 
-The native TLS clients are in images built from this source and in the first
-release that contains them. The published 0.3.x images, including v0.3.5, are built from sources that predate them: with
+The native TLS clients are in images built from this source and in v0.3.6. The
+published images before v0.3.6 are built from sources that predate them: with
 those images the control plane cannot parse `sslmode=verify-full` and the
 broker cannot trust your CA. `compose.yaml` therefore has no default image for
 the control plane and the services: `ENCOMPUTE_CONTROL_IMAGE` and
@@ -101,9 +100,9 @@ the control plane and the services: `ENCOMPUTE_CONTROL_IMAGE` and
 they are unset. The evaluator image is required too
 (`ENCOMPUTE_EVALUATOR_IMAGE`), for another reason: a client uploads its
 program and keys to the evaluator with the control plane's one-time upload
-grant, and the released evaluators, up to v0.3.5, refuse it. They register and
+grant, and the released evaluators, up to v0.3.6, refuse it. They register and
 report healthy, but every job fails at its first upload. Build all three from
-the same source. When a release that contains native TLS and upload grants is
+the same source. When a release that contains native TLS and these upload grants is
 published, put its digests here (and in your `.env`); until then build the
 images from the checkout (`lab-up.sh` with `LAB_BUILD_IMAGES=1` does).
 
