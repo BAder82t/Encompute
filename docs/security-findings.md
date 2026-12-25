@@ -545,7 +545,7 @@ stated.
 - **torch, transformers and accelerate CVEs** are exceptions in the
   vulnerability policy (`not_affected`; one `accepted_risk`) until 2027-03-29.
 - **The audit chain has an unanchored tail:** events after the last
-  anchor can be truncated without detection.
+  anchor can be truncated without detection while the service is stopped.
 - **A DP plan with no budgeted asset produces no privacy receipt**, so an
   aggregation receipt has nothing to bind.
 - **Identity providers are not bound per organization**
@@ -800,3 +800,26 @@ is separate.
 - Invariant: INV-206 (extended).
 - Docs changed: threat-model.md §4.4, KNOWN_LIMITATIONS.md, errors.md,
   assurance.md, guide.md, compatibility.md, CHANGELOG.md.
+
+## Control-plane review, 2026-12-25
+
+An AI-assisted internal review of the control plane against a database writer.
+It is not an independent audit.
+
+| ID | Title | Severity | Component | Status | Owner | Reported | Confirmed | Target | Fix | Test | Invariant | Docs |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ENC-SF-2026-416 | A correctly chained audit event planted by a database writer was signed and anchored by the next checkpoint or start. Confirmed in 0.3.6; earlier 0.3 releases use the same code path (not tested) | Medium | encompute-control (`audit.rs`, `control.rs`) | fixed | @BAder82t | 2026-12-25 | 2026-12-25 | 0.3.7 | see CHANGELOG | `crates/encompute-control/tests/audit_forgery.rs` | INV-162 (extended) | deployment.md, threat-model.md §4.6, compatibility.md, api.md, KNOWN_LIMITATIONS.md, CHANGELOG.md |
+
+### ENC-SF-2026-416: the control plane signed audit events it did not write
+
+- Attack: insert an event at the end of `audit_events` with a correct hash and
+  update `audit_head`. The hash is unkeyed. While the service ran, the next
+  checkpoint signed and anchored the event; planted while it was stopped, the
+  event passed start-up and was signed later. Auditors read it as genuine.
+- Impact: false entries in the audit trail under the control plane's
+  signature. No authorization, key or budget decision reads audit events.
+- Fix: one signature per event, checked past the anchored event by start-up,
+  checkpoints, the background tick and recovery.
+- Residual: events from before the upgrade cannot be authenticated and are
+  marked. The newest events can be removed while the service is stopped.
+- Invariant: INV-162 (extended).

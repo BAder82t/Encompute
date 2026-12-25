@@ -16,7 +16,9 @@ use sha2::{Digest, Sha256};
 use encompute_ir::{Code, Error, Result};
 use encompute_verification::canonical::canonical_json;
 use encompute_verification::hex;
-use encompute_verification::service::{verify_signed, ServiceSigner, AUDIT_CHECKPOINT};
+use encompute_verification::service::{
+    verify_signed, ServiceSigner, AUDIT_CHECKPOINT, AUDIT_EVENT,
+};
 
 use crate::db::db_err;
 
@@ -138,6 +140,99 @@ impl AuditEvent {
     }
 }
 
+/// What the control plane signs for each event: the event whole (its
+/// position, the previous event's hash and its own) and the service that
+/// wrote it, so a signature fits no other event, position, chain or service.
+#[derive(Serialize)]
+struct EventStatement<'a> {
+    version: u32,
+    service: &'a str,
+    event: &'a AuditEvent,
+}
+
+impl<'a> EventStatement<'a> {
+    fn new(service: &'a str, event: &'a AuditEvent) -> Self {
+        Self {
+            version: 1,
+            service,
+            event,
+        }
+    }
+}
+
+/// What checks the events' signatures: the control plane's identity, and the
+/// last event that needs none (it was written before events were signed; the
+/// state anchor holds the position, outside the database).
+#[derive(Clone, Debug)]
+pub struct EventKey {
+    pub service: String,
+    pub public_key: String,
+    pub unsigned_to: i64,
+}
+
+impl EventKey {
+    pub fn new(signer: &ServiceSigner, unsigned_to: i64) -> Self {
+        Self {
+            service: signer.id().into(),
+            public_key: signer.public_key_hex(),
+            unsigned_to,
+        }
+    }
+
+    fn check(&self, e: &AuditEvent, signature: Option<&str>) -> Result<()> {
+        let Some(signature) = signature else {
+            return Err(chain_err(format!(
+                "audit event {} is not signed: this control plane did not write it",
+                e.seq
+            )));
+        };
+        verify_signed(
+            &self.public_key,
+            AUDIT_EVENT,
+            &EventStatement::new(&self.service, e),
+            signature,
+        )
+        .map_err(|_| {
+            chain_err(format!(
+                "the signature of audit event {} is not valid: this control plane did not write it",
+                e.seq
+            ))
+        })
+    }
+
+    /// How an event served to an auditor is authenticated.
+    fn status(&self, e: &AuditEvent, signature: Option<&str>) -> SignatureStatus {
+        if e.seq <= self.unsigned_to {
+            SignatureStatus::NotIndividuallySigned
+        } else if self.check(e, signature).is_ok() && e.compute_hash().is_ok_and(|h| h == e.hash) {
+            SignatureStatus::Valid
+        } else {
+            SignatureStatus::Invalid
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignatureStatus {
+    /// Signed by this control plane when it was written.
+    Valid,
+    /// Written before events were signed one by one: only the checkpoints
+    /// cover it, and they do not prove who wrote it.
+    NotIndividuallySigned,
+    /// Unsigned or badly signed where a signature is required: this control
+    /// plane did not write it.
+    Invalid,
+}
+
+/// An event as auditors read it.
+#[derive(Clone, Debug, Serialize)]
+pub struct ServedEvent {
+    #[serde(flatten)]
+    pub event: AuditEvent,
+    pub signature_status: SignatureStatus,
+}
+
 /// Identifiers and digests only: a value that could be a payload is refused.
 fn check_ref_value(k: &str, v: &str) -> Result<()> {
     let ok = v.len() <= 256
@@ -162,9 +257,13 @@ fn from_system_time(t: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
-/// Appends `draft` to the chain inside the caller's transaction. The chain
-/// head row is locked, so concurrent appends serialize.
-pub fn append(t: &mut impl GenericClient, draft: AuditDraft) -> Result<AuditEvent> {
+/// Appends `draft` to the chain inside the caller's transaction, signed by
+/// `signer`. The chain head row is locked, so concurrent appends serialize.
+pub fn append(
+    t: &mut impl GenericClient,
+    signer: &ServiceSigner,
+    draft: AuditDraft,
+) -> Result<AuditEvent> {
     for (k, v) in &draft.refs {
         check_ref_value(k, v)?;
     }
@@ -192,10 +291,12 @@ pub fn append(t: &mut impl GenericClient, draft: AuditDraft) -> Result<AuditEven
         hash: String::new(),
     };
     e.hash = e.compute_hash()?;
+    let signature = signer.sign(AUDIT_EVENT, &EventStatement::new(signer.id(), &e))?;
     t.execute(
         "INSERT INTO audit_events (seq, event_id, at, organization_id, actor, action,
-             resource_type, resource_id, project_id, result, request_id, refs, prev_hash, hash)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+             resource_type, resource_id, project_id, result, request_id, refs, prev_hash, hash,
+             signature)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
         &[
             &e.seq,
             &e.event_id,
@@ -211,6 +312,7 @@ pub fn append(t: &mut impl GenericClient, draft: AuditDraft) -> Result<AuditEven
             &serde_json::to_value(&e.refs).expect("serializable"),
             &e.prev_hash,
             &e.hash,
+            &signature,
         ],
     )
     .map_err(db_err)?;
@@ -249,7 +351,40 @@ pub fn list(
     after: i64,
     limit: i64,
 ) -> Result<Vec<AuditEvent>> {
-    let rows = match organization {
+    list_rows(c, organization, after, limit)?
+        .iter()
+        .map(row_to_event)
+        .collect()
+}
+
+/// [`list`], each event with how its signature checks out under `key`.
+pub fn list_served(
+    c: &mut impl GenericClient,
+    organization: Option<&str>,
+    after: i64,
+    limit: i64,
+    key: &EventKey,
+) -> Result<Vec<ServedEvent>> {
+    list_rows(c, organization, after, limit)?
+        .iter()
+        .map(|r| {
+            let event = row_to_event(r)?;
+            let signature: Option<String> = r.get("signature");
+            Ok(ServedEvent {
+                signature_status: key.status(&event, signature.as_deref()),
+                event,
+            })
+        })
+        .collect()
+}
+
+fn list_rows(
+    c: &mut impl GenericClient,
+    organization: Option<&str>,
+    after: i64,
+    limit: i64,
+) -> Result<Vec<postgres::Row>> {
+    match organization {
         Some(o) => c.query(
             "SELECT * FROM audit_events WHERE organization_id = $1 AND seq > $2
              ORDER BY seq LIMIT $3",
@@ -260,24 +395,49 @@ pub fn list(
             &[&after, &limit],
         ),
     }
-    .map_err(db_err)?;
-    rows.iter().map(row_to_event).collect()
+    .map_err(db_err)
 }
 
 fn chain_err(m: impl Into<String>) -> Error {
     Error::new(Code::TrustEvidence, m)
 }
 
-/// Recomputes the whole chain: every hash, link and sequence number.
-/// Returns (last seq, root).
+/// Recomputes the whole chain: every hash, link and sequence number, but no
+/// signature. Returns (last seq, root).
 pub fn verify_chain(c: &mut impl GenericClient) -> Result<(i64, String)> {
-    verify_from(c, 0, GENESIS)
+    verify_from(c, 0, GENESIS, None)
+}
+
+/// The last event without a signature (0 for none). Events were signed from
+/// some position on, so an unsigned event after a signed one is refused.
+pub fn last_unsigned(c: &mut impl GenericClient) -> Result<i64> {
+    let r = c
+        .query_one(
+            "SELECT coalesce(max(seq) FILTER (WHERE signature IS NULL), 0),
+                    min(seq) FILTER (WHERE signature IS NOT NULL)
+               FROM audit_events",
+            &[],
+        )
+        .map_err(db_err)?;
+    let (unsigned, signed): (i64, Option<i64>) = (r.get(0), r.get(1));
+    if signed.is_some_and(|s| s < unsigned) {
+        return Err(chain_err(format!(
+            "audit event {unsigned} is not signed, but an earlier one is: this control plane did not write it"
+        )));
+    }
+    Ok(unsigned)
 }
 
 /// Checks the chain from event `from` (whose hash must be `root`; the
 /// genesis for 0) to the head: every later hash, link and sequence number,
-/// and the head row. Returns (last seq, root).
-pub fn verify_from(c: &mut impl GenericClient, from: i64, root: &str) -> Result<(i64, String)> {
+/// and the head row; with `key`, also the signature of every later event past
+/// `key.unsigned_to`. Returns (last seq, root).
+pub fn verify_from(
+    c: &mut impl GenericClient,
+    from: i64,
+    root: &str,
+    key: Option<&EventKey>,
+) -> Result<(i64, String)> {
     if hash_at(c, from)?.as_deref() != Some(root) {
         return Err(chain_err(format!(
             "audit event {from} is missing or differs from the one seen before (deleted or rewritten events)"
@@ -305,6 +465,9 @@ pub fn verify_from(c: &mut impl GenericClient, from: i64, root: &str) -> Result<
             }
             if e.compute_hash()? != e.hash {
                 return Err(chain_err(format!("audit event {} was modified", e.seq)));
+            }
+            if let Some(k) = key.filter(|k| e.seq > k.unsigned_to) {
+                k.check(&e, r.get::<_, Option<String>>("signature").as_deref())?;
             }
             prev = e.hash.clone();
             seq = e.seq;
@@ -367,19 +530,26 @@ impl AuditCheckpoint {
 
 /// Signs and stores a checkpoint of the current head, only if the chain
 /// extends event `anchored_seq` with hash `anchored_root` (the last anchored
-/// checkpoint): the events from there to the head are checked first, with
-/// the head locked so none is appended meanwhile. A chain that does not
-/// extend it (events deleted or rewritten, an older database restored) is
-/// refused (ENC2301) and nothing is signed.
+/// checkpoint): the events from there to the head are checked first, each
+/// one's signature included, with the head locked so none is appended
+/// meanwhile. A chain that does not extend it (events deleted or rewritten,
+/// an older database restored), or an event this control plane did not sign,
+/// is refused (ENC2301) and nothing is signed.
 pub fn checkpoint_extending(
     c: &mut impl GenericClient,
     signer: &ServiceSigner,
     anchored_seq: i64,
     anchored_root: &str,
+    unsigned_to: i64,
 ) -> Result<AuditCheckpoint> {
     c.query_one("SELECT seq FROM audit_head WHERE id FOR UPDATE", &[])
         .map_err(db_err)?;
-    let (seq, root) = verify_from(c, anchored_seq, anchored_root)?;
+    let (seq, root) = verify_from(
+        c,
+        anchored_seq,
+        anchored_root,
+        Some(&EventKey::new(signer, unsigned_to)),
+    )?;
     let mut cp = AuditCheckpoint {
         seq,
         root,

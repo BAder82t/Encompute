@@ -48,7 +48,7 @@ see [support-matrix.md](support-matrix.md). For API and CLI stability, see
 
 | Change | What we promise |
 |---|---|
-| Patch release (0.3.x) | No format changes: the database, receipts, bundles and the state anchor written by 0.3.y read in 0.3.z. A compiled artifact records the version of Encompute that compiled it, so it is recompiled after each release (ENC1401). |
+| Patch release (0.3.x) | No format changes: the database, receipts, bundles and the state anchor written by 0.3.y read in 0.3.z. A compiled artifact records the version of Encompute that compiled it, so it is recompiled after each release (ENC1401). Exception, for security: 0.3.7 changes the database schema and the state anchor, and 0.3.6 and earlier refuse both. |
 | Minor release (0.4, 0.5, …) before 1.0 | Formats may change. Each change is listed in the CHANGELOG under "Breaking", with its migration. Signed evidence from the previous minor release stays verifiable. |
 | 1.0 and later | Readers accept the current and the previous major version of every format. |
 
@@ -157,7 +157,7 @@ Clients and evaluators must run the same Encompute minor release.
 | PrivacyReceipt | `RECEIPT_VERSION = 1` (`crates/encompute-privacy/src/release.rs`). Another version: ENC2204. Signed by the coordinator. |
 | File ledgers | `LEDGER_VERSION = 1` (`crates/encompute-privacy/src/ledger.rs`), checked on the genesis entry. Another version: ENC2202. Hash-chained. |
 | Database ledgers | PostgreSQL tables, versioned by the schema migrations below. |
-| State anchor | `ANCHOR_VERSION = 1` (`crates/encompute-control/src/anchor.rs`). Another version: ENC2202, and the control plane refuses to start. The anchor gains optional fields (disabled services, disabled users, ended jobs, withdrawn approvals) without a version change. |
+| State anchor | `ANCHOR_VERSION = 1` (`crates/encompute-control/src/anchor.rs`). Another version: ENC2202, and the control plane refuses to start. The anchor gains optional fields (disabled services, disabled users, ended jobs, withdrawn approvals) without a version change. 0.3.7 adds `audit_unsigned_to`, which 0.3.6 and earlier refuse to read. |
 | Sensitivity | A unit inside a party (record, user, patient, device) without Poisson sampling is now charged sensitivity `2 × clip_norm`, as an organization is; only DP-SGD (Poisson sampling) charges `1 × clip_norm`. Receipts and ledger entries written from this release record the doubled sensitivity. An rc.3 PrivacyReceipt for such a unit no longer matches its release (ENC2204). Ledger entries rc.3 wrote keep the sensitivity they recorded, so spend recorded then was charged about half the true sensitivity. |
 | Epsilon | Each reported epsilon is raised by a relative margin of 1e-12, and the Rényi curve carries a rounding allowance, so values differ from rc.3's around the 12th significant digit. Recorded epsilons are not recomputed on read. |
 | Migration | Spent budget must never be lost or reset. **File ledgers**: `encompute migrate` checks a ledger or ledger directory and has no older version to upgrade yet. If the format changes, the migration must append to the chain, not rewrite it, so owners' checkpoints still verify. A new anchor version must be written by the control plane, next to the old one, on first start. |
@@ -203,11 +203,12 @@ model (a new package, a new spec). Existing adapters keep their lineage.
 
 | | |
 |---|---|
-| Schema | Versioned SQL migrations embedded in the binary (`crates/encompute-control/migrations/`: `0001_initial.sql`, `0002_evaluator_profiles.sql`, `0003_consent_bound_sharing.sql`, `0004_approval_identity.sql`). Each applied migration is recorded with its checksum in `schema_migrations`. Shipped migrations are never edited. |
+| Schema | Versioned SQL migrations embedded in the binary (`crates/encompute-control/migrations/`: `0001_initial.sql`, `0002_evaluator_profiles.sql`, `0003_consent_bound_sharing.sql`, `0004_approval_identity.sql`, `0005_audit_event_signatures.sql`). Each applied migration is recorded with its checksum in `schema_migrations`. Shipped migrations are never edited. |
 | Applied by | `encompute-control migrate`, and automatically at `serve` and `recover`, under a PostgreSQL advisory lock. Forward only: there are no down migrations. |
 | Reads | Any older schema (it is migrated forward). |
 | On mismatch | A database newer than the binary: ENC1602, "the database schema (version N) is newer than this control plane". An applied migration whose checksum changed: ENC1602. |
-| Audit events | No version field. The version is in the hash domain `encompute.audit-event.v1`. A broken chain: ENC2301. |
+| Audit events | No version field. The version is in the hash domain `encompute.audit-event.v1` and, from 0.3.7, the signature domain `encompute.audit-event-signature.v1`. A broken chain, or an event that must be signed and is not: ENC2301. |
+| 0005 | `0005_audit_event_signatures.sql` adds a signature to each audit event. Existing events have none and stay, marked `not_individually_signed`; an insert without one is refused. |
 | 0003 | `0003_consent_bound_sharing.sql` adds `asset_approval_members` (an approval covers the organizations that were project members when it was given) and a `status` (`invited` or `active`) on `project_members`. Existing approvals cover the members that had joined by then (each such grant dated from its approval, so a backup migrated twice gets the same rows), and existing memberships stay active. An organization added later sees nothing of an asset until its owner approves again. |
 | Downgrade | Unsupported. From 0.3.3, 0.3.4 or 0.3.5 to 0.3.0 there is no supported security downgrade (see [Changes in 0.3.3](#changes-in-033)). Schema version 4 refuses an 0.3.0-rc.3 control plane, and once the 0.3.0-rc.4 control plane has written its new anchor sets (ended jobs, withdrawn approvals, removed memberships and roles) an rc.3 binary cannot read the anchor. To roll back, restore the database backup taken before the upgrade together with its matching anchor; the anchor check refuses an older database otherwise (ENC2202, then `encompute-control recover`). |
 

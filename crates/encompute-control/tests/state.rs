@@ -198,6 +198,7 @@ fn audit_chain_is_tamper_evident_and_anchored() {
     let mut c = t.control.db.conn().unwrap();
     let e = encompute_control::audit::append(
         &mut *c,
+        &t.control.signer,
         AuditDraft::new("x", "r", "test", "asset", "a1", Outcome::Succeeded)
             .r#ref("note", "patient name: Jane Doe"),
     )

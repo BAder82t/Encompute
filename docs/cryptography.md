@@ -407,8 +407,8 @@ Integrity against an active attacker comes from other layers:
 - **Canonical encoding:** canonical JSON (`crates/encompute-verification/src/canonical.rs`)
   is hashed and signed, never an arbitrary serialization.
 - **Signatures:** Ed25519 (`ed25519-dalek` 3.0) for execution receipts,
-  service requests and messages, job grants, key grants, audit
-  checkpoints, the state anchor, owner authorizations and revocations,
+  service requests and messages, job grants, key grants, audit events
+  and checkpoints, the state anchor, owner authorizations and revocations,
   SecAgg messages and aggregation receipts, privacy receipts, adapter
   records and mock attestation. SecAgg, key grants and mock attestation
   verify with `verify_strict`.

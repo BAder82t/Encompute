@@ -265,7 +265,7 @@ impl Control {
             if let Some(k) = &r.key_ref {
                 d = d.r#ref("key_provider", k.provider.clone()).r#ref("key_version", k.key_version.to_string());
             }
-            audit::append(t, d)?;
+            audit::append(t, &self.signer, d)?;
             let mut ledger = None;
             if let Some(budget) = &r.privacy_budget {
                 budget.validate()?;
@@ -282,6 +282,7 @@ impl Control {
                 .map_err(db_err)?;
                 audit::append(
                     t,
+                    &self.signer,
                     ctx.draft("privacy.ledger.created", "asset", &id, Outcome::Succeeded)
                         .org(&r.organization),
                 )?;
@@ -414,6 +415,7 @@ impl Control {
             let members = p.members.join("+");
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("asset.approved", "asset", id, Outcome::Succeeded)
                     .org(&a.organization)
                     .project(&r.project)
@@ -462,6 +464,7 @@ impl Control {
             )?;
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("asset.approval_withdrawn", "asset", id, Outcome::Succeeded)
                     .org(&a.organization)
                     .project(&r.project)
@@ -507,6 +510,7 @@ impl Control {
             )?;
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("job.failed", "job", job, Outcome::Failed)
                     .org(org)
                     .r#ref(r#ref.0, r#ref.1.to_owned()),
@@ -597,7 +601,7 @@ impl Control {
         if let Some(r) = reason {
             d = d.r#ref("reason", r.to_owned());
         }
-        audit::append(t, d)?;
+        audit::append(t, &self.signer, d)?;
         for (job, _, org) in &jobs {
             self.transition_in(
                 t,
@@ -609,6 +613,7 @@ impl Control {
             )?;
             audit::append(
                 t,
+                &self.signer,
                 draft("job.failed", "job", job, Outcome::Failed)
                     .org(org)
                     .r#ref("revoked_asset", id),
@@ -647,6 +652,7 @@ impl Control {
                 .map_err(db_err)?;
                 audit::append(
                     t,
+                    &self.signer,
                     draft("key.revocation.sent", "asset", id, Outcome::Succeeded)
                         .org(&a.organization)
                         .r#ref("broker", k.broker.clone())
@@ -820,6 +826,7 @@ impl Control {
             if n > 0 {
                 audit::append(
                     t,
+                    &self.signer,
                     ctx.draft("privacy.spender.authorized", "asset", asset, Outcome::Succeeded)
                         .org(&a.organization)
                         .r#ref("service", service.to_owned()),
@@ -927,6 +934,7 @@ impl Control {
             };
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft(action, "asset", asset, Outcome::Succeeded)
                     .org(&org)
                     .r#ref("event", event.event_id().to_owned())

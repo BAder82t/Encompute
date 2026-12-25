@@ -424,6 +424,7 @@ rollback.
 | Revert a revocation, disable, cancellation, withdrawal, project leave or role removal the anchor already holds, while the service runs, to get the operation it denied (0.3.0 and earlier 0.3.1 builds did not prevent this: the check ran at start-up only; fixed in 0.3.3, ENC-SF-2026-413) | Before every request and on every tick, the database is checked against every anchored negative (`Control::enforce`); a mismatch raises the alarm and latches the control plane (ENC2202 on every request, `/ready` 503) until restart. The check is never skipped or throttled, and a check that cannot complete (a lock held past 5 s) fails the request. Window: no request skips the check; the transactional revalidation (`ops::revalidate`) narrows the gap between the check and the effect but does not close or bound it; see the limits below (`control.rs`, `api.rs`) | INV-178; `anchor_live.rs` |
 | Make a key broker destroy a key for a revocation that a restore then forgets | A key broker receives an asset's revocation only after the anchor records it (`ops/jobs.rs` `deliver_outbox`) | `broker_revocation_is_delivered_only_once_anchored` |
 | Edit, delete or reorder audit events up to the last anchored checkpoint | Hash chain, signed checkpoints, anchored root (`audit.rs`) | INV-162 |
+| Plant an audit event the control plane did not write, correctly chained, so that the next checkpoint signs and anchors it (0.3.6 and earlier did not prevent this; ENC-SF-2026-416) | The control plane signs each event with its own key over the service, position, previous hash and whole event. Start-up, checkpoints, the background tick and recovery refuse an unsigned or badly signed event after the anchored one, and never sign one to repair it. The anchor holds the position of the last event written before events were signed (`audit.rs`, `control.rs`) | INV-162; `audit_forgery.rs` |
 
 **Remaining limits:**
 
@@ -482,9 +483,11 @@ rollback.
   re-applies, but only one replica per anchor is supported. The anchor is
   rewritten whole on each update, and its sets of ended jobs, withdrawn approvals, removed project
   memberships and removed roles grow without bound.
-- Editing audit events after the last anchored checkpoint (one every 100
-  events by default, `ENCOMPUTE_AUDIT_CHECKPOINT_EVERY`). The chain hash is
-  unkeyed.
+- Removing the newest audit events, after the last anchored checkpoint (one
+  every 100 events by default, `ENCOMPUTE_AUDIT_CHECKPOINT_EVERY`), while the
+  service is stopped.
+- Audit events written before 0.3.7: they are not individually signed, and a
+  checkpoint over them does not prove who wrote them.
 - Reading the database traffic: the control plane's PostgreSQL connection
   is plaintext unless `sslmode` is set in the connection string
   (`crates/encompute-control/src/pgtls.rs`). `sslmode=verify-full` with

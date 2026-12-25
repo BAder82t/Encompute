@@ -509,6 +509,7 @@ impl Control {
             .map_err(db_err)?;
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("plan.created", "plan", &id, Outcome::Succeeded)
                     .org(&org)
                     .project(&r.project)
@@ -799,6 +800,7 @@ impl Control {
             self.transition_in(t, a, &ctx.request_id, &id, next, None)?;
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("job.created", "job", &id, Outcome::Succeeded)
                     .org(&org)
                     .project(&r.project)
@@ -953,6 +955,7 @@ impl Control {
                 )?;
                 audit::append(
                     t,
+                    &self.signer,
                     ctx.draft("job.cancelled", "job", id, Outcome::Succeeded)
                         .org(&j.organization)
                         .project(&j.project),
@@ -1013,7 +1016,7 @@ impl Control {
                     &[&id, o, &ctx.actor()],
                 )
                 .map_err(db_err)?;
-                audit::append(t, ctx.draft("job.approved", "job", id, Outcome::Succeeded).org(o).project(&j.project))?;
+                audit::append(t, &self.signer, ctx.draft("job.approved", "job", id, Outcome::Succeeded).org(o).project(&j.project))?;
             }
             let approved: i64 = t
                 .query_one(
@@ -1024,7 +1027,7 @@ impl Control {
                 .get(0);
             if approved as usize == required.len() {
                 self.transition_in(t, ctx.actor(), &ctx.request_id, id, JobState::Authorized, None)?;
-                audit::append(t, ctx.draft("job.authorized", "job", id, Outcome::Succeeded).org(&j.organization).project(&j.project))?;
+                audit::append(t, &self.signer, ctx.draft("job.authorized", "job", id, Outcome::Succeeded).org(&j.organization).project(&j.project))?;
             }
             Ok(())
         });
@@ -1131,6 +1134,7 @@ impl Control {
             self.transition_in(t, &self.service_id, "scheduler", id, JobState::Queued, None)?;
             audit::append(
                 t,
+                &self.signer,
                 audit::AuditDraft::new(&self.service_id, "scheduler", "job.scheduled", "job", id, Outcome::Succeeded)
                     .org(&j.organization)
                     .project(&j.project)
@@ -1191,6 +1195,7 @@ impl Control {
                 )?;
                 audit::append(
                     t,
+                    &self.signer,
                     ctx.draft("job.failed", "job", id, Outcome::Failed)
                         .org(&j.organization)
                         .project(&j.project)
@@ -1201,6 +1206,7 @@ impl Control {
             self.transition_in(t, ctx.actor(), &ctx.request_id, id, JobState::Running, None)?;
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("job.started", "job", id, Outcome::Succeeded)
                     .org(&j.organization)
                     .project(&j.project)
@@ -1282,6 +1288,7 @@ impl Control {
             }
             audit::append(
                 t,
+                &self.signer,
                 audit::AuditDraft::new(
                     evaluator,
                     request,
@@ -1383,6 +1390,7 @@ impl Control {
                     )?;
                     audit::append(
                         t,
+                        &self.signer,
                         ctx.draft("job.succeeded", "job", id, Outcome::Succeeded)
                             .org(&j.organization)
                             .project(&j.project)
@@ -1418,6 +1426,7 @@ impl Control {
                     )?;
                     audit::append(
                         t,
+                        &self.signer,
                         ctx.draft("trust.failed", "job", id, Outcome::Failed)
                             .org(&j.organization)
                             .project(&j.project),
@@ -1668,6 +1677,7 @@ impl Control {
             for (job, org) in &lost {
                 audit::append(
                     t,
+                    &self.signer,
                     ctx.draft("job.failed", "job", job, Outcome::Failed)
                         .org(org)
                         .r#ref("reason", "evaluator_restarted"),
@@ -1684,7 +1694,7 @@ impl Control {
             if let Some(p) = &r.benchmark_profile {
                 d = d.r#ref("benchmark_profile", p.clone());
             }
-            audit::append(t, d)?;
+            audit::append(t, &self.signer, d)?;
             let neg = Negatives {
                 ended_jobs: lost.iter().map(|(job, _)| job.clone()).collect(),
                 ..Negatives::default()
@@ -1749,6 +1759,7 @@ impl Control {
             if r.status == "draining" || !own {
                 audit::append(
                     t,
+                    &self.signer,
                     ctx.draft("evaluator.status", "evaluator", id, Outcome::Succeeded)
                         .org(PLATFORM_ORG)
                         .r#ref("status", r.status.clone()),
@@ -1828,6 +1839,7 @@ impl Control {
                 }
                 audit::append(
                     t,
+                    &self.signer,
                     audit::AuditDraft::new(&self.service_id, "recovery", "job.failed", "job", &id, Outcome::Failed).org(&org),
                 )?;
             }
@@ -1969,7 +1981,7 @@ impl Control {
                     if let Some(reason) = m.payload["reason"].as_str() {
                         d = d.r#ref("reason", reason.to_owned());
                     }
-                    audit::append(t, d)?;
+                    audit::append(t, &self.signer, d)?;
                     json!({"recorded": true})
                 }
                 "secagg.round.completed" => json!({"recorded": true}),

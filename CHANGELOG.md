@@ -1,5 +1,41 @@
 # Changelog
 
+## Unreleased (0.3.7: signed audit events)
+
+A security release of the control plane. It changes the database schema
+(version 5) and the state anchor, which earlier 0.3 releases then refuse:
+read "Upgrading from 0.3.6 to 0.3.7" in
+[docs/deployment.md](docs/deployment.md) first. The changes were reviewed
+internally with AI assistance. No external review has been done.
+
+### Security
+
+- **A database writer could add false events to the audit trail, and the
+  control plane then signed them (ENC-SF-2026-416).** Events after the last
+  checkpoint were linked by an unkeyed hash, which anyone who can write the
+  database can compute. The next checkpoint, or the next start, accepted a
+  planted event, signed a checkpoint over it and anchored it; no alarm was
+  raised. The audit trail did not drive approvals, keys or budgets, so none
+  of those could be obtained this way. Each event is now signed by the
+  control plane's key when it is written, over the service, the event's
+  position, the previous event's hash and the whole event. Start-up, every
+  checkpoint, the background tick and recovery refuse an event after the
+  anchored one that is unsigned or badly signed.
+- **Events written before the upgrade are not individually signed.** Nothing
+  can prove who wrote them, whether or not a checkpoint covers them. They are
+  kept, and `GET /v1/audit` and `encompute audit list` mark them. The first
+  start records in the state anchor where they end; no unsigned event is
+  accepted after that position.
+- **Removing the newest audit events is noticed while the service runs.** The
+  process remembers the newest event it has checked. Events after the last
+  checkpoint that are removed while the service is stopped are still not
+  detected.
+
+### Changed
+
+- `GET /v1/audit` returns a `signature_status` for each event: `valid`,
+  `not_individually_signed` or `invalid`.
+
 ## 0.3.6 (the party-state anchor, native TLS clients and other fixable limitations)
 
 A patch release of the 0.3 line. It adds opt-in protections and removes limits

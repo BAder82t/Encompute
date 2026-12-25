@@ -31,6 +31,8 @@ pub const SERVICE_REQUEST: &str = "encompute.service-request.v1";
 pub const SERVICE_MESSAGE: &str = "encompute.service-message.v1";
 /// Domain of job grants (control plane → evaluator).
 pub const JOB_GRANT: &str = "encompute.job-grant.v1";
+/// Domain of the signature on each audit event.
+pub const AUDIT_EVENT: &str = "encompute.audit-event-signature.v1";
 /// Domain of signed audit checkpoints.
 pub const AUDIT_CHECKPOINT: &str = "encompute.audit-checkpoint.v1";
 /// Domain of the control plane's state anchor (privacy and audit roots).

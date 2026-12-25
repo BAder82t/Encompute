@@ -74,9 +74,14 @@ every form of database-administrator compromise:
   no genesis for refuses spends (ENC2202, ENC-SF-2026-412) until an operator
   runs `encompute-control anchor-ledgers` after checking the genesis against
   the owner's records; that step trusts the database for those ledgers.
-- **The newest audit events are only hash-chained.** Events after the last
-  signed checkpoint (every 100 events by default) are covered by an unkeyed
-  hash chain until the next checkpoint.
+- **Audit events from before 0.3.7 are not individually signed.** A signed
+  checkpoint over them does not prove that the control plane wrote them:
+  before 0.3.7 it signed any correctly chained event it found in the database
+  (ENC-SF-2026-416). `GET /v1/audit` marks them `not_individually_signed`.
+- **The newest audit events can be removed while the service is stopped.**
+  Every event is signed from 0.3.7, but events after the last checkpoint
+  (every 100 events by default) can be cut off the end without detection
+  unless the service is running and has seen them.
 
 What remains after GHSA-j974 (every version with `aggregate join`):
 

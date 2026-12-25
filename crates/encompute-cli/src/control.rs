@@ -602,13 +602,19 @@ pub fn audit_list(organization: Option<&str>, after: u64) -> Result<()> {
     }
     for e in c.get(&q)?.as_array().into_iter().flatten() {
         println!(
-            "{:>6}  {:<28} {:<10} {:<10} {} {}",
+            "{:>6}  {:<28} {:<10} {:<10} {} {}{}",
             e["seq"],
             e["action"].as_str().unwrap_or(""),
             e["result"].as_str().unwrap_or(""),
             e["resource_type"].as_str().unwrap_or(""),
             e["resource_id"].as_str().unwrap_or(""),
             e["actor"].as_str().unwrap_or(""),
+            match e["signature_status"].as_str() {
+                Some("valid") => "",
+                Some("invalid") => "  INVALID SIGNATURE: not written by the control plane",
+                // Also what a control plane older than 0.3.7 answers.
+                _ => "  (not individually signed)",
+            },
         );
     }
     Ok(())

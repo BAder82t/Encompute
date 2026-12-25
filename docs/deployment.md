@@ -264,6 +264,32 @@ encrypted assets
   nothing. There is no fallback to local or plaintext keys. Production
   brokers refuse development stores.
 
+## Upgrading from 0.3.6 to 0.3.7
+
+0.3.7 signs every audit event (ENC-SF-2026-416). It adds a column to the audit
+table (schema version 5) and a field to the state anchor. 0.3.6 and earlier
+refuse both, so there is no way back except restoring the backup of step 2.
+
+1. **Stop every control-plane process.** The upgraded database refuses audit
+   events without a signature, so an older process still running against it
+   fails its operations.
+2. Back up the database and the anchor, together.
+3. If you can, compare the newest audit events with a record kept outside the
+   database, such as your log collector's. The upgrade keeps every existing
+   event, and nothing in the database can show whether one was planted.
+4. Start 0.3.7. The first start applies the migration, anchors the audit chain
+   as it stands, and records in the anchor the last event without a signature.
+   It logs `audit_signing_started` and writes the audit event
+   `audit.signing.started`, both with `unsigned_to`.
+5. Older events now show as `not_individually_signed` in `GET /v1/audit` and
+   `encompute audit list`. Later ones show as `valid`.
+
+From then on the control plane refuses to start on an unsigned or badly signed
+event after that position, and `recover` refuses it too: neither signs an
+existing event to repair it. Treat it as evidence that someone wrote to the
+database. Keep a copy, then restore the database from a backup that does not
+hold the event and, if the anchor is ahead of that backup, run `recover`.
+
 ## Upgrading from 0.3.5 to 0.3.6
 
 0.3.6 is a drop-in upgrade. It changes no database schema or wire
@@ -773,12 +799,16 @@ transaction, with:
 Audit events carry identifiers only. A value that looks like a payload is
 refused.
 
-The events form a hash chain. Signed checkpoints anchor the chain, so an
-edited, deleted or reordered event before the last checkpoint is detected.
-Events after the last checkpoint are covered only by the unkeyed hash chain
-until the next checkpoint (every `ENCOMPUTE_AUDIT_CHECKPOINT_EVERY` events,
-default 100): someone who can write the database could rewrite that tail
-undetected. Auditors read their own organization's events
+The events form a hash chain, and the control plane signs each event with its
+own key, which the database never holds. Signed checkpoints anchor the chain
+every `ENCOMPUTE_AUDIT_CHECKPOINT_EVERY` events (default 100). An event edited,
+deleted or reordered before the last checkpoint is detected, and so is one
+that the control plane did not write, wherever it is. The newest events, after
+the last checkpoint, can still be cut off the end while the service is
+stopped; while it runs it remembers the newest it has checked. Events written
+before 0.3.7 are not individually signed: a checkpoint over them does not
+prove who wrote them.
+Auditors read their own organization's events
 (`GET /v1/audit`, `encompute audit list`).
 
 ## Configuration

@@ -78,6 +78,10 @@ pub struct Control {
     /// refused (never acknowledged): tolerated by [`Control::enforce`] until
     /// the retry commits them again. Process memory.
     pub refused_negatives: std::sync::Mutex<std::collections::BTreeSet<String>>,
+    /// The newest audit event this process has checked (position, hash):
+    /// the chain must keep it. Process memory, which a database writer
+    /// cannot touch, so it covers events the anchor does not hold yet.
+    pub audit_seen: std::sync::Mutex<(i64, String)>,
 }
 
 pub fn rollback(what: &str, detail: impl std::fmt::Display) -> Error {
@@ -233,14 +237,17 @@ impl Control {
             pending_genesis: Default::default(),
             latch: Default::default(),
             refused_negatives: Default::default(),
+            audit_seen: std::sync::Mutex::new((0, audit::GENESIS.into())),
         };
         c.ensure_self_registered()?;
         c.verify_state(existed)?;
         if !existed {
             // A fresh deployment: write the initial anchor now, so any later
             // start compares against it.
-            c.anchor.update(&c.signer, |_| {})?;
+            c.anchor
+                .update(&c.signer, |a| a.audit_unsigned_to = Some(0))?;
         }
+        c.begin_audit_signing()?;
         c.note_anchor_size();
         c.alarm_unanchored_ledgers("startup");
         crate::anchor::warn_if_large(&c.service_id, "startup", c.anchor.bytes());
@@ -332,6 +339,7 @@ impl Control {
                 }
                 audit::append(
                     t,
+                    &self.signer,
                     AuditDraft::new(
                         &self.service_id,
                         "startup",
@@ -379,6 +387,7 @@ impl Control {
             pending_genesis: Default::default(),
             latch: Default::default(),
             refused_negatives: Default::default(),
+            audit_seen: std::sync::Mutex::new((0, audit::GENESIS.into())),
         })
     }
 
@@ -422,7 +431,21 @@ impl Control {
     pub fn verify_state(&self, anchor_existed: bool) -> Result<()> {
         let a = self.anchor.snapshot();
         let mut c = self.db.conn()?;
-        let (seq, _root) = audit::verify_chain(&mut *c)?;
+        // Signatures are checked past the anchored event: the anchored root
+        // covers everything up to it.
+        let unsigned_to = match a.audit_unsigned_to {
+            Some(n) => n,
+            None => audit::last_unsigned(&mut *c)?,
+        };
+        let (seq, root) = audit::verify_from(
+            &mut *c,
+            0,
+            audit::GENESIS,
+            Some(&audit::EventKey::new(
+                &self.signer,
+                unsigned_to.max(a.audit_seq),
+            )),
+        )?;
         if !anchor_existed {
             let spent: i64 = c
                 .query_one("SELECT count(*) FROM privacy_entries", &[])
@@ -488,6 +511,97 @@ impl Control {
             }
         }
         check_negatives(&mut *c, &a, &|_| false, &rollback)?;
+        self.note_audit_seen(seq, root);
+        Ok(())
+    }
+
+    /// The first start of 0.3.7 on a deployment that did not sign its audit
+    /// events: anchors the chain as it stands and the position up to which
+    /// events carry no signature, in one update. Nothing proves who wrote
+    /// those events, so they stay marked as not individually signed; every
+    /// later one must be signed. Done once: the position never moves up.
+    fn begin_audit_signing(&self) -> Result<()> {
+        let mut began = None;
+        self.anchor.try_update(&self.signer, |a| {
+            began = None;
+            if a.audit_unsigned_to.is_some() {
+                return Ok(false);
+            }
+            let anchored = a.audit_seq;
+            let (unsigned_to, cp) = self.db.tx(|t| {
+                t.query_one("SELECT seq FROM audit_head WHERE id FOR UPDATE", &[])
+                    .map_err(db_err)?;
+                let n = audit::last_unsigned(t)?;
+                let cp =
+                    audit::checkpoint_extending(t, &self.signer, a.audit_seq, &a.audit_root, n)?;
+                Ok((n, cp))
+            })?;
+            a.audit_unsigned_to = Some(unsigned_to);
+            a.audit_seq = cp.seq;
+            a.audit_root = cp.root;
+            began = Some((unsigned_to, anchored));
+            Ok(true)
+        })?;
+        let Some((unsigned_to, anchored)) = began else {
+            return Ok(());
+        };
+        LogLine::new(&self.service_id, "audit_signing_started")
+            .field("unsigned_to", unsigned_to)
+            .field("previously_anchored", anchored)
+            .emit();
+        self.db.tx(|t| {
+            audit::append(
+                t,
+                &self.signer,
+                AuditDraft::new(
+                    &self.service_id,
+                    "startup",
+                    "audit.signing.started",
+                    "audit",
+                    "chain",
+                    Outcome::Succeeded,
+                )
+                .r#ref("unsigned_to", unsigned_to.to_string())
+                .r#ref("previously_anchored", anchored.to_string()),
+            )
+            .map(|_| ())
+        })
+    }
+
+    /// What checks the audit events' signatures. An anchor without the
+    /// position (none is left after start-up) accepts no unsigned event.
+    pub fn audit_key(&self) -> audit::EventKey {
+        audit::EventKey::new(
+            &self.signer,
+            self.anchor.with_state(|a| a.audit_unsigned_to).unwrap_or(0),
+        )
+    }
+
+    fn audit_seen(&self) -> (i64, String) {
+        self.audit_seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn note_audit_seen(&self, seq: i64, hash: String) {
+        let mut g = self.audit_seen.lock().unwrap_or_else(|p| p.into_inner());
+        if seq > g.0 {
+            *g = (seq, hash);
+        }
+    }
+
+    /// Checks the events written since the last look (links, hashes and
+    /// signatures) and that the newest one seen then is still there.
+    pub fn watch_audit(&self) -> Result<()> {
+        let (seq, root) = self.audit_seen();
+        let key = self.audit_key();
+        let (seq, root) = self.db.tx(|t| {
+            t.query_one("SELECT seq FROM audit_head WHERE id FOR UPDATE", &[])
+                .map_err(db_err)?;
+            audit::verify_from(t, seq, &root, Some(&key))
+        })?;
+        self.note_audit_seen(seq, root);
         Ok(())
     }
 
@@ -504,6 +618,34 @@ impl Control {
         let a = self.anchor.snapshot();
         let mut notes = vec![];
         let mut frozen = vec![];
+        // Before anything is written: an event past the unsigned ones that
+        // this control plane did not sign stops the recovery (it is never
+        // signed here to repair it). A chain restored from before the
+        // position was fixed moves it down, so what follows is signed.
+        let unsigned_to = {
+            let mut c = self.db.conn()?;
+            let n = match a.audit_unsigned_to {
+                Some(n) => n,
+                None => {
+                    let n = audit::last_unsigned(&mut *c)?;
+                    if n > 0 {
+                        notes.push(format!(
+                            "audit chain: events up to {n} carry no signature and stay marked as not individually signed"
+                        ));
+                    }
+                    n
+                }
+            };
+            let holds = audit::hash_at(&mut *c, a.audit_seq)?.as_deref() == Some(&*a.audit_root);
+            let checked_from = if holds { n.max(a.audit_seq) } else { n };
+            let (head, _) = audit::verify_from(
+                &mut *c,
+                0,
+                audit::GENESIS,
+                Some(&audit::EventKey::new(&self.signer, checked_from)),
+            )?;
+            n.min(head)
+        };
         {
             let mut c = self.db.conn()?;
             for (asset, cp) in &a.ledgers {
@@ -572,7 +714,7 @@ impl Control {
                 if recreated {
                     d = d.r#ref("ledger", "recreated_missing_row");
                 }
-                audit::append(t, d)?;
+                audit::append(t, &self.signer, d)?;
                 notes.push(if recreated {
                     format!(
                         "privacy ledger {asset}: missing from the database; re-created frozen (treated as exhausted; its original budget is unknown)"
@@ -590,6 +732,7 @@ impl Control {
             if rewound {
                 audit::append(
                     t,
+                    &self.signer,
                     AuditDraft::new(
                         operator,
                         "recovery",
@@ -659,7 +802,7 @@ impl Control {
                     if let Some(o) = &org {
                         d = d.org(o);
                     }
-                    audit::append(t, d)?;
+                    audit::append(t, &self.signer, d)?;
                     notes.push(format!("{rtype} {id}: disable re-applied"));
                 }
                 Ok(())
@@ -694,6 +837,7 @@ impl Control {
                     }
                     audit::append(
                         t,
+                        &self.signer,
                         AuditDraft::new(operator, "recovery", "job.failed", "job", &id, Outcome::Failed)
                             .org(&org)
                             .r#ref("reason", "anchored_termination_reapplied"),
@@ -730,6 +874,7 @@ impl Control {
                 for (id, asset, org) in held {
                     audit::append(
                         t,
+                        &self.signer,
                         AuditDraft::new(operator, "recovery", "asset.approval_withdrawn", "asset", &asset, Outcome::Succeeded)
                             .org(&org)
                             .r#ref("approval", id.clone())
@@ -765,6 +910,7 @@ impl Control {
                     .map_err(db_err)?;
                     audit::append(
                         t,
+                        &self.signer,
                         AuditDraft::new(operator, "recovery", "project.member_removed", "project", &project, Outcome::Succeeded)
                             .org(&owner)
                             .project(&project)
@@ -802,6 +948,7 @@ impl Control {
                     .map_err(db_err)?;
                     audit::append(
                         t,
+                        &self.signer,
                         AuditDraft::new(operator, "recovery", "membership.removed", "principal", &principal, Outcome::Succeeded)
                             .org(&org)
                             .r#ref("roles", role.clone())
@@ -817,7 +964,13 @@ impl Control {
         }
         let (seq, root, ledgers) = {
             let mut c = self.db.conn()?;
-            let (seq, root) = audit::verify_chain(&mut *c)?;
+            // Everything written since the check above must be signed too.
+            let (seq, root) = audit::verify_from(
+                &mut *c,
+                0,
+                audit::GENESIS,
+                Some(&audit::EventKey::new(&self.signer, unsigned_to)),
+            )?;
             let mut ledgers = a.ledgers.clone();
             for (asset, _, _) in &frozen {
                 if let Some(v) = load_ledger(&mut *c, asset)? {
@@ -829,6 +982,7 @@ impl Control {
         self.anchor.update(&self.signer, |x| {
             x.audit_seq = seq;
             x.audit_root = root.clone();
+            x.audit_unsigned_to = Some(unsigned_to);
             x.ledgers = ledgers.clone();
             for (asset, _, _) in &frozen {
                 x.frozen.insert(asset.clone());
@@ -963,7 +1117,7 @@ impl Control {
                 if let Some(o) = &org {
                     d = d.org(o);
                 }
-                audit::append(t, d).map(|_| ())
+                audit::append(t, &self.signer, d).map(|_| ())
             })?;
             self.anchor.try_update(&self.signer, |a| {
                 if a.ledgers.contains_key(&asset) {
@@ -1343,14 +1497,30 @@ impl Control {
 
     /// Signs and anchors the audit head, only if the chain extends the
     /// anchored root (the events from the anchored one to the head link
-    /// and hash correctly, and the anchored event is still there). Under
+    /// and hash correctly, each is signed by this control plane, and the
+    /// anchored event and the newest one seen are still there). Under
     /// the anchor's lock, so two checkpoints never race.
     pub fn checkpoint_audit(&self) -> Result<audit::AuditCheckpoint> {
         let mut out = None;
+        let (seen, seen_hash) = self.audit_seen();
         self.anchor.try_update(&self.signer, |a| {
             let cp = self
                 .db
-                .tx(|t| audit::checkpoint_extending(t, &self.signer, a.audit_seq, &a.audit_root))
+                .tx(|t| {
+                    if audit::hash_at(t, seen)?.as_deref() != Some(seen_hash.as_str()) {
+                        return Err(Error::new(
+                            Code::TrustEvidence,
+                            format!("audit event {seen}, seen before, is missing or differs"),
+                        ));
+                    }
+                    audit::checkpoint_extending(
+                        t,
+                        &self.signer,
+                        a.audit_seq,
+                        &a.audit_root,
+                        a.audit_unsigned_to.unwrap_or(0),
+                    )
+                })
                 .map_err(|e| {
                     if e.code == Code::TrustEvidence {
                         self.rollback_alarm("audit", "chain");
@@ -1404,7 +1574,9 @@ impl Control {
     /// Records a denial in its own transaction (the denied operation's
     /// transaction rolled back).
     pub fn audit_denied(&self, draft: AuditDraft) {
-        let _ = self.db.tx(|t| audit::append(t, draft.clone()).map(|_| ()));
+        let _ = self
+            .db
+            .tx(|t| audit::append(t, &self.signer, draft.clone()).map(|_| ()));
     }
 
     /// Periodic work: scheduling, message delivery, evaluator health,
@@ -1439,6 +1611,13 @@ impl Control {
                 .and_then(|mut c| crate::authn::prune_nonces(&mut *c))
                 .map(|_| ()),
         );
+        if let Err(e) = self.watch_audit() {
+            if e.code == Code::TrustEvidence {
+                self.rollback_alarm("audit", &e.message);
+            } else {
+                report("audit", Err(e));
+            }
+        }
         self.maybe_checkpoint();
         self.note_anchor_size();
         if let Ok(ids) = self.unanchored_ledgers() {

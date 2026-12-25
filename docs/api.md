@@ -154,6 +154,6 @@ broker of the platform or of the asset's organization (409 otherwise). `privacy_
 
 | | |
 |---|---|
-| `GET /v1/audit?organization=&after=&limit=` | auditors and admins of that organization |
+| `GET /v1/audit?organization=&after=&limit=` | auditors and admins of that organization. Each event has a `signature_status`: `valid`, `not_individually_signed` (written before 0.3.7) or `invalid` (the control plane did not write it) |
 | `POST /v1/audit/checkpoints` | platform operators. A signed checkpoint of the chain, anchored. Refused (ENC2202 AUDIT STATE ROLLBACK) when the chain does not extend the anchored checkpoint |
 | `POST /v1/messages` | services. A signed message envelope: `job.completed`, `evaluator.heartbeat`, `privacy.event`, `secagg.round.completed` |

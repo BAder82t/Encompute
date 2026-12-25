@@ -83,6 +83,12 @@ pub struct StateAnchor {
     pub counter: u64,
     pub audit_seq: i64,
     pub audit_root: String,
+    /// The last audit event written before events were signed one by one: 0
+    /// for a deployment that always signed them. Every later event must
+    /// carry a valid signature. `None` only in an anchor written before
+    /// 0.3.7, until the first start fixes the position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_unsigned_to: Option<i64>,
     /// Asset ID → the ledger's checkpoint (entry count and root).
     pub ledgers: BTreeMap<String, Checkpoint>,
     /// Ledgers frozen by an operator's recovery after a rollback (treated
@@ -129,6 +135,7 @@ impl StateAnchor {
             counter: 0,
             audit_seq: 0,
             audit_root: crate::audit::GENESIS.into(),
+            audit_unsigned_to: None,
             ledgers: BTreeMap::new(),
             frozen: Default::default(),
             revoked: Default::default(),

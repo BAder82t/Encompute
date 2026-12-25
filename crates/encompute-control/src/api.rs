@@ -433,10 +433,14 @@ fn route(control: &Control, ctx: &Ctx, r: &Request, path: &str) -> Result<(u16, 
                 .unwrap_or(200)
                 .clamp(1, 1000);
             let mut c = control.db.conn()?;
-            ok(
-                serde_json::to_value(audit::list(&mut *c, Some(&org), after, limit)?)
-                    .expect("serializable"),
-            )
+            ok(serde_json::to_value(audit::list_served(
+                &mut *c,
+                Some(&org),
+                after,
+                limit,
+                &control.audit_key(),
+            )?)
+            .expect("serializable"))
         }
         ("POST", ["v1", "audit", "checkpoints"]) => {
             require(
