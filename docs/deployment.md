@@ -278,9 +278,10 @@ refuse both, so there is no way back except restoring the backup of step 2.
    database, such as your log collector's. The upgrade keeps every existing
    event, and nothing in the database can show whether one was planted.
 4. Start 0.3.7. The first start applies the migration, anchors the audit chain
-   as it stands, and records in the anchor the last event without a signature.
-   It logs `audit_signing_started` and writes the audit event
-   `audit.signing.started`, both with `unsigned_to`.
+   as it stands, and records in the anchor the last event without a signature
+   and its hash. It logs `audit_signing_started` and writes the audit event
+   `audit.signing.started`, both with `unsigned_to`. Compare that number with
+   the last audit event of the backup of step 2.
 5. Older events now show as `not_individually_signed` in `GET /v1/audit` and
    `encompute audit list`. Later ones show as `valid`.
 
@@ -289,6 +290,22 @@ event after that position, and `recover` refuses it too: neither signs an
 existing event to repair it. Treat it as evidence that someone wrote to the
 database. Keep a copy, then restore the database from a backup that does not
 hold the event and, if the anchor is ahead of that backup, run `recover`.
+
+**Recovering a backup from before the upgrade.** Its events have no
+signatures, so `recover` accepts them only when something outside the database
+covers them: the hash in the state anchor, or a checkpoint the control plane
+signed over the last of them. If the events were changed it refuses, and only
+an unchanged backup helps. If the backup simply ends after its last
+checkpoint, `recover` stops and prints the position and hash it found. Read
+the same two values from the backup itself, not from the restored database:
+
+```sql
+SELECT seq, hash FROM audit_head;
+```
+
+If they are equal, run `encompute-control recover --operator NAME --audit-head
+POSITION:HASH`. The hash covers every event up to that position. Your
+confirmation is recorded in the audit trail (`audit.unsigned.confirmed`).
 
 ## Upgrading from 0.3.5 to 0.3.6
 
@@ -803,9 +820,14 @@ The events form a hash chain, and the control plane signs each event with its
 own key, which the database never holds. Signed checkpoints anchor the chain
 every `ENCOMPUTE_AUDIT_CHECKPOINT_EVERY` events (default 100). An event edited,
 deleted or reordered before the last checkpoint is detected, and so is one
-that the control plane did not write, wherever it is. The newest events, after
+that the control plane did not write, wherever it is: at the next start, and
+while the service runs by a pass over the whole chain that begins about once a
+minute and reads 5,000 events every two seconds. Until a pass finds the chain
+whole again, no checkpoint is signed over a broken one. The newest events, after
 the last checkpoint, can still be cut off the end while the service is
-stopped; while it runs it remembers the newest it has checked. Events written
+stopped; while it runs it remembers the newest it has checked and every event
+it wrote since. An operation whose event the database does not store is
+refused, and the rollback alarm is raised. Events written
 before 0.3.7 are not individually signed: a checkpoint over them does not
 prove who wrote them.
 Auditors read their own organization's events
@@ -1034,7 +1056,7 @@ encompute-control migrate                # apply database migrations (versioned;
 encompute-control bootstrap --issuer ISS --subject SUB   # the first platform admin
 encompute-control serve
 encompute-control verify-state           # does the database extend the anchor?
-encompute-control recover --operator NAME
+encompute-control recover --operator NAME [--audit-head POSITION:HASH]
 encompute-control anchor-ledgers --operator NAME (--asset ID ... | --all)   # anchor unanchored privacy ledgers, audited
 encompute-control public-key FILE        # a service key's public key, for registration
 

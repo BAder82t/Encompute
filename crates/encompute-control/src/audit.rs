@@ -20,7 +20,7 @@ use encompute_verification::service::{
     verify_signed, ServiceSigner, AUDIT_CHECKPOINT, AUDIT_EVENT,
 };
 
-use crate::db::db_err;
+use crate::db::{db_err, Written};
 
 pub const GENESIS: &str = "genesis";
 const EVENT_DOMAIN: &[u8] = b"encompute.audit-event.v1\0";
@@ -202,7 +202,10 @@ impl EventKey {
 
     /// How an event served to an auditor is authenticated.
     fn status(&self, e: &AuditEvent, signature: Option<&str>) -> SignatureStatus {
-        if e.seq <= self.unsigned_to {
+        // Positions start at 1: nothing writes one below.
+        if e.seq < 1 {
+            SignatureStatus::Invalid
+        } else if e.seq <= self.unsigned_to {
             SignatureStatus::NotIndividuallySigned
         } else if self.check(e, signature).is_ok() && e.compute_hash().is_ok_and(|h| h == e.hash) {
             SignatureStatus::Valid
@@ -215,7 +218,8 @@ impl EventKey {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SignatureStatus {
-    /// Signed by this control plane when it was written.
+    /// Signed by this control plane when it was written. That says who
+    /// wrote the event, not that the operation it records was committed.
     Valid,
     /// Written before events were signed one by one: only the checkpoints
     /// cover it, and they do not prove who wrote it.
@@ -259,6 +263,9 @@ fn from_system_time(t: SystemTime) -> i64 {
 
 /// Appends `draft` to the chain inside the caller's transaction, signed by
 /// `signer`. The chain head row is locked, so concurrent appends serialize.
+/// Fails unless the database reports the row and the head as written; what
+/// was written is remembered once the transaction commits
+/// ([`crate::db::Db::written`]).
 pub fn append(
     t: &mut impl GenericClient,
     signer: &ServiceSigner,
@@ -292,35 +299,46 @@ pub fn append(
     };
     e.hash = e.compute_hash()?;
     let signature = signer.sign(AUDIT_EVENT, &EventStatement::new(signer.id(), &e))?;
-    t.execute(
-        "INSERT INTO audit_events (seq, event_id, at, organization_id, actor, action,
+    let rows = t
+        .execute(
+            "INSERT INTO audit_events (seq, event_id, at, organization_id, actor, action,
              resource_type, resource_id, project_id, result, request_id, refs, prev_hash, hash,
              signature)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
-        &[
-            &e.seq,
-            &e.event_id,
-            &to_system_time(e.at_us),
-            &e.organization,
-            &e.actor,
-            &e.action,
-            &e.resource_type,
-            &e.resource_id,
-            &e.project,
-            &e.result.as_str(),
-            &e.request_id,
-            &serde_json::to_value(&e.refs).expect("serializable"),
-            &e.prev_hash,
-            &e.hash,
-            &signature,
-        ],
-    )
-    .map_err(db_err)?;
-    t.execute(
-        "UPDATE audit_head SET seq = $1, hash = $2 WHERE id",
-        &[&e.seq, &e.hash],
-    )
-    .map_err(db_err)?;
+            &[
+                &e.seq,
+                &e.event_id,
+                &to_system_time(e.at_us),
+                &e.organization,
+                &e.actor,
+                &e.action,
+                &e.resource_type,
+                &e.resource_id,
+                &e.project,
+                &e.result.as_str(),
+                &e.request_id,
+                &serde_json::to_value(&e.refs).expect("serializable"),
+                &e.prev_hash,
+                &e.hash,
+                &signature,
+            ],
+        )
+        .map_err(db_err)?;
+    let heads = t
+        .execute(
+            "UPDATE audit_head SET seq = $1, hash = $2 WHERE id",
+            &[&e.seq, &e.hash],
+        )
+        .map_err(db_err)?;
+    if (rows, heads) != (1, 1) {
+        let why = format!(
+            "database: audit event {} was not stored ({rows} rows, {heads} heads written), so the operation it records is refused",
+            e.seq
+        );
+        crate::db::note_dropped(&why);
+        return Err(Error::new(Code::Remote, why));
+    }
+    crate::db::note_appended(e.seq, &e.hash);
     Ok(e)
 }
 
@@ -428,9 +446,180 @@ pub fn last_unsigned(c: &mut impl GenericClient) -> Result<i64> {
     Ok(unsigned)
 }
 
+/// Rows read at once. The ranges are by position, so that no two rows at
+/// one position can fall on either side of a range's end.
+const CHUNK: i64 = 1000;
+
+/// Checks the events after `from` (whose hash is `prev`) up to `to`, at most
+/// [`CHUNK`] positions: each is there once, links to the one before and
+/// hashes correctly; with `key`, each past `key.unsigned_to` is signed.
+/// Returns the last one checked (`from` itself when there is none).
+fn verify_chunk(
+    c: &mut impl GenericClient,
+    from: i64,
+    prev: String,
+    to: i64,
+    key: Option<&EventKey>,
+) -> Result<(i64, String)> {
+    let to = to.min(from.saturating_add(CHUNK));
+    let (mut seq, mut prev) = (from, prev);
+    for r in &c
+        .query(
+            "SELECT * FROM audit_events WHERE seq > $1 AND seq <= $2 ORDER BY seq",
+            &[&from, &to],
+        )
+        .map_err(db_err)?
+    {
+        let e = row_to_event(r)?;
+        if e.seq != seq + 1 || e.prev_hash != prev {
+            return Err(chain_err(format!(
+                "audit event {} is out of order or unchained (deleted, reordered or inserted events)",
+                e.seq
+            )));
+        }
+        if e.compute_hash()? != e.hash {
+            return Err(chain_err(format!("audit event {} was modified", e.seq)));
+        }
+        if let Some(k) = key.filter(|k| e.seq > k.unsigned_to) {
+            k.check(&e, r.get::<_, Option<String>>("signature").as_deref())?;
+        }
+        prev = e.hash;
+        seq = e.seq;
+    }
+    Ok((seq, prev))
+}
+
+/// No row lies outside the positions 1 to `last`.
+fn none_outside(c: &mut impl GenericClient, last: i64) -> Result<()> {
+    let r = c
+        .query_opt(
+            "SELECT seq FROM audit_events WHERE seq < 1 OR seq > $1 ORDER BY seq LIMIT 1",
+            &[&last],
+        )
+        .map_err(db_err)?;
+    match r {
+        None => Ok(()),
+        Some(r) => Err(chain_err(format!(
+            "audit event {} is outside the chain, which ends at {last}",
+            r.get::<_, i64>(0)
+        ))),
+    }
+}
+
+/// Every event of `written` is in the database as this process wrote it.
+pub fn holds_written(c: &mut impl GenericClient, written: &Written) -> Result<()> {
+    if written.is_empty() {
+        return Ok(());
+    }
+    let seqs: Vec<i64> = written.iter().map(|(seq, _)| *seq).collect();
+    let found: Written = c
+        .query(
+            "SELECT seq, hash FROM audit_events WHERE seq = ANY($1)",
+            &[&seqs],
+        )
+        .map_err(db_err)?
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    match written.difference(&found).next() {
+        None => Ok(()),
+        Some((seq, _)) => Err(chain_err(format!(
+            "audit event {seq}, which this control plane wrote, is missing or differs"
+        ))),
+    }
+}
+
+/// A pass over the whole chain in small steps, while the service runs: the
+/// events up to the newest one checked when the pass began, each hash and
+/// link again. Its position is process memory.
+#[derive(Debug)]
+pub struct Recheck {
+    at: i64,
+    hash: String,
+    /// The event the pass ends at, when one is under way.
+    until: Option<(i64, String)>,
+}
+
+impl Default for Recheck {
+    fn default() -> Self {
+        Self {
+            at: 0,
+            hash: GENESIS.into(),
+            until: None,
+        }
+    }
+}
+
+impl Recheck {
+    /// Whether a pass is under way.
+    pub fn running(&self) -> bool {
+        self.until.is_some()
+    }
+
+    /// Goes on with the pass (or begins one that ends at `seen`) for
+    /// `chunks` ranges of events. True when the pass is complete: the whole
+    /// chain still leads to `seen`. A failed one starts over.
+    pub fn step(
+        &mut self,
+        c: &mut impl GenericClient,
+        seen: (i64, String),
+        chunks: usize,
+    ) -> Result<bool> {
+        let (to, root) = self.until.get_or_insert(seen).clone();
+        let r = (0..chunks).try_for_each(|_| {
+            if self.at < to {
+                let (seq, hash) = verify_chunk(c, self.at, self.hash.clone(), to, None)?;
+                if seq == self.at {
+                    return Err(chain_err(format!("audit event {} is missing", seq + 1)));
+                }
+                (self.at, self.hash) = (seq, hash);
+            }
+            Ok(())
+        });
+        let done = match r {
+            Ok(()) if self.at < to => return Ok(false),
+            Ok(()) if self.hash != root => Err(chain_err(format!(
+                "the chain up to audit event {to} was rewritten"
+            ))),
+            Ok(()) => Ok(true),
+            Err(e) => Err(e),
+        };
+        *self = Self::default();
+        done
+    }
+}
+
+/// The last checkpoint at or before `to` that `signer` signed and the chain
+/// still matches (the genesis when there is none).
+pub fn last_checkpoint(
+    c: &mut impl GenericClient,
+    signer: &ServiceSigner,
+    to: i64,
+) -> Result<(i64, String)> {
+    let rows = c
+        .query(
+            "SELECT p.seq, p.root, p.signer, p.signature
+               FROM audit_checkpoints p JOIN audit_events e ON e.seq = p.seq AND e.hash = p.root
+              WHERE p.seq <= $1 ORDER BY p.seq DESC",
+            &[&to],
+        )
+        .map_err(db_err)?;
+    Ok(rows
+        .iter()
+        .map(|r| AuditCheckpoint {
+            seq: r.get(0),
+            root: r.get(1),
+            signer: r.get(2),
+            signer_public_key: signer.public_key_hex(),
+            signature: r.get(3),
+        })
+        .find(|cp| cp.signer == signer.id() && cp.verify(&signer.public_key_hex()).is_ok())
+        .map_or((0, GENESIS.into()), |cp| (cp.seq, cp.root)))
+}
+
 /// Checks the chain from event `from` (whose hash must be `root`; the
 /// genesis for 0) to the head: every later hash, link and sequence number,
-/// and the head row; with `key`, also the signature of every later event past
+/// that no row lies outside it, and the head row; with `key`, also the signature of every later event past
 /// `key.unsigned_to`. Returns (last seq, root).
 pub fn verify_from(
     c: &mut impl GenericClient,
@@ -443,36 +632,16 @@ pub fn verify_from(
             "audit event {from} is missing or differs from the one seen before (deleted or rewritten events)"
         )));
     }
-    let mut prev = root.to_owned();
-    let mut seq = from;
+    let (mut seq, mut prev) = (from, root.to_owned());
     loop {
-        let rows = c
-            .query(
-                "SELECT * FROM audit_events WHERE seq > $1 ORDER BY seq LIMIT 1000",
-                &[&seq],
-            )
-            .map_err(db_err)?;
-        if rows.is_empty() {
+        let (to, hash) = verify_chunk(c, seq, prev, i64::MAX, key)?;
+        prev = hash;
+        if to == seq {
             break;
         }
-        for r in &rows {
-            let e = row_to_event(r)?;
-            if e.seq != seq + 1 || e.prev_hash != prev {
-                return Err(chain_err(format!(
-                    "audit event {} is out of order or unchained (deleted, reordered or inserted events)",
-                    e.seq
-                )));
-            }
-            if e.compute_hash()? != e.hash {
-                return Err(chain_err(format!("audit event {} was modified", e.seq)));
-            }
-            if let Some(k) = key.filter(|k| e.seq > k.unsigned_to) {
-                k.check(&e, r.get::<_, Option<String>>("signature").as_deref())?;
-            }
-            prev = e.hash.clone();
-            seq = e.seq;
-        }
+        seq = to;
     }
+    none_outside(c, seq)?;
     let head = c
         .query_one("SELECT seq, hash FROM audit_head WHERE id", &[])
         .map_err(db_err)?;

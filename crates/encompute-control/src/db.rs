@@ -2,6 +2,10 @@
 //! embedded in the binary and applied in order under an advisory lock; an
 //! applied migration whose text changed is refused rather than re-run.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard};
+
 use postgres::Transaction;
 use r2d2_postgres::PostgresConnectionManager;
 use sha2::{Digest, Sha256};
@@ -85,6 +89,40 @@ fn retryable(e: &Error) -> bool {
 #[derive(Clone)]
 pub struct Db {
     pool: Pool,
+    /// What this process knows of its own audit events. Process memory,
+    /// which a database writer cannot touch.
+    audit: Arc<Mutex<AuditMemory>>,
+}
+
+/// Audit events: position and hash. Two at one position are two events (one
+/// of them is gone from the chain then).
+pub type Written = BTreeSet<(i64, String)>;
+
+#[derive(Default)]
+struct AuditMemory {
+    /// Committed, and not yet found in the chain again.
+    written: Written,
+    /// Why the database did not store an event it was given.
+    dropped: Option<String>,
+}
+
+thread_local! {
+    /// The audit events of the transaction this thread is in.
+    static APPENDED: RefCell<AuditMemory> = const {
+        RefCell::new(AuditMemory { written: BTreeSet::new(), dropped: None })
+    };
+}
+
+/// Notes an audit event appended in the current [`Db::tx`]: once that
+/// commits, the event is one this process knows it wrote.
+pub(crate) fn note_appended(seq: i64, hash: &str) {
+    APPENDED.with_borrow_mut(|m| m.written.insert((seq, hash.to_owned())));
+}
+
+/// Notes that the database did not store an audit event of the current
+/// [`Db::tx`], whether or not anyone looks at the error.
+pub(crate) fn note_dropped(why: &str) {
+    APPENDED.with_borrow_mut(|m| m.dropped = Some(why.to_owned()));
 }
 
 impl Db {
@@ -123,7 +161,10 @@ impl Db {
                 });
             }
         };
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            audit: Default::default(),
+        })
     }
 
     pub fn conn(&self) -> Result<Conn> {
@@ -138,7 +179,18 @@ impl Db {
         loop {
             let mut c = self.conn()?;
             let mut t = c.transaction().map_err(db_err)?;
+            // A transaction within another one's closure keeps its own.
+            let outer = APPENDED.take();
             let r = f(&mut t).and_then(|out| t.commit().map_err(db_err).map(|_| out));
+            let mut mine = APPENDED.replace(outer);
+            if r.is_err() {
+                mine.written.clear();
+            }
+            if !mine.written.is_empty() || mine.dropped.is_some() {
+                let mut m = self.audit_memory();
+                m.written.append(&mut mine.written);
+                m.dropped = mine.dropped.or(m.dropped.take());
+            }
             match r {
                 Err(e) if retryable(&e) && attempt < 3 => {
                     attempt += 1;
@@ -147,6 +199,27 @@ impl Db {
                 other => return other,
             }
         }
+    }
+
+    fn audit_memory(&self) -> MutexGuard<'_, AuditMemory> {
+        self.audit.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The audit events this process committed and has not checked since:
+    /// the chain must hold every one of them.
+    pub fn written(&self) -> Written {
+        self.audit_memory().written.clone()
+    }
+
+    /// Drops `checked` events, now part of a checked chain.
+    pub fn forget_written(&self, checked: &Written) {
+        self.audit_memory().written.retain(|e| !checked.contains(e));
+    }
+
+    /// Why the database did not store an audit event, if that happened since
+    /// the last call.
+    pub fn take_dropped(&self) -> Option<String> {
+        self.audit_memory().dropped.take()
     }
 
     /// Applies pending migrations; returns the schema version.

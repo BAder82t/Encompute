@@ -427,6 +427,9 @@ fn route(control: &Control, ctx: &Ctx, r: &Request, path: &str) -> Result<(u16, 
                 "reading the audit trail",
             )?;
             let after = q.get("after").and_then(|v| v.parse().ok()).unwrap_or(0);
+            if after < 0 {
+                return Err(bad("after: a position, from 0"));
+            }
             let limit = q
                 .get("limit")
                 .and_then(|v| v.parse().ok())

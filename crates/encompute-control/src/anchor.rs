@@ -89,6 +89,10 @@ pub struct StateAnchor {
     /// 0.3.7, until the first start fixes the position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_unsigned_to: Option<i64>,
+    /// The hash of that event: the unsigned events are the ones this chain
+    /// hash covers, and no others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_unsigned_root: Option<String>,
     /// Asset ID → the ledger's checkpoint (entry count and root).
     pub ledgers: BTreeMap<String, Checkpoint>,
     /// Ledgers frozen by an operator's recovery after a rollback (treated
@@ -136,6 +140,7 @@ impl StateAnchor {
             audit_seq: 0,
             audit_root: crate::audit::GENESIS.into(),
             audit_unsigned_to: None,
+            audit_unsigned_root: None,
             ledgers: BTreeMap::new(),
             frozen: Default::default(),
             revoked: Default::default(),

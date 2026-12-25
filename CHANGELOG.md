@@ -24,17 +24,23 @@ internally with AI assistance. No external review has been done.
 - **Events written before the upgrade are not individually signed.** Nothing
   can prove who wrote them, whether or not a checkpoint covers them. They are
   kept, and `GET /v1/audit` and `encompute audit list` mark them. The first
-  start records in the state anchor where they end; no unsigned event is
-  accepted after that position.
-- **Removing the newest audit events is noticed while the service runs.** The
-  process remembers the newest event it has checked. Events after the last
-  checkpoint that are removed while the service is stopped are still not
-  detected.
+  start records in the state anchor where they end, and the hash of the last
+  one; no unsigned event is accepted after that position, and recovery
+  refuses a database in which the older events were changed.
+- **Missing and changed audit events are noticed while the service runs.** The
+  process remembers every event it wrote until it has found it in the chain,
+  and goes over the whole chain again about once a minute (longer for a large
+  trail). An operation whose audit event the database does not store is
+  refused. Events after the last checkpoint that are removed while the
+  service is stopped are still not detected.
 
 ### Changed
 
 - `GET /v1/audit` returns a `signature_status` for each event: `valid`,
-  `not_individually_signed` or `invalid`.
+  `not_individually_signed` or `invalid`. A negative `after` is refused.
+- `encompute-control recover` on a backup from before the upgrade may ask for
+  `--audit-head POSITION:HASH`, read from the backup itself, when no
+  checkpoint covers the backup's last events.
 
 ## 0.3.6 (the party-state anchor, native TLS clients and other fixable limitations)
 

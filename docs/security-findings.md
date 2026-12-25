@@ -819,7 +819,14 @@ It is not an independent audit.
 - Impact: false entries in the audit trail under the control plane's
   signature. No authorization, key or budget decision reads audit events.
 - Fix: one signature per event, checked past the anchored event by start-up,
-  checkpoints, the background tick and recovery.
+  checkpoints, the background tick and recovery. The state anchor also holds
+  the position and hash of the last event written before events were signed.
+  The running process checks that every event it wrote is in the chain, goes
+  over the whole chain again about once a minute, and refuses an operation
+  whose event was not stored. An AI-assisted internal review of the first
+  version of this fix found those last gaps before release.
 - Residual: events from before the upgrade cannot be authenticated and are
-  marked. The newest events can be removed while the service is stopped.
+  marked. The newest events can be removed while the service is stopped. A
+  changed event that was already checked is served until the next pass
+  reaches it. A valid signature does not say that the operation took effect.
 - Invariant: INV-162 (extended).

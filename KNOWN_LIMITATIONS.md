@@ -82,6 +82,18 @@ every form of database-administrator compromise:
   Every event is signed from 0.3.7, but events after the last checkpoint
   (every 100 events by default) can be cut off the end without detection
   unless the service is running and has seen them.
+- **A change to audit events already checked is found late.** While the
+  service runs, it goes over the whole audit chain about once a minute, 5,000
+  events every two seconds (about seven minutes for a million events). Until
+  that pass reaches a changed or deleted event, `GET /v1/audit` serves the
+  database as it is. An event with a valid signature is always as the control
+  plane wrote it.
+- **A valid signature does not say that the operation took effect.** It says
+  that the control plane wrote the event. An event is signed inside the
+  transaction of its operation, so someone who can both write to the database
+  and copy the row out of a transaction that is then rolled back holds a
+  signed event of an operation that did not happen. They cannot choose what
+  it says.
 
 What remains after GHSA-j974 (every version with `aggregate join`):
 

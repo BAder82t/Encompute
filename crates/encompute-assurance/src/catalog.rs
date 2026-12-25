@@ -672,7 +672,7 @@ pub const INVARIANTS: &[Invariant] = &[
         (Adversarial, "test:crates/encompute-keybroker/tests/root_keys.rs::openbao_wraps_unwraps_rotates_rewraps_and_revokes"),
         (EndToEnd, "script:scripts/enterprise-e2e.sh"),
     ]),
-    inv!("INV-162", "deployment", "Audit records identify every security-sensitive state transition in a tamper-evident, anchored chain, without containing protected payloads (keys, data, weights, gradients, input values). An audit checkpoint is signed and anchored only if the chain extends the anchored root and the control plane signed every event after it; a job failed at start for a revoked asset, and an evaluator's receipt key at registration, are audited (ENC-SF-2026-038, ENC-SF-2026-053, ENC-SF-2026-054, ENC-SF-2026-416).", [
+    inv!("INV-162", "deployment", "Audit records identify every security-sensitive state transition in a tamper-evident, anchored chain, without containing protected payloads (keys, data, weights, gradients, input values). An audit checkpoint is signed and anchored only if the chain extends the anchored root and the control plane signed every event after it, every event the running process wrote is still there, and its last pass over the whole chain found it whole; events from before events were signed are held to the anchored hash of the last one, in recovery too; a job failed at start for a revoked asset, and an evaluator's receipt key at registration, are audited (ENC-SF-2026-038, ENC-SF-2026-053, ENC-SF-2026-054, ENC-SF-2026-416).", [
         (Positive, "test:crates/encompute-control/tests/jobs.rs::lifecycle_receipt_trust_and_duplicate_messages"),
         (Positive, "test:crates/encompute-control/tests/keys.rs::key_releases_and_rotations_are_audited"),
         (Positive, "test:crates/encompute-control/tests/jobs.rs::a_job_failed_at_start_for_a_revoked_asset_is_audited"),
@@ -684,6 +684,12 @@ pub const INVARIANTS: &[Invariant] = &[
         (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::a_forged_event_stops_the_start_and_the_recovery"),
         (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::a_genuine_signature_does_not_fit_another_position"),
         (Negative, "test:crates/encompute-control/tests/audit_forgery.rs::an_upgrade_marks_the_old_events_and_refuses_new_unsigned_ones"),
+        (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::a_recovery_refuses_a_rewritten_old_history"),
+        (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::a_recovery_refuses_a_backup_filled_up_with_new_events"),
+        (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::a_second_event_at_one_position_is_found"),
+        (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::an_operation_whose_event_is_dropped_does_not_happen"),
+        (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::an_event_removed_before_any_check_is_noticed"),
+        (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::checked_events_changed_while_running_are_found"),
         (EndToEnd, "script:scripts/enterprise-e2e.sh"),
     ]),
     inv!("INV-163", "deployment", "An evaluator executes only jobs compatible with its registered backend and parameter profile, only with an unexpired grant from the pinned control plane naming it and the job's program, and only after the control plane consents to the start.", [

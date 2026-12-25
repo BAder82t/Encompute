@@ -611,7 +611,7 @@ pub fn audit_list(organization: Option<&str>, after: u64) -> Result<()> {
             e["actor"].as_str().unwrap_or(""),
             match e["signature_status"].as_str() {
                 Some("valid") => "",
-                Some("invalid") => "  INVALID SIGNATURE: not written by the control plane",
+                Some("invalid") => "  INVALID SIGNATURE: not as the control plane wrote it",
                 // Also what a control plane older than 0.3.7 answers.
                 _ => "  (not individually signed)",
             },

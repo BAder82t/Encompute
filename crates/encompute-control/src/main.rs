@@ -81,13 +81,20 @@ fn run(args: &[String]) -> Result<(), Error> {
         "recover" => {
             let operator =
                 arg(args, "--operator").ok_or_else(|| Error::new(Code::BadInput, "--operator"))?;
+            let audit_head = arg(args, "--audit-head")
+                .map(|v| {
+                    v.split_once(':')
+                        .and_then(|(s, h)| Some((s.parse::<i64>().ok()?, h.to_owned())))
+                        .ok_or_else(|| Error::new(Code::BadInput, "--audit-head POSITION:HASH"))
+                })
+                .transpose()?;
             // Recovery opens the database without the startup check.
             let db = encompute_control::db::Db::connect(&cfg.database_url)?;
             db.migrate()?;
             let signer = encompute_control::control::load_signer(&cfg)?;
             let store = encompute_control::anchor::open_store(&cfg.anchor)?;
             let c = Control::for_recovery(&cfg, db, signer, store)?;
-            for n in c.recover(&operator)? {
+            for n in c.recover(&operator, audit_head.as_ref())? {
                 println!("{n}");
             }
             c.verify_state(true)?;

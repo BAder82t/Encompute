@@ -29,6 +29,10 @@ fn rehash(e: &mut AuditEvent) {
 /// Plants a correctly chained approval by a user who does not exist.
 /// `signature` is SQL over the genuine event `a` before it.
 fn plant(url: &str, signature: &str) -> AuditEvent {
+    plant_named(url, signature, "evt_forged")
+}
+
+fn plant_named(url: &str, signature: &str, event_id: &str) -> AuditEvent {
     let mut c = sql(url);
     let mut e = audit::list(&mut c, None, 0, 100_000)
         .unwrap()
@@ -36,7 +40,7 @@ fn plant(url: &str, signature: &str) -> AuditEvent {
         .unwrap();
     e.seq += 1;
     e.prev_hash = e.hash.clone();
-    e.event_id = "evt_forged".into();
+    e.event_id = event_id.into();
     e.organization = Some("hospital-a".into());
     e.actor = "usr_nobody".into();
     e.action = "asset.approved".into();
@@ -136,7 +140,11 @@ fn as_before_signing(env0: &Env0) {
     let store = Box::new(DirAnchor::new(env0.anchor_dir.clone()).unwrap());
     let (a, existed) = Anchor::open(store, &s).unwrap();
     assert!(existed);
-    a.update(&s, |a| a.audit_unsigned_to = None).unwrap();
+    a.update(&s, |a| {
+        a.audit_unsigned_to = None;
+        a.audit_unsigned_root = None;
+    })
+    .unwrap();
 }
 
 /// An unsigned event and one carrying the previous event's signature, both
@@ -380,7 +388,11 @@ fn an_unsigned_event_after_signed_ones_is_not_an_old_one() {
     let s = ServiceSigner::from_seed("control-plane", &env0.seed).unwrap();
     let store = Box::new(DirAnchor::new(env0.anchor_dir.clone()).unwrap());
     let (a, _) = Anchor::open(store, &s).unwrap();
-    a.update(&s, |a| a.audit_unsigned_to = None).unwrap();
+    a.update(&s, |a| {
+        a.audit_unsigned_to = None;
+        a.audit_unsigned_root = None;
+    })
+    .unwrap();
     plant(&env0.url, "NULL");
     assert!(env0.start().is_err());
     assert!(try_recovery(&env0).is_err());
@@ -399,7 +411,23 @@ fn a_restore_from_before_the_upgrade_moves_the_position_down() {
     drop(env0.start().unwrap());
     truncate(&env0.url, old - 3);
     assert!(env0.start().is_err());
-    run_recovery(&env0);
+    // Neither the anchor nor a checkpoint covers the backup's last events:
+    // the operator has to name its end, exactly.
+    let e = try_recovery(&env0).expect_err("recovered an uncovered chain");
+    let hash = audit::hash_at(&mut sql(&env0.url), old - 3)
+        .unwrap()
+        .unwrap();
+    assert!(
+        e.message
+            .contains(&format!("--audit-head {}:{hash}", old - 3)),
+        "{e}"
+    );
+    for wrong in [(old - 3, "00".repeat(32)), (old - 4, hash.clone())] {
+        assert!(try_recovery_with(&env0, Some(&wrong)).is_err());
+    }
+    assert_eq!(head(&env0.url), old - 3, "a refused recovery wrote nothing");
+    let notes = try_recovery_with(&env0, Some(&(old - 3, hash))).unwrap();
+    assert!(notes.iter().any(|n| n.contains("operator-1's word")));
     let t = env0.start().unwrap();
     assert_eq!(
         t.control.anchor.snapshot().audit_unsigned_to,
@@ -427,4 +455,314 @@ fn a_recovery_right_after_the_upgrade_fixes_the_position() {
     );
     let t = env0.start().unwrap();
     assert_eq!(t.control.anchor.snapshot().audit_unsigned_to, Some(old));
+}
+
+// --- what an upgrade leaves unsigned stays what it was ---------------------------
+
+fn write(t: &T, id: &str) {
+    t.control.audit_denied(
+        encompute_control::audit::AuditDraft::new(
+            "x",
+            "r",
+            "test.event",
+            "asset",
+            id,
+            Outcome::Denied,
+        )
+        .org("hospital-a"),
+    );
+}
+
+/// Replaces the row at `e.seq` with `e`, unsigned.
+fn replace(url: &str, e: &AuditEvent) {
+    let mut c = sql(url);
+    c.batch_execute("ALTER TABLE audit_events DROP CONSTRAINT IF EXISTS audit_events_signed")
+        .unwrap();
+    c.execute(
+        "UPDATE audit_events SET actor = $2, resource_id = $3, prev_hash = $4, hash = $5,
+                signature = NULL WHERE seq = $1",
+        &[&e.seq, &e.actor, &e.resource_id, &e.prev_hash, &e.hash],
+    )
+    .unwrap();
+}
+
+/// An upgraded deployment, stopped, with one signed event of its own: its
+/// last unsigned position.
+fn upgraded(w: World) -> (Env0, i64) {
+    let env0 = w.t.env0;
+    drop(w.t.control);
+    as_before_signing(&env0);
+    let old = head(&env0.url);
+    let t = env0.start().unwrap();
+    write(&t, "signed");
+    t.control.checkpoint_audit().unwrap();
+    drop(t);
+    (env0, old)
+}
+
+/// The events from before the upgrade rewritten, with every hash right, and
+/// the signed ones after them removed: neither the start nor the recovery
+/// takes the new history for the old one, whatever the operator says.
+#[test]
+fn a_recovery_refuses_a_rewritten_old_history() {
+    let Some(w) = world() else { return };
+    let (env0, old) = upgraded(w);
+    truncate(&env0.url, old);
+    let mut c = sql(&env0.url);
+    let mut chain = audit::list(&mut c, None, 0, 100_000).unwrap();
+    chain[1].actor = "usr_nobody".into();
+    for i in 1..chain.len() {
+        chain[i].prev_hash = chain[i - 1].hash.clone();
+        rehash(&mut chain[i]);
+        replace(&env0.url, &chain[i]);
+    }
+    let last = chain.pop().unwrap();
+    c.execute("UPDATE audit_head SET hash = $1", &[&last.hash])
+        .unwrap();
+    assert!(audit::verify_chain(&mut c).is_ok(), "every hash is right");
+    assert!(env0.start().is_err());
+    for word in [None, Some((old, last.hash))] {
+        let e = try_recovery_with(&env0, word.as_ref()).expect_err("accepted another history");
+        assert!(e.message.contains("they were changed"), "{e}");
+    }
+    assert_eq!(head(&env0.url), old, "a refused recovery wrote nothing");
+}
+
+/// A genuine backup from before the upgrade, filled up with new unsigned
+/// events before the operator recovers: refused, and so is any shorter fill.
+#[test]
+fn a_recovery_refuses_a_backup_filled_up_with_new_events() {
+    for fill in [3, 2] {
+        let Some(w) = world() else { return };
+        let (env0, old) = upgraded(w);
+        truncate(&env0.url, old - 3);
+        for _ in 0..fill {
+            plant_named(&env0.url, "NULL", &format!("evt_fill_{}", head(&env0.url)));
+        }
+        let e = try_recovery(&env0).expect_err("recovered events nobody wrote");
+        assert!(e.message.contains("RECOVERY REFUSED"), "{e}");
+    }
+}
+
+/// A backup from before the upgrade that ends at a checkpoint the control
+/// plane signed needs nobody's word.
+#[test]
+fn a_backup_that_ends_at_a_signed_checkpoint_recovers() {
+    let Some(w) = world() else { return };
+    let cp = w.t.control.checkpoint_audit().unwrap();
+    write(&w.t, "after-the-backup");
+    let (env0, old) = upgraded(w);
+    assert!(cp.seq < old);
+    truncate(&env0.url, cp.seq);
+    run_recovery(&env0);
+    let t = env0.start().unwrap();
+    let a = t.control.anchor.snapshot();
+    assert_eq!(
+        (a.audit_unsigned_to, a.audit_unsigned_root),
+        (Some(cp.seq), Some(cp.root))
+    );
+}
+
+/// The first start after the upgrade stopped before it could write the
+/// anchor: what is planted before the next one is not taken for old.
+#[test]
+fn an_interrupted_first_start_leaves_no_opening() {
+    let Some(w) = world() else { return };
+    let env0 = w.t.env0;
+    drop(w.t.control);
+    as_before_signing(&env0);
+    let old = head(&env0.url);
+    // The anchor's last write is undone, as if it had not happened.
+    let file = env0.anchor_dir.join("state-anchor.json");
+    let before = std::fs::read(&file).unwrap();
+    drop(env0.start().unwrap());
+    truncate(&env0.url, old + 1);
+    std::fs::write(&file, &before).unwrap();
+    // Interrupted there, the next start completes it, and says so once.
+    let t = env0.start().unwrap();
+    assert_eq!(t.control.anchor.snapshot().audit_unsigned_to, Some(old));
+    let n: i64 = sql(&env0.url)
+        .query_one(
+            "SELECT count(*) FROM audit_events WHERE action = 'audit.signing.started'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(n, 1);
+    drop(t);
+    truncate(&env0.url, old + 1);
+    std::fs::write(&file, &before).unwrap();
+    plant(&env0.url, "NULL");
+    assert!(env0.start().is_err(), "a planted event was taken for old");
+}
+
+// --- rows no reading of the chain may miss ------------------------------------------
+
+/// A second row at a position where the check's pages meet, the primary key
+/// gone: found at start-up and while running.
+#[test]
+fn a_second_event_at_one_position_is_found() {
+    let Some(w) = world() else { return };
+    let url = w.t.env0.url.clone();
+    for _ in head(&url)..1005 {
+        write(&w.t, "filler");
+    }
+    let (env0, old) = upgraded(w);
+    assert!(old >= 1000);
+    let t = env0.start().unwrap();
+    t.control.recheck_audit_now().unwrap();
+    sql(&url)
+        .batch_execute(
+            "ALTER TABLE audit_events DROP CONSTRAINT audit_events_pkey;
+             ALTER TABLE audit_events DROP CONSTRAINT audit_events_signed;
+             INSERT INTO audit_events SELECT (r).* FROM (SELECT jsonb_populate_record(a,
+                 '{\"event_id\": \"evt_forged\", \"actor\": \"usr_nobody\", \"hash\": \"ff\"}') r
+               FROM audit_events a WHERE seq = 1000) x",
+        )
+        .unwrap();
+    let e = t.control.recheck_audit_now().unwrap_err();
+    assert_eq!(e.code, Code::TrustEvidence);
+    drop(t);
+    assert!(
+        env0.start().is_err(),
+        "started with two events at one position"
+    );
+}
+
+/// A row below the first position: refused by every check, never served as
+/// merely old, and the API takes no position below 0.
+#[test]
+fn an_event_below_the_first_position_is_refused() {
+    let Some(w) = world() else { return };
+    let url = w.t.env0.url.clone();
+    sql(&url)
+        .batch_execute(
+            "INSERT INTO audit_events SELECT (r).* FROM (SELECT jsonb_populate_record(a,
+                 '{\"seq\": -7, \"event_id\": \"evt_forged\", \"signature\": \"x\", \"hash\": \"ff\"}') r
+               FROM audit_events a WHERE seq = 1) x",
+        )
+        .unwrap();
+    assert!(w.t.control.watch_audit().is_err());
+    assert!(w.t.control.checkpoint_audit().is_err());
+    let served = audit::list_served(&mut sql(&url), None, -100, 1, &w.t.control.audit_key());
+    assert_eq!(
+        served.unwrap()[0].signature_status,
+        SignatureStatus::Invalid
+    );
+    let (s, v) = w.t.call(
+        &w.a_admin,
+        "GET",
+        "/v1/audit?organization=hospital-a&after=-100",
+        None,
+    );
+    assert_eq!(s, 400, "{v}");
+    assert!(w.t.restart().is_err());
+}
+
+// --- events that go missing while the service runs ------------------------------------
+
+/// Triggers that drop a chosen kind of event as it is written, without a
+/// trace: the operation it records does not happen either.
+#[test]
+fn an_operation_whose_event_is_dropped_does_not_happen() {
+    let Some(w) = world() else { return };
+    let url = w.t.env0.url.clone();
+    sql(&url)
+        .batch_execute(
+            "CREATE FUNCTION atk_drop() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN IF NEW.action LIKE 'asset.revo%' THEN RETURN NULL; END IF; RETURN NEW; END $$;
+             CREATE FUNCTION atk_head() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN IF NOT EXISTS (SELECT 1 FROM audit_events WHERE seq = NEW.seq AND hash = NEW.hash)
+                   THEN RETURN NULL; END IF; RETURN NEW; END $$;
+             CREATE TRIGGER atk_drop BEFORE INSERT ON audit_events
+                FOR EACH ROW EXECUTE FUNCTION atk_drop();
+             CREATE TRIGGER atk_head BEFORE UPDATE ON audit_head
+                FOR EACH ROW EXECUTE FUNCTION atk_head();",
+        )
+        .unwrap();
+    let revoke = format!("/v1/assets/{}/revoke", w.dataset_a);
+    let (s, v) = w.t.call(&w.a_owner, "POST", &revoke, None);
+    assert_eq!(s, 500, "{v}");
+    assert!(v["message"].as_str().unwrap().contains("was not stored"));
+    let status: String = sql(&url)
+        .query_one("SELECT status FROM assets WHERE id = $1", &[&w.dataset_a])
+        .unwrap()
+        .get(0);
+    assert_eq!(status, "active", "revoked without an audit event");
+    // Someone suppresses events: that raises the alarm, once.
+    assert!(w.t.control.watch_audit().is_err());
+    w.t.control.watch_audit().unwrap();
+    // Without the triggers it works again.
+    sql(&url)
+        .batch_execute("DROP FUNCTION atk_drop() CASCADE; DROP FUNCTION atk_head() CASCADE")
+        .unwrap();
+    w.t.ok(&w.a_owner, "POST", &revoke, None);
+}
+
+/// An event removed right after it was committed, before anything looked at
+/// the chain, and the chain grown past it since: the process knows what it
+/// wrote.
+#[test]
+fn an_event_removed_before_any_check_is_noticed() {
+    for ticked in [false, true] {
+        let Some(w) = world() else { return };
+        let url = w.t.env0.url.clone();
+        w.t.control.tick();
+        let anchored = w.t.control.checkpoint_audit().unwrap();
+        assert!(!alarms(&w.t));
+        let keep = head(&url);
+        write(&w.t, "erased");
+        assert_eq!(head(&url), keep + 1);
+        truncate(&url, keep);
+        write(&w.t, "next");
+        if ticked {
+            w.t.control.tick();
+            assert!(alarms(&w.t), "the tick did not notice");
+        }
+        let e = w.t.control.checkpoint_audit().unwrap_err();
+        assert!(e.message.contains("this control plane wrote"), "{e}");
+        assert!(alarms(&w.t));
+        assert_eq!(w.t.control.anchor.snapshot().audit_seq, anchored.seq);
+    }
+}
+
+/// Events already checked and anchored, then changed or deleted while the
+/// service runs: the next pass over the whole chain finds it, and no
+/// checkpoint is signed over the hole.
+#[test]
+fn checked_events_changed_while_running_are_found() {
+    for change in [
+        "DELETE FROM audit_events WHERE seq = 3",
+        "UPDATE audit_events SET actor = 'usr_nobody' WHERE seq = 3",
+    ] {
+        let Some(w) = world() else { return };
+        let url = w.t.env0.url.clone();
+        for i in 0..4 {
+            write(&w.t, &format!("r{i}"));
+        }
+        w.t.control.tick();
+        w.t.control.checkpoint_audit().unwrap();
+        w.t.control.recheck_audit_now().unwrap();
+        let mut c = sql(&url);
+        c.batch_execute(&format!(
+            "CREATE TABLE kept AS SELECT * FROM audit_events WHERE seq = 3; {change}"
+        ))
+        .unwrap();
+        let e = w.t.control.recheck_audit_now().unwrap_err();
+        assert_eq!(e.code, Code::TrustEvidence);
+        write(&w.t, "later");
+        assert!(
+            w.t.control.checkpoint_audit().is_err(),
+            "a checkpoint over a broken chain: {change}"
+        );
+        w.t.control.tick();
+        assert!(alarms(&w.t), "{change}");
+        // Whole again, once the event is back as it was.
+        c.batch_execute(
+            "DELETE FROM audit_events WHERE seq = 3; INSERT INTO audit_events SELECT * FROM kept",
+        )
+        .unwrap();
+        w.t.control.recheck_audit_now().unwrap();
+        w.t.control.checkpoint_audit().unwrap();
+    }
 }
