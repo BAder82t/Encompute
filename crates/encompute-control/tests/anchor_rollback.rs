@@ -213,23 +213,40 @@ fn online_audit_rollback_is_never_reanchored() {
     w.t.control.maybe_checkpoint();
     assert_eq!(w.t.control.anchor.snapshot(), before);
     assert!(rollbacks_counted(&w.t, "audit"));
-    // Traffic regrows the chain past the anchored sequence number.
-    let mut i = 0;
-    loop {
-        let head: i64 = c
-            .query_one("SELECT seq FROM audit_head", &[])
+    // This process knows the event it wrote last, and links nothing to a
+    // chain that ends before it.
+    let (st, v) = w.t.call(
+        &w.b_dev,
+        "POST",
+        "/v1/projects",
+        Some(json!({"organization": "modelco", "name": "p0"})),
+    );
+    assert_eq!(st, 500, "{v}");
+    let head = |c: &mut postgres::Client| -> i64 {
+        c.query_one("SELECT seq FROM audit_head", &[])
             .unwrap()
-            .get(0);
-        if head > anchored + 5 {
-            break;
-        }
-        w.t.ok(
-            &w.b_dev,
-            "POST",
-            "/v1/projects",
-            Some(json!({"organization": "modelco", "name": format!("p{i}")})),
-        );
-        i += 1;
+            .get(0)
+    };
+    assert_eq!(head(&mut c), 3);
+    // Another process with the same key (which knows of none) regrows the
+    // chain past the anchored sequence number, with valid signatures.
+    while head(&mut c) <= anchored + 5 {
+        let mut t = c.transaction().unwrap();
+        encompute_control::audit::append(
+            &mut t,
+            &w.t.control.signer,
+            encompute_control::audit::AuditDraft::new(
+                "usr_1",
+                "req_1",
+                "project.created",
+                "project",
+                "prj_1",
+                encompute_control::audit::Outcome::Succeeded,
+            )
+            .org("modelco"),
+        )
+        .unwrap();
+        t.commit().unwrap();
     }
     let (s, v) = w.t.call(&w.platform, "POST", "/v1/audit/checkpoints", None);
     assert_eq!((s, v["code"].as_str()), (500, Some("ENC2202")), "{v}");

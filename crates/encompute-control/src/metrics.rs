@@ -83,6 +83,16 @@ const HELP: &[(&str, &str, &str)] = &[
         "Database state found behind the state anchor while running (privacy, audit): refused",
     ),
     (
+        "encompute_background_age_seconds",
+        "gauge",
+        "Seconds since the background work last got through (should stay near 0; above 300 the service is not ready)",
+    ),
+    (
+        "encompute_audit_check_age_seconds",
+        "gauge",
+        "Seconds since the audit chain was last checked with a result (should stay near 0; above 300 the service is not ready)",
+    ),
+    (
         "encompute_unanchored_ledgers",
         "gauge",
         "Privacy ledgers the state anchor holds no genesis checkpoint for: every spend on them is refused until an operator anchors them (should be 0)",

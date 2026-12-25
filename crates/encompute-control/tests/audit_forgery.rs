@@ -289,7 +289,7 @@ fn removed_events_are_noticed_while_running() {
         write();
     }
     let e = w.t.control.checkpoint_audit().unwrap_err();
-    assert!(e.message.contains("seen before"), "{e}");
+    assert!(e.message.contains("wrote or checked before"), "{e}");
     assert_eq!(w.t.control.anchor.snapshot().audit_seq, anchored.seq);
 }
 
@@ -764,5 +764,314 @@ fn checked_events_changed_while_running_are_found() {
         .unwrap();
         w.t.control.recheck_audit_now().unwrap();
         w.t.control.checkpoint_audit().unwrap();
+    }
+}
+
+/// A view in the table's place that keeps one event aside and shows it only
+/// to a query that asks for positions, while the head is held back: the
+/// check looks for the event among the rows it hashes itself.
+#[test]
+fn an_event_kept_out_of_the_chain_by_a_view_is_noticed() {
+    let Some(w) = world() else { return };
+    let url = w.t.env0.url.clone();
+    w.t.control.tick();
+    let anchored = w.t.control.checkpoint_audit().unwrap();
+    sql(&url)
+        .batch_execute(
+            "ALTER TABLE audit_events RENAME TO ev_real;
+             CREATE TABLE ev_aside (LIKE ev_real);
+             CREATE VIEW audit_events AS SELECT * FROM ev_real
+               UNION ALL SELECT * FROM ev_aside WHERE current_query() LIKE '%ANY(%';
+             CREATE FUNCTION atk_ins() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+               IF NEW.action LIKE 'asset.revoked%' THEN INSERT INTO ev_aside SELECT NEW.*;
+               ELSE INSERT INTO ev_real SELECT NEW.*; END IF; RETURN NEW; END $$;
+             CREATE TRIGGER atk_ins INSTEAD OF INSERT ON audit_events
+               FOR EACH ROW EXECUTE FUNCTION atk_ins();
+             CREATE FUNCTION atk_head() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+               IF EXISTS (SELECT 1 FROM ev_aside WHERE hash = NEW.hash) THEN RETURN OLD; END IF;
+               RETURN NEW; END $$;
+             CREATE TRIGGER atk_head BEFORE UPDATE ON audit_head
+               FOR EACH ROW EXECUTE FUNCTION atk_head();",
+        )
+        .unwrap();
+    // The head comes back unchanged: refused, and not revoked.
+    let revoke = format!("/v1/assets/{}/revoke", w.dataset_a);
+    let (s, v) = w.t.call(&w.a_owner, "POST", &revoke, None);
+    assert_eq!(s, 500, "{v}");
+    w.t.control.tick();
+    assert!(alarms(&w.t));
+    // The head put back only after the commit: the operation went through,
+    // but nothing is written or anchored after it.
+    sql(&url)
+        .batch_execute("DROP TRIGGER atk_head ON audit_head")
+        .unwrap();
+    let keep: (i64, String) = {
+        let r = sql(&url)
+            .query_one("SELECT seq, hash FROM audit_head", &[])
+            .unwrap();
+        (r.get(0), r.get(1))
+    };
+    w.t.ok(&w.a_owner, "POST", &revoke, None);
+    sql(&url)
+        .execute(
+            "UPDATE audit_head SET seq = $1, hash = $2",
+            &[&keep.0, &keep.1],
+        )
+        .unwrap();
+    write(&w.t, "later");
+    assert_eq!(head(&url), keep.0, "an event was linked over the hole");
+    let e = w.t.control.watch_audit().unwrap_err();
+    assert_eq!(e.code, Code::TrustEvidence, "{e}");
+    assert!(w.t.control.checkpoint_audit().is_err());
+    assert_eq!(w.t.control.anchor.snapshot().audit_seq, anchored.seq);
+}
+
+/// An anchored event made unreadable, in every way a table owner can, is a
+/// changed chain: the alarm is raised and nothing more is checkpointed.
+#[test]
+fn an_unreadable_event_is_a_broken_chain() {
+    let Some(w) = world() else { return };
+    let url = w.t.env0.url.clone();
+    w.t.control.tick();
+    w.t.control.checkpoint_audit().unwrap();
+    w.t.control.recheck_audit_now().unwrap();
+    let mut c = sql(&url);
+    c.batch_execute(
+        "CREATE TABLE kept AS SELECT * FROM audit_events WHERE seq = 3;
+         ALTER TABLE audit_events DROP CONSTRAINT audit_events_result_check;
+         ALTER TABLE audit_events ALTER actor DROP NOT NULL;
+         ALTER TABLE audit_events ALTER refs DROP NOT NULL;
+         ALTER TABLE audit_events ALTER at DROP NOT NULL",
+    )
+    .unwrap();
+    for change in [
+        "refs = '[1]'",
+        "refs = NULL",
+        "result = 'gone'",
+        "actor = NULL",
+        "at = NULL",
+        "at = '-infinity'",
+        // Longer than anything the control plane writes.
+        "request_id = repeat('A', 1000000)",
+    ] {
+        c.batch_execute(&format!("UPDATE audit_events SET {change} WHERE seq = 3"))
+            .unwrap();
+        let e = w.t.control.recheck_audit_now().unwrap_err();
+        assert_eq!(e.code, Code::TrustEvidence, "{change}: {e}");
+        assert!(w.t.control.checkpoint_audit().is_err(), "{change}");
+        c.batch_execute(
+            "DELETE FROM audit_events WHERE seq = 3; INSERT INTO audit_events SELECT * FROM kept",
+        )
+        .unwrap();
+        w.t.control.recheck_audit_now().unwrap();
+    }
+    assert!(alarms(&w.t));
+    c.batch_execute("UPDATE audit_events SET actor = NULL WHERE seq = 3")
+        .unwrap();
+    assert!(w.t.restart().is_err());
+}
+
+/// A check that never comes to a result, and a task that panics: the other
+/// tasks run, and after five minutes the service says it is not ready.
+#[test]
+fn a_stuck_background_check_makes_the_service_not_ready() {
+    use encompute_control::control::{Background, STALLED_AFTER};
+    let Some(w) = world() else { return };
+    let url = w.t.env0.url.clone();
+    let ready = || w.t.call(&As::Nobody, "GET", "/ready", None).0;
+    let long_ago = std::time::Instant::now()
+        .checked_sub(STALLED_AFTER + std::time::Duration::from_secs(1))
+        .unwrap();
+    let set = |round, audit| {
+        *w.t.control.background.lock().unwrap() = Some(Background { round, audit });
+    };
+    set(long_ago, long_ago);
+    assert_eq!(ready(), 503);
+    w.t.control.tick();
+    assert_eq!(ready(), 200, "a whole round makes it ready again");
+    // The check fails without a result each time: its age is what counts.
+    sql(&url)
+        .batch_execute("ALTER TABLE audit_head RENAME TO audit_head_gone")
+        .unwrap();
+    set(long_ago, long_ago);
+    w.t.control.tick();
+    let b = w.t.control.background().unwrap();
+    assert!(b.round > long_ago, "the other tasks did not run");
+    assert_eq!(b.audit, long_ago);
+    assert_eq!(ready(), 503);
+    assert!(w
+        .t
+        .control
+        .render_metrics()
+        .contains("encompute_audit_check_age_seconds"));
+    sql(&url)
+        .batch_execute("ALTER TABLE audit_head_gone RENAME TO audit_head")
+        .unwrap();
+    w.t.control.tick();
+    assert_eq!(ready(), 200);
+}
+
+/// The signature of an anchored event destroyed: noticed while the service
+/// runs and at the next start. A recovery keeps the event, which the anchor
+/// covers, says so, and accepts no event that nothing covers.
+#[test]
+fn a_destroyed_signature_is_noticed_and_does_not_block_recovery() {
+    for damage in ["repeat('0', 128)", "NULL"] {
+        let Some(w) = world() else { return };
+        let url = w.t.env0.url.clone();
+        write(&w.t, "genuine");
+        w.t.control.tick();
+        w.t.control.checkpoint_audit().unwrap();
+        sql(&url)
+            .batch_execute(&format!(
+                "ALTER TABLE audit_events DROP CONSTRAINT audit_events_signed;
+                 UPDATE audit_events SET signature = {damage} WHERE resource_id = 'genuine'"
+            ))
+            .unwrap();
+        let e = w.t.control.recheck_audit_now().unwrap_err();
+        assert_eq!(e.code, Code::TrustEvidence);
+        assert!(w.t.control.checkpoint_audit().is_err());
+        w.t.control.tick();
+        assert!(alarms(&w.t));
+        let env0 = w.t.env0;
+        drop(w.t.control);
+        assert!(env0.start().is_err());
+        let notes = try_recovery(&env0).unwrap();
+        assert!(
+            notes.iter().any(|n| n.contains("signature_lost")),
+            "{notes:?}"
+        );
+        let t = env0.start().unwrap();
+        t.control.recheck_audit_now().unwrap();
+        let all = statuses(&t, &w.a_admin);
+        assert_eq!(all.values().filter(|s| *s == "signature_lost").count(), 1);
+        assert!(!all.values().any(|s| s == "invalid"));
+        // The same on a backup taken since, behind the anchor.
+        let backup = head(&url);
+        write(&t, "after-the-backup");
+        t.control.checkpoint_audit().unwrap();
+        drop(t);
+        truncate(&url, backup);
+        assert!(env0.start().is_err());
+        run_recovery(&env0);
+        drop(env0.start().unwrap());
+        // A planted event is covered by nothing.
+        plant(&url, "NULL");
+        let before = head(&url);
+        let e = try_recovery(&env0).expect_err("recovered a planted event");
+        assert!(e.message.contains("did not write it"), "{e}");
+        assert_eq!(head(&url), before, "a refused recovery wrote nothing");
+    }
+}
+
+/// The operator names the backup's last event, and the restored database was
+/// cut to an earlier checkpoint: refused, whatever covers what is left.
+#[test]
+fn a_recovery_holds_the_chain_to_the_audit_head_it_is_given() {
+    let Some(w) = world() else { return };
+    let cp = w.t.control.checkpoint_audit().unwrap();
+    for i in 0..3 {
+        write(&w.t, &format!("cut{i}"));
+    }
+    let (env0, old) = upgraded(w);
+    let hash = audit::hash_at(&mut sql(&env0.url), old).unwrap().unwrap();
+    let said = (old, hash);
+    truncate(&env0.url, cp.seq);
+    let e = try_recovery_with(&env0, Some(&said)).expect_err("the backup held more");
+    assert!(e.message.contains("does not hold event"), "{e}");
+    assert_eq!(head(&env0.url), cp.seq, "a refused recovery wrote nothing");
+    // What is there, named as it is.
+    try_recovery_with(&env0, Some(&(cp.seq, cp.root))).unwrap();
+    drop(env0.start().unwrap());
+}
+
+/// The history rewritten while the recovery waits for the chain's lock: what
+/// the recovery checks is what it goes on from.
+#[test]
+fn a_history_rewritten_during_a_recovery_is_refused() {
+    let Some(w) = world() else { return };
+    let (env0, old) = upgraded(w);
+    truncate(&env0.url, old - 3);
+    let hash = audit::hash_at(&mut sql(&env0.url), old - 3)
+        .unwrap()
+        .unwrap();
+    let said = (old - 3, hash);
+    let mut c = sql(&env0.url);
+    let pid: i32 = c.query_one("SELECT pg_backend_pid()", &[]).unwrap().get(0);
+    let mut chain = audit::list(&mut c, None, 0, 100_000).unwrap();
+    let mut t = c.transaction().unwrap();
+    // The attacker owns the table: the column's constraint is no obstacle.
+    t.batch_execute(
+        "ALTER TABLE audit_events DROP CONSTRAINT audit_events_signed;
+         SELECT 1 FROM audit_head FOR UPDATE",
+    )
+    .unwrap();
+    let r = std::thread::scope(|s| {
+        let recovery = s.spawn(|| try_recovery_with(&env0, Some(&said)));
+        let mut mon = sql(&env0.url);
+        let blocked = (0..400).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let n: i64 = mon
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+                    &[&pid],
+                )
+                .unwrap()
+                .get(0);
+            n > 0
+        });
+        assert!(blocked, "the recovery did not take the lock");
+        chain[1].actor = "usr_nobody".into();
+        for i in 1..chain.len() {
+            chain[i].prev_hash = chain[i - 1].hash.clone();
+            rehash(&mut chain[i]);
+            let e = &chain[i];
+            t.execute(
+                "UPDATE audit_events SET actor = $2, prev_hash = $3, hash = $4 WHERE seq = $1",
+                &[&e.seq, &e.actor, &e.prev_hash, &e.hash],
+            )
+            .unwrap();
+        }
+        t.execute(
+            "UPDATE audit_head SET hash = $1",
+            &[&chain.last().unwrap().hash],
+        )
+        .unwrap();
+        t.commit().unwrap();
+        recovery.join().unwrap()
+    });
+    let e = r.expect_err("recovered a history nobody confirmed");
+    assert!(e.message.contains("RECOVERY REFUSED"), "{e}");
+    assert_eq!(head(&env0.url), old - 3);
+}
+
+/// A recovery whose anchor could not be written is finished by the same
+/// command, also when its own events reach past the old position.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_recovery_is_finished_by_the_same_command() {
+    use std::os::unix::fs::PermissionsExt;
+    for back in [5, 1] {
+        let Some(w) = world() else { return };
+        let (env0, old) = upgraded(w);
+        truncate(&env0.url, old - back);
+        let hash = audit::hash_at(&mut sql(&env0.url), old - back)
+            .unwrap()
+            .unwrap();
+        let said = (old - back, hash);
+        let mode = |m| {
+            std::fs::set_permissions(&env0.anchor_dir, std::fs::Permissions::from_mode(m)).unwrap()
+        };
+        mode(0o555);
+        let first = try_recovery_with(&env0, Some(&said));
+        mode(0o755);
+        assert!(first.is_err(), "the anchor was written");
+        assert!(head(&env0.url) > old - back);
+        try_recovery_with(&env0, Some(&said)).unwrap();
+        let t = env0.start().unwrap();
+        assert_eq!(
+            t.control.anchor.snapshot().audit_unsigned_to,
+            Some(old - back)
+        );
     }
 }

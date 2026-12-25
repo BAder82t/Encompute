@@ -2,7 +2,7 @@
 //! embedded in the binary and applied in order under an advisory lock; an
 //! applied migration whose text changed is refused rather than re-run.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -102,6 +102,9 @@ pub type Written = BTreeSet<(i64, String)>;
 struct AuditMemory {
     /// Committed, and not yet found in the chain again.
     written: Written,
+    /// The newest event committed, never forgotten: the chain cannot end
+    /// before it.
+    newest: Option<(i64, String)>,
     /// Why the database did not store an event it was given.
     dropped: Option<String>,
 }
@@ -109,14 +112,28 @@ struct AuditMemory {
 thread_local! {
     /// The audit events of the transaction this thread is in.
     static APPENDED: RefCell<AuditMemory> = const {
-        RefCell::new(AuditMemory { written: BTreeSet::new(), dropped: None })
+        RefCell::new(AuditMemory { written: BTreeSet::new(), newest: None, dropped: None })
     };
+    /// Whether this thread is in a [`Db::tx`].
+    static IN_TX: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The newest audit event this process knows to be in the chain: the last
+/// one appended in the current [`Db::tx`], or committed before it began.
+pub(crate) fn newest_appended() -> Option<(i64, String)> {
+    IN_TX
+        .get()
+        .then(|| APPENDED.with_borrow(|m| m.newest.clone()))
+        .flatten()
 }
 
 /// Notes an audit event appended in the current [`Db::tx`]: once that
 /// commits, the event is one this process knows it wrote.
 pub(crate) fn note_appended(seq: i64, hash: &str) {
-    APPENDED.with_borrow_mut(|m| m.written.insert((seq, hash.to_owned())));
+    APPENDED.with_borrow_mut(|m| {
+        m.newest = Some((seq, hash.to_owned()));
+        m.written.insert((seq, hash.to_owned()));
+    });
 }
 
 /// Notes that the database did not store an audit event of the current
@@ -180,14 +197,20 @@ impl Db {
             let mut c = self.conn()?;
             let mut t = c.transaction().map_err(db_err)?;
             // A transaction within another one's closure keeps its own.
-            let outer = APPENDED.take();
+            let outer = APPENDED.replace(AuditMemory {
+                newest: self.audit_memory().newest.clone(),
+                ..Default::default()
+            });
+            let nested = IN_TX.replace(true);
             let r = f(&mut t).and_then(|out| t.commit().map_err(db_err).map(|_| out));
+            IN_TX.set(nested);
             let mut mine = APPENDED.replace(outer);
             if r.is_err() {
                 mine.written.clear();
             }
             if !mine.written.is_empty() || mine.dropped.is_some() {
                 let mut m = self.audit_memory();
+                m.newest = m.newest.take().max(mine.written.last().cloned());
                 m.written.append(&mut mine.written);
                 m.dropped = mine.dropped.or(m.dropped.take());
             }

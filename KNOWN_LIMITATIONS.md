@@ -74,10 +74,29 @@ every form of database-administrator compromise:
   no genesis for refuses spends (ENC2202, ENC-SF-2026-412) until an operator
   runs `encompute-control anchor-ledgers` after checking the genesis against
   the owner's records; that step trusts the database for those ledgers.
+- **Someone who owns the database tables can always hide data or stop the
+  service.** They can drop rows, block writes, or show different rows to
+  different queries, and no check prevents that. The promise is narrower:
+  they cannot forge an audit event, or undo a confirmed revocation or privacy
+  spend, without the control plane detecting it at the latest at its next
+  start. The known exceptions are in the points below.
+- **An auditor can be shown fewer events than the control plane checked.** A
+  table owner can replace the audit table with a view that leaves an event out
+  only of the query that serves auditors. The control plane's own checks see
+  every event, so no alarm is raised. Positions are shared by all
+  organizations, so a gap in them tells an auditor nothing. An auditor who
+  needs certainty compares the trail with a record kept outside the database.
 - **Audit events from before 0.3.7 are not individually signed.** A signed
   checkpoint over them does not prove that the control plane wrote them:
   before 0.3.7 it signed any correctly chained event it found in the database
   (ENC-SF-2026-416). `GET /v1/audit` marks them `not_individually_signed`.
+- **An interrupted first start of 0.3.7 can leave room for a planted old
+  event.** If the first start stops before it has written the state anchor,
+  someone who can write to the database can remove its first signed event and
+  add an unsigned one, which the next start takes for an old event (marked
+  `not_individually_signed`). Comparing `unsigned_to` with the backup shows
+  it: that step of the upgrade is mandatory after an interrupted start
+  ([docs/deployment.md](docs/deployment.md)).
 - **The newest audit events can be removed while the service is stopped.**
   Every event is signed from 0.3.7, but events after the last checkpoint
   (every 100 events by default) can be cut off the end without detection

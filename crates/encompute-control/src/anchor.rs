@@ -93,6 +93,11 @@ pub struct StateAnchor {
     /// hash covers, and no others.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_unsigned_root: Option<String>,
+    /// Later events (ranges of positions) whose signature was destroyed,
+    /// which a recovery kept because the anchored hash or a signed
+    /// checkpoint covered them. Every other later event must be signed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audit_signatures_lost: Vec<(i64, i64)>,
     /// Asset ID → the ledger's checkpoint (entry count and root).
     pub ledgers: BTreeMap<String, Checkpoint>,
     /// Ledgers frozen by an operator's recovery after a rollback (treated
@@ -141,6 +146,7 @@ impl StateAnchor {
             audit_root: crate::audit::GENESIS.into(),
             audit_unsigned_to: None,
             audit_unsigned_root: None,
+            audit_signatures_lost: vec![],
             ledgers: BTreeMap::new(),
             frozen: Default::default(),
             revoked: Default::default(),

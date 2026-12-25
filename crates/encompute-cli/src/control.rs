@@ -579,9 +579,9 @@ pub fn trust_report(job: &str, json_out: bool) -> Result<bool> {
         for ch in r["checks"].as_array().into_iter().flatten() {
             println!(
                 "  {:<22}{:<10}{}",
-                ch["check"].as_str().unwrap_or(""),
-                ch["status"].as_str().unwrap_or(""),
-                ch["detail"].as_str().unwrap_or("")
+                shown(&ch["check"]),
+                shown(&ch["status"]),
+                shown(&ch["detail"])
             );
         }
         println!(
@@ -594,6 +594,43 @@ pub fn trust_report(job: &str, json_out: bool) -> Result<bool> {
     Ok(r["verdict"] == "SATISFIED")
 }
 
+/// A text from the control plane's database as one harmless piece of a line:
+/// control characters, and those that reorder or hide text, are escaped.
+fn shown(v: &Value) -> String {
+    let mut out = String::new();
+    for c in v.as_str().unwrap_or("").chars() {
+        let hidden = matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}');
+        if c.is_control() || hidden {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// One event, on one line: the signature's status first, in a column no text
+/// from the database can reach.
+fn audit_line(e: &Value) -> String {
+    format!(
+        "{:<17} {:>6}  {:<28} {:<10} {:<10} {} {}",
+        match e["signature_status"].as_str() {
+            Some("valid") => "",
+            Some("invalid") => "INVALID SIGNATURE",
+            Some("signature_lost") => "SIGNATURE LOST",
+            // Also what a control plane older than 0.3.7 answers.
+            _ => "not signed",
+        },
+        e["seq"].as_i64().unwrap_or(0),
+        shown(&e["action"]),
+        shown(&e["result"]),
+        shown(&e["resource_type"]),
+        shown(&e["resource_id"]),
+        shown(&e["actor"]),
+    )
+}
+
 pub fn audit_list(organization: Option<&str>, after: u64) -> Result<()> {
     let c = ControlClient::from_env(None)?;
     let mut q = format!("/v1/audit?after={after}");
@@ -601,21 +638,7 @@ pub fn audit_list(organization: Option<&str>, after: u64) -> Result<()> {
         q.push_str(&format!("&organization={o}"));
     }
     for e in c.get(&q)?.as_array().into_iter().flatten() {
-        println!(
-            "{:>6}  {:<28} {:<10} {:<10} {} {}{}",
-            e["seq"],
-            e["action"].as_str().unwrap_or(""),
-            e["result"].as_str().unwrap_or(""),
-            e["resource_type"].as_str().unwrap_or(""),
-            e["resource_id"].as_str().unwrap_or(""),
-            e["actor"].as_str().unwrap_or(""),
-            match e["signature_status"].as_str() {
-                Some("valid") => "",
-                Some("invalid") => "  INVALID SIGNATURE: not as the control plane wrote it",
-                // Also what a control plane older than 0.3.7 answers.
-                _ => "  (not individually signed)",
-            },
-        );
+        println!("{}", audit_line(e));
     }
     Ok(())
 }
@@ -657,7 +680,10 @@ pub fn security(cmd: SecurityCmd) -> Result<std::process::ExitCode> {
                     "ORGANIZATION", "SERVICE ACCOUNT", "KIND", "STATUS", "CREATED"
                 );
                 for a in accounts {
-                    let s = |k: &str| a[k].as_str().unwrap_or("-").to_owned();
+                    let s = |k: &str| match &a[k] {
+                        Value::String(_) => shown(&a[k]),
+                        _ => "-".to_owned(),
+                    };
                     println!(
                         "{:<20} {:<28} {:<11} {:<9} {:<21} {}",
                         s("organization"),
@@ -673,7 +699,7 @@ pub fn security(cmd: SecurityCmd) -> Result<std::process::ExitCode> {
                     println!(
                         "  {} {} {}",
                         a["remove"]["method"].as_str().unwrap_or("POST"),
-                        a["remove"]["path"].as_str().unwrap_or(""),
+                        shown(&a["remove"]["path"]),
                         a["remove"]["body"]
                     );
                 }
@@ -684,5 +710,28 @@ pub fn security(cmd: SecurityCmd) -> Result<std::process::ExitCode> {
                 std::process::ExitCode::from(1)
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An event whose text holds a line break, a complete fake line and the
+    /// codes that hide or reorder what follows stays one marked line.
+    #[test]
+    fn database_text_cannot_leave_its_place_in_an_audit_line() {
+        let fake =
+            "x\n    99  asset.approved  succeeded  asset  ast_1 usr_dr_smith\n\u{1b}[8m\u{9b}8m\u{202e}\r";
+        for field in ["action", "result", "resource_type", "resource_id", "actor"] {
+            let mut e = json!({"seq": 7, "signature_status": "invalid"});
+            e[field] = json!(fake);
+            let line = audit_line(&e);
+            assert!(line.starts_with("INVALID SIGNATURE "), "{line}");
+            assert!(line.contains("usr_dr_smith"));
+            assert!(!line.chars().any(|c| c.is_control() || c == '\u{202e}'));
+        }
+        let ok = audit_line(&json!({"seq": 7, "signature_status": "valid", "actor": "usr_1"}));
+        assert!(ok.starts_with(&" ".repeat(18)), "{ok}");
     }
 }

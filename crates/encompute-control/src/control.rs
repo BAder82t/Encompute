@@ -78,12 +78,56 @@ pub struct Control {
     /// refused (never acknowledged): tolerated by [`Control::enforce`] until
     /// the retry commits them again. Process memory.
     pub refused_negatives: std::sync::Mutex<std::collections::BTreeSet<String>>,
-    /// The newest audit event this process has checked (position, hash):
-    /// the chain must keep it. Process memory, which a database writer
-    /// cannot touch, so it covers events the anchor does not hold yet.
-    pub audit_seen: std::sync::Mutex<(i64, String)>,
+    /// The newest audit event this process has checked: the chain must keep
+    /// it. Process memory, which a database writer cannot touch, so it
+    /// covers events the anchor does not hold yet.
+    pub audit_seen: std::sync::Mutex<AuditSeen>,
     /// The running check of the whole audit chain. Process memory.
     pub audit_recheck: std::sync::Mutex<AuditRecheck>,
+    /// When the background work last got through; `None` until it runs.
+    pub background: std::sync::Mutex<Option<Background>>,
+}
+
+/// Audit events (position, hash) this process checked up to.
+#[derive(Clone)]
+pub struct AuditSeen {
+    last: (i64, String),
+    /// The one before `last`: an event committed while `last` was being
+    /// checked is learned only afterwards, and lies after this one.
+    before: (i64, String),
+}
+
+impl Default for AuditSeen {
+    fn default() -> Self {
+        let genesis = (0, audit::GENESIS.to_owned());
+        Self {
+            last: genesis.clone(),
+            before: genesis,
+        }
+    }
+}
+
+/// When the background thread last completed its work.
+#[derive(Clone, Copy)]
+pub struct Background {
+    /// The last whole round of tasks.
+    pub round: std::time::Instant,
+    /// The last look at the audit chain that came to a result, good or bad.
+    pub audit: std::time::Instant,
+}
+
+/// The background work is stuck when it has not got through for this long:
+/// `/ready` answers 503 then.
+pub const STALLED_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// What bounds the running checks' waits on the database, so that a lock
+/// held or a query slowed down there cannot stop the background thread.
+const AUDIT_TIMEOUT: &str = "SET LOCAL lock_timeout = '10s'; SET LOCAL statement_timeout = '30s'";
+
+/// Runs `f`; a panic in it is an error, not the end of the thread.
+fn caught(f: impl FnOnce() -> Result<()>) -> Result<()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err(Error::new(Code::Remote, "stopped by a panic (see stderr)")))
 }
 
 /// The state of [`Control::recheck_audit`].
@@ -117,6 +161,22 @@ pub fn runtime_rollback(what: &str, detail: impl std::fmt::Display) -> Error {
         format!("{what} STATE ROLLBACK: {detail}. REFUSED: the database no longer extends the state anchor; stop the service, then restore the missing entries or run `encompute-control recover` (see docs/deployment.md)"),
     )
 }
+
+/// Which audit events a recovery keeps without a valid signature.
+struct AuditTerms {
+    /// The last event written before events were signed, and its hash.
+    unsigned_to: i64,
+    unsigned_root: String,
+    /// Whether that rests on the operator's word.
+    confirmed: bool,
+    /// Later ones whose signature was destroyed.
+    lost: audit::Ranges,
+}
+
+/// The ranges of lost signatures the state anchor holds: past this, one
+/// range from the first to the last (a valid signature within it is still
+/// served as valid).
+const MAX_LOST_RANGES: usize = 1000;
 
 /// A recovery that cannot go on with this database: nothing was written.
 fn recovery_refused(detail: impl std::fmt::Display) -> Error {
@@ -263,8 +323,9 @@ impl Control {
             pending_genesis: Default::default(),
             latch: Default::default(),
             refused_negatives: Default::default(),
-            audit_seen: std::sync::Mutex::new((0, audit::GENESIS.into())),
+            audit_seen: Default::default(),
             audit_recheck: Default::default(),
+            background: Default::default(),
         };
         c.ensure_self_registered()?;
         c.verify_state(existed)?;
@@ -301,6 +362,15 @@ impl Control {
     /// The `/metrics` exposition, with the gauges read at scrape time.
     pub fn render_metrics(&self) -> String {
         self.note_anchor_size();
+        if let Some(b) = self.background() {
+            for (name, at) in [
+                ("encompute_background_age_seconds", b.round),
+                ("encompute_audit_check_age_seconds", b.audit),
+            ] {
+                let age = i64::try_from(at.elapsed().as_secs()).unwrap_or(i64::MAX);
+                self.metrics.set(name, "all", age);
+            }
+        }
         self.metrics.render()
     }
 
@@ -416,8 +486,9 @@ impl Control {
             pending_genesis: Default::default(),
             latch: Default::default(),
             refused_negatives: Default::default(),
-            audit_seen: std::sync::Mutex::new((0, audit::GENESIS.into())),
+            audit_seen: Default::default(),
             audit_recheck: Default::default(),
+            background: Default::default(),
         })
     }
 
@@ -461,8 +532,6 @@ impl Control {
     pub fn verify_state(&self, anchor_existed: bool) -> Result<()> {
         let a = self.anchor.snapshot();
         let mut c = self.db.conn()?;
-        // Signatures are checked past the anchored event: the anchored root
-        // covers everything up to it.
         let unsigned_to = match a.audit_unsigned_to {
             Some(n) => n,
             None => audit::last_unsigned(&mut *c)?,
@@ -471,10 +540,11 @@ impl Control {
             &mut *c,
             0,
             audit::GENESIS,
-            Some(&audit::EventKey::new(
-                &self.signer,
-                unsigned_to.max(a.audit_seq),
-            )),
+            Some(
+                &audit::EventKey::new(&self.signer, unsigned_to)
+                    .with_lost(a.audit_signatures_lost.clone()),
+            ),
+            &Default::default(),
         )?;
         if !anchor_existed {
             let spent: i64 = c
@@ -588,8 +658,14 @@ impl Control {
                         .r#ref("previously_anchored", anchored.to_string()),
                     )?;
                 }
-                let cp =
-                    audit::checkpoint_extending(t, &self.signer, a.audit_seq, &a.audit_root, n)?;
+                let cp = audit::checkpoint_extending(
+                    t,
+                    &self.signer,
+                    a.audit_seq,
+                    &a.audit_root,
+                    &audit::EventKey::new(&self.signer, n),
+                    &Default::default(),
+                )?;
                 Ok((n, root, cp))
             })?;
             a.audit_unsigned_to = Some(unsigned_to);
@@ -612,13 +688,26 @@ impl Control {
     /// What checks the audit events' signatures. An anchor without the
     /// position (none is left after start-up) accepts no unsigned event.
     pub fn audit_key(&self) -> audit::EventKey {
-        audit::EventKey::new(
-            &self.signer,
-            self.anchor.with_state(|a| a.audit_unsigned_to).unwrap_or(0),
-        )
+        self.anchor.with_state(|a| self.audit_key_of(a))
     }
 
-    fn audit_seen(&self) -> (i64, String) {
+    fn audit_key_of(&self, a: &crate::anchor::StateAnchor) -> audit::EventKey {
+        audit::EventKey::new(&self.signer, a.audit_unsigned_to.unwrap_or(0))
+            .with_lost(a.audit_signatures_lost.clone())
+    }
+
+    /// Where a check that has to come across all of `written` starts: the
+    /// newest checked event before them.
+    fn audit_base(&self, written: &crate::db::Written) -> (i64, String) {
+        let seen = self.audit_seen();
+        match written.first() {
+            Some((seq, _)) if *seq <= seen.before.0 => AuditSeen::default().last,
+            Some((seq, _)) if *seq <= seen.last.0 => seen.before,
+            _ => seen.last,
+        }
+    }
+
+    fn audit_seen(&self) -> AuditSeen {
         self.audit_seen
             .lock()
             .unwrap_or_else(|p| p.into_inner())
@@ -627,8 +716,8 @@ impl Control {
 
     fn note_audit_seen(&self, seq: i64, hash: String) {
         let mut g = self.audit_seen.lock().unwrap_or_else(|p| p.into_inner());
-        if seq > g.0 {
-            *g = (seq, hash);
+        if seq > g.last.0 {
+            g.before = std::mem::replace(&mut g.last, (seq, hash));
         }
     }
 
@@ -636,14 +725,16 @@ impl Control {
     /// signatures), that the newest one seen then is still there, and that
     /// every event this process committed since is one of them.
     pub fn watch_audit(&self) -> Result<()> {
-        let (seq, root) = self.audit_seen();
         let key = self.audit_key();
         let written = self.db.written();
+        let (from, root) = self.audit_base(&written);
+        let mut must = written.clone();
+        must.insert(self.audit_seen().last);
         let (seq, root) = self.db.tx(|t| {
+            t.batch_execute(AUDIT_TIMEOUT).map_err(db_err)?;
             t.query_one("SELECT seq FROM audit_head WHERE id FOR UPDATE", &[])
                 .map_err(db_err)?;
-            audit::holds_written(t, &written)?;
-            audit::verify_from(t, seq, &root, Some(&key))
+            audit::verify_from(t, from, &root, Some(&key), &must)
         })?;
         self.note_audit_seen(seq, root);
         self.db.forget_written(&written);
@@ -666,10 +757,11 @@ impl Control {
         if !g.pass.running() && g.done.is_some_and(|d| d.elapsed() < RECHECK_EVERY) {
             return Ok(());
         }
-        let r = self
-            .db
-            .conn()
-            .and_then(|mut c| g.pass.step(&mut *c, self.audit_seen(), RECHECK_CHUNKS));
+        let (key, seen) = (self.audit_key(), self.audit_seen().last);
+        let r = self.db.tx(|t| {
+            t.batch_execute(AUDIT_TIMEOUT).map_err(db_err)?;
+            g.pass.step(t, &key, seen.clone(), RECHECK_CHUNKS)
+        });
         match &r {
             Ok(false) => {}
             Ok(true) => {
@@ -711,12 +803,12 @@ impl Control {
     /// forgot are applied again. All of it is audited, then the
     /// anchor is re-signed.
     ///
-    /// Audit events without a signature are accepted only when the anchored
-    /// hash of the last one, or a checkpoint this control plane signed,
-    /// covers them. A backup from before the first start of 0.3.7 may end
+    /// Audit events without a valid signature are accepted only when the
+    /// anchored hash of the last one, or a checkpoint this control plane
+    /// signed, covers them. A backup from before the first start of 0.3.7 may end
     /// after its last checkpoint: `audit_head`, its last event's position
     /// and hash, then has to be given by the operator, who read it from the
-    /// backup.
+    /// backup. Whenever it is given, the chain must hold exactly that event.
     pub fn recover(
         &self,
         operator: &str,
@@ -725,16 +817,6 @@ impl Control {
         let a = self.anchor.snapshot();
         let mut notes = vec![];
         let mut frozen = vec![];
-        // Before anything is written: an event past the unsigned ones that
-        // this control plane did not sign stops the recovery (it is never
-        // signed here to repair it). A chain restored from before the
-        // position was fixed moves it down, so what follows is signed.
-        let (unsigned_to, unsigned_root, confirmed) = self.unsigned_audit(&a, audit_head)?;
-        if a.audit_unsigned_to.is_none() && unsigned_to > 0 {
-            notes.push(format!(
-                "audit chain: events up to {unsigned_to} carry no signature and stay marked as not individually signed"
-            ));
-        }
         {
             let mut c = self.db.conn()?;
             for (asset, cp) in &a.ledgers {
@@ -774,7 +856,20 @@ impl Control {
                 }
             }
         }
-        self.db.tx(|t| {
+        let terms = self.db.tx(|t| {
+            // Checked before anything is written, with the head locked until
+            // the recovery's own events follow what was checked: an event
+            // this control plane did not sign, and nothing covers, stops the
+            // recovery (it is never signed here to repair it). A chain
+            // restored from before events were signed moves the position
+            // down, so what follows is signed.
+            let terms = self.unsigned_audit(t, &a, audit_head)?;
+            if a.audit_unsigned_to.is_none() && terms.unsigned_to > 0 {
+                notes.push(format!(
+                    "audit chain: events up to {} carry no signature and stay marked as not individually signed",
+                    terms.unsigned_to
+                ));
+            }
             for (asset, cp, why) in &frozen {
                 let reason = format!("{why} {} (root {}); frozen by {operator}", cp.seq, cp.root);
                 let updated = t
@@ -838,7 +933,7 @@ impl Control {
                     head
                 ));
             }
-            if confirmed {
+            if terms.confirmed {
                 audit::append(
                     t,
                     &self.signer,
@@ -850,14 +945,38 @@ impl Control {
                         "chain",
                         Outcome::Succeeded,
                     )
-                    .r#ref("unsigned_to", unsigned_to.to_string())
-                    .r#ref("unsigned_root", unsigned_root.clone()),
+                    .r#ref("unsigned_to", terms.unsigned_to.to_string())
+                    .r#ref("unsigned_root", terms.unsigned_root.clone()),
                 )?;
                 notes.push(format!(
-                    "audit chain: the unsigned events up to {unsigned_to} are kept on {operator}'s word that the backup holds them"
+                    "audit chain: the unsigned events up to {} are kept on {operator}'s word that the backup holds them",
+                    terms.unsigned_to
                 ));
             }
-            Ok(())
+            if let (Some((first, _)), Some((_, last))) = (terms.lost.first(), terms.lost.last()) {
+                if terms.lost != a.audit_signatures_lost {
+                    let count: i64 = terms.lost.iter().map(|(x, y)| y - x + 1).sum();
+                    audit::append(
+                        t,
+                        &self.signer,
+                        AuditDraft::new(
+                            operator,
+                            "recovery",
+                            "audit.signatures.lost",
+                            "audit",
+                            "chain",
+                            Outcome::Succeeded,
+                        )
+                        .r#ref("first", first.to_string())
+                        .r#ref("last", last.to_string())
+                        .r#ref("events", count.to_string()),
+                    )?;
+                    notes.push(format!(
+                        "audit chain: the signatures of {count} events from {first} to {last} are missing or damaged; the events are kept, because the state anchor or a signed checkpoint covers them, and are marked signature_lost"
+                    ));
+                }
+            }
+            Ok(terms)
         })?;
         // Revocations the restored database forgot are applied again: the
         // asset is revoked, jobs not yet running fail, the broker is told.
@@ -1072,12 +1191,19 @@ impl Control {
         }
         let (seq, root, ledgers) = {
             let mut c = self.db.conn()?;
-            // Everything written since the check above must be signed too.
+            // Everything written since the check above must be signed too,
+            // and what was checked, or written here, must still be there.
+            let mut must = self.db.written();
+            must.insert((terms.unsigned_to, terms.unsigned_root.clone()));
             let (seq, root) = audit::verify_from(
                 &mut *c,
                 0,
                 audit::GENESIS,
-                Some(&audit::EventKey::new(&self.signer, unsigned_to)),
+                Some(
+                    &audit::EventKey::new(&self.signer, terms.unsigned_to)
+                        .with_lost(terms.lost.clone()),
+                ),
+                &must,
             )?;
             let mut ledgers = a.ledgers.clone();
             for (asset, _, _) in &frozen {
@@ -1090,8 +1216,9 @@ impl Control {
         self.anchor.update(&self.signer, |x| {
             x.audit_seq = seq;
             x.audit_root = root.clone();
-            x.audit_unsigned_to = Some(unsigned_to);
-            x.audit_unsigned_root = Some(unsigned_root.clone());
+            x.audit_unsigned_to = Some(terms.unsigned_to);
+            x.audit_unsigned_root = Some(terms.unsigned_root.clone());
+            x.audit_signatures_lost = terms.lost.clone();
             x.ledgers = ledgers.clone();
             for (asset, _, _) in &frozen {
                 x.frozen.insert(asset.clone());
@@ -1101,55 +1228,92 @@ impl Control {
         Ok(notes)
     }
 
-    /// For a recovery: checks the audit chain and settles which of its events
-    /// may be without a signature, up to which position and hash. True when
-    /// that rests on the operator's word (`audit_head`).
+    /// For a recovery: locks and checks the audit chain, and settles which
+    /// of its events may be without a valid signature.
     fn unsigned_audit(
         &self,
+        t: &mut impl GenericClient,
         a: &crate::anchor::StateAnchor,
         audit_head: Option<&(i64, String)>,
-    ) -> Result<(i64, String, bool)> {
-        let mut c = self.db.conn()?;
-        let n = match a.audit_unsigned_to {
-            Some(n) => n,
-            None => audit::last_unsigned(&mut *c)?,
-        };
-        let holds = audit::hash_at(&mut *c, a.audit_seq)?.as_deref() == Some(&*a.audit_root);
-        let checked_from = if holds { n.max(a.audit_seq) } else { n };
-        let (head, _) = audit::verify_from(
-            &mut *c,
-            0,
-            audit::GENESIS,
-            Some(&audit::EventKey::new(&self.signer, checked_from)),
-        )?;
-        let to = n.min(head);
-        let root = audit::hash_at(&mut *c, to)?.unwrap_or_default();
-        // The chain reaches the last unsigned event: the anchor knows it.
-        if to == n && a.audit_unsigned_root.is_some() {
-            if a.audit_unsigned_root.as_ref() != Some(&root) {
+    ) -> Result<AuditTerms> {
+        t.query_one("SELECT seq FROM audit_head WHERE id FOR UPDATE", &[])
+            .map_err(db_err)?;
+        let checkpoints = audit::signed_checkpoints(t, &self.signer)?;
+        let anchored = (a.audit_seq, a.audit_root.clone());
+        let old_end = a.audit_unsigned_to.zip(a.audit_unsigned_root.clone());
+        let mut want = checkpoints.clone();
+        want.insert(anchored.clone());
+        want.extend(old_end.clone());
+        want.extend(audit_head.cloned());
+        let chain = audit::survey(t, &self.signer, &want)?;
+        let holds = chain.found.contains(&anchored);
+        // The last event a statement signed by this control plane covers.
+        let covered = chain
+            .found
+            .iter()
+            .filter(|e| **e == anchored || checkpoints.contains(e))
+            .map(|(seq, _)| *seq)
+            .max()
+            .unwrap_or(0);
+        let ((to, root), known) = match old_end {
+            // The chain holds the last unsigned event the anchor knows.
+            Some(end) if chain.found.contains(&end) => (end, true),
+            Some((n, _)) if chain.unsigned_end.0 >= n => {
                 return Err(recovery_refused(format!(
                     "the audit events up to {n}, written before events were signed, are not the ones the state anchor covers: they were changed. Restore a backup that holds them unchanged"
                 )));
             }
-            return Ok((to, root, false));
+            // A chain from before that event; or none was fixed yet, and
+            // the chain is as anchored: like the first start.
+            _ => (chain.unsigned_end, a.audit_unsigned_to.is_none() && holds),
+        };
+        // Whatever the operator says the backup ends with is compared with
+        // the chain, also when nothing depends on it.
+        if let Some(said) = audit_head {
+            if !chain.found.contains(said) {
+                return Err(recovery_refused(format!(
+                    "the audit chain does not hold event {} with the hash given with --audit-head (it ends at {}): events are missing or changed, or this is not that backup",
+                    said.0, chain.head.0
+                )));
+            }
+            if let Some((_, last)) = chain.not_signed.last().filter(|(_, b)| *b > said.0) {
+                return Err(recovery_refused(format!(
+                    "--audit-head says the backup ends at audit event {}, but event {last} after it is not signed by this control plane",
+                    said.0
+                )));
+            }
         }
-        // Not signed yet, and as anchored: like the first start.
-        if a.audit_unsigned_to.is_none() && holds {
-            return Ok((to, root, false));
+        let confirmed = !known && covered < to;
+        if confirmed && audit_head.is_none() {
+            return Err(recovery_refused(format!(
+                "the audit events {} to {to} carry no signature, and neither the state anchor nor a signed checkpoint covers them, so nothing shows that they are genuine. Read the last audit event's position and hash from the backup itself (SELECT seq, hash FROM audit_head). Only if they are {to} and {root}, run the recovery again with --audit-head {to}:{root}",
+                covered + 1
+            )));
         }
-        // A chain from before: a checkpoint covers it, or the operator says
-        // it is the backup's.
-        let (covered, _) = audit::last_checkpoint(&mut *c, &self.signer, to)?;
-        if covered == to {
-            return Ok((to, root, false));
+        // Later events without a valid signature: genuine if covered, since
+        // nothing is anchored or signed before the signatures are checked.
+        let mut lost: audit::Ranges = chain
+            .not_signed
+            .into_iter()
+            .filter(|(_, b)| *b > to)
+            .map(|(x, y)| (x.max(to + 1), y))
+            .collect();
+        if let Some((_, last)) = lost.last().filter(|(_, b)| *b > covered) {
+            return Err(recovery_refused(format!(
+                "audit event {last} is not signed by this control plane, and nothing it signed covers the event: this control plane did not write it"
+            )));
         }
-        if audit_head.is_some_and(|(s, h)| *s == to && *h == root) {
-            return Ok((to, root, true));
+        if let (true, Some((x, _)), Some((_, y))) =
+            (lost.len() > MAX_LOST_RANGES, lost.first(), lost.last())
+        {
+            lost = vec![(*x, *y)];
         }
-        Err(recovery_refused(format!(
-            "the audit events {} to {to} carry no signature, and neither the state anchor nor a signed checkpoint covers them, so nothing shows that they are genuine. Read the last audit event's position and hash from the backup itself (SELECT seq, hash FROM audit_head). Only if they are {to} and {root}, run the recovery again with --audit-head {to}:{root}",
-            covered + 1
-        )))
+        Ok(AuditTerms {
+            unsigned_to: to,
+            unsigned_root: root,
+            confirmed,
+            lost,
+        })
     }
 
     /// The spendable ledgers the state anchor holds no checkpoint for: a
@@ -1662,29 +1826,34 @@ impl Control {
     /// the anchor's lock, so two checkpoints never race.
     pub fn checkpoint_audit(&self) -> Result<audit::AuditCheckpoint> {
         let mut out = None;
-        let (seen, seen_hash) = self.audit_seen();
         let written = self.db.written();
+        let base = self.audit_base(&written);
+        let mut must = written;
+        must.insert(self.audit_seen().last);
         let broken = self.lock_recheck().broken.clone();
         self.anchor.try_update(&self.signer, |a| {
+            let anchored = (a.audit_seq, a.audit_root.clone());
+            let from = if anchored.0 < base.0 {
+                &anchored
+            } else {
+                &base
+            };
+            let mut must = must.clone();
+            must.insert(anchored.clone());
             let cp = self
                 .db
                 .tx(|t| {
-                    if audit::hash_at(t, seen)?.as_deref() != Some(seen_hash.as_str()) {
-                        return Err(Error::new(
-                            Code::TrustEvidence,
-                            format!("audit event {seen}, seen before, is missing or differs"),
-                        ));
-                    }
+                    t.batch_execute(AUDIT_TIMEOUT).map_err(db_err)?;
                     if let Some(m) = &broken {
                         return Err(Error::new(Code::TrustEvidence, m.clone()));
                     }
-                    audit::holds_written(t, &written)?;
                     audit::checkpoint_extending(
                         t,
                         &self.signer,
-                        a.audit_seq,
-                        &a.audit_root,
-                        a.audit_unsigned_to.unwrap_or(0),
+                        from.0,
+                        &from.1,
+                        &self.audit_key_of(a),
+                        &must,
                     )
                 })
                 .map_err(|e| {
@@ -1749,63 +1918,105 @@ impl Control {
     /// nonce cleanup, audit checkpoints. Runs until the process exits.
     pub fn run_background(self: &std::sync::Arc<Self>) {
         let me = self.clone();
+        let now = std::time::Instant::now();
+        *me.lock_background() = Some(Background {
+            round: now,
+            audit: now,
+        });
         std::thread::spawn(move || loop {
             me.tick();
             std::thread::sleep(Duration::from_secs(2));
         });
     }
 
+    fn lock_background(&self) -> std::sync::MutexGuard<'_, Option<Background>> {
+        self.background.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// When the background work last got through; `None` when it does not run.
+    pub fn background(&self) -> Option<Background> {
+        *self.lock_background()
+    }
+
+    /// Whether the background work runs but has not got through lately: it
+    /// hangs, or the audit chain cannot be checked.
+    pub fn stalled(&self) -> bool {
+        self.background()
+            .is_some_and(|b| b.round.elapsed().max(b.audit.elapsed()) > STALLED_AFTER)
+    }
+
+    /// One round of the periodic work. A task that fails or panics is
+    /// logged, and the others still run.
     pub fn tick(&self) {
-        let report = |what: &str, r: Result<()>| {
-            if let Err(e) = r {
+        let report = |what: &str, f: &dyn Fn() -> Result<()>| {
+            if let Err(e) = caught(f) {
                 LogLine::new(&self.service_id, "background_error")
                     .field("task", what)
                     .field("error", e.message)
                     .emit();
             }
         };
-        report("health", self.expire_evaluators());
-        report("schedule", self.schedule_pending());
-        report("enforce", self.enforce());
-        report("anchor", self.anchor_pending_genesis());
-        report("anchor", self.sync_anchor());
-        report("outbox", self.deliver_outbox());
-        report(
-            "nonces",
+        report("health", &|| self.expire_evaluators());
+        report("schedule", &|| self.schedule_pending());
+        report("enforce", &|| self.enforce());
+        report("anchor", &|| self.anchor_pending_genesis());
+        report("anchor", &|| self.sync_anchor());
+        report("outbox", &|| self.deliver_outbox());
+        report("nonces", &|| {
             self.db
                 .conn()
                 .and_then(|mut c| crate::authn::prune_nonces(&mut *c))
-                .map(|_| ()),
-        );
-        if let Err(e) = self.watch_audit().and_then(|()| self.recheck_audit()) {
-            if e.code == Code::TrustEvidence {
-                self.rollback_alarm("audit", &e.message);
-            } else {
-                report("audit", Err(e));
+                .map(|_| ())
+        });
+        report("audit", &|| {
+            let r = self.watch_audit().and_then(|()| self.recheck_audit());
+            let found = match &r {
+                Err(e) if e.code == Code::TrustEvidence => {
+                    self.rollback_alarm("audit", &e.message);
+                    true
+                }
+                r => r.is_ok(),
+            };
+            if !found {
+                return r;
             }
+            if let Some(b) = &mut *self.lock_background() {
+                b.audit = std::time::Instant::now();
+            }
+            Ok(())
+        });
+        report("checkpoint", &|| {
+            self.maybe_checkpoint();
+            Ok(())
+        });
+        report("metrics", &|| self.measure());
+        if let Some(b) = &mut *self.lock_background() {
+            b.round = std::time::Instant::now();
         }
-        self.maybe_checkpoint();
+    }
+
+    /// Sets the gauges read from the database.
+    fn measure(&self) -> Result<()> {
         self.note_anchor_size();
-        if let Ok(ids) = self.unanchored_ledgers() {
-            self.metrics
-                .set("encompute_unanchored_ledgers", "all", ids.len() as i64);
-        }
-        if let Ok(mut c) = self.db.conn() {
-            if let Ok(r) = c.query_one(
+        let ids = self.unanchored_ledgers()?;
+        self.metrics
+            .set("encompute_unanchored_ledgers", "all", ids.len() as i64);
+        let mut c = self.db.conn()?;
+        for (gauge, sql) in [
+            (
+                "encompute_queue_depth",
                 "SELECT count(*) FROM jobs WHERE state IN ('authorized', 'queued')",
-                &[],
-            ) {
-                self.metrics.set("encompute_queue_depth", "all", r.get(0));
-            }
-            if let Ok(r) = c.query_one(
+            ),
+            (
+                "encompute_legacy_service_admins",
                 "SELECT count(*) FROM memberships m JOIN service_accounts s ON s.id = m.principal_id
                   WHERE m.role = 'security_admin'",
-                &[],
-            ) {
-                self.metrics
-                    .set("encompute_legacy_service_admins", "all", r.get(0));
-            }
+            ),
+        ] {
+            let r = c.query_one(sql, &[]).map_err(db_err)?;
+            self.metrics.set(gauge, "all", r.get(0));
         }
+        Ok(())
     }
 }
 

@@ -824,9 +824,16 @@ It is not an independent audit.
   The running process checks that every event it wrote is in the chain, goes
   over the whole chain again about once a minute, and refuses an operation
   whose event was not stored. An AI-assisted internal review of the first
-  version of this fix found those last gaps before release.
+  version of this fix found those last gaps before release. A second one found
+  that a view could still keep an event out of the chain, that an unreadable
+  event silenced the running check (also in 0.3.6), that destroyed signatures
+  went unnoticed and blocked recovery, that recovery did not always compare
+  the operator's `--audit-head`, and that `encompute audit list` printed
+  database text unescaped (also in 0.3.6). These are fixed too.
 - Residual: events from before the upgrade cannot be authenticated and are
-  marked. The newest events can be removed while the service is stopped. A
+  marked. A table owner can hide an event from the query that serves auditors
+  only, and can plant one unsigned event after an interrupted first start,
+  which the upgrade steps reveal. The newest events can be removed while the service is stopped. A
   changed event that was already checked is served until the next pass
   reaches it. A valid signature does not say that the operation took effect.
 - Invariant: INV-162 (extended).

@@ -426,7 +426,11 @@ rollback.
 | Edit, delete or reorder audit events up to the last anchored checkpoint | Hash chain, signed checkpoints, anchored root (`audit.rs`) | INV-162 |
 | Plant an audit event the control plane did not write, correctly chained, so that the next checkpoint signs and anchors it (0.3.6 and earlier did not prevent this; ENC-SF-2026-416) | The control plane signs each event with its own key over the service, position, previous hash and whole event. Start-up, checkpoints, the background tick and recovery refuse an unsigned or badly signed event after the anchored one, and never sign one to repair it. The anchor holds the position and hash of the last event written before events were signed (`audit.rs`, `control.rs`) | INV-162; `audit_forgery.rs` |
 | Rewrite the audit events from before 0.3.7, or add to a restored backup of them, and have the operator's recovery accept it | Recovery accepts unsigned events only up to the anchored position and with the anchored hash, or when a signed checkpoint covers them, or when the operator names the backup's last event by position and hash (`control.rs` `unsigned_audit`) | INV-162; `a_recovery_refuses_a_rewritten_old_history`, `a_recovery_refuses_a_backup_filled_up_with_new_events` |
-| Drop, remove or change audit events while the service runs | An operation whose event the database does not store fails. The process remembers every event it wrote until it has checked that the chain holds it, and goes over the whole chain again about once a minute. A mismatch raises the rollback alarm and stops checkpoints | INV-162; `an_operation_whose_event_is_dropped_does_not_happen`, `an_event_removed_before_any_check_is_noticed`, `checked_events_changed_while_running_are_found` |
+| Drop, remove or change audit events while the service runs | An operation whose event the database does not store fails. The process remembers every event it wrote until it has checked that the chain holds it, and goes over the whole chain again about once a minute. A mismatch raises the rollback alarm and stops checkpoints | INV-162; `an_operation_whose_event_is_dropped_does_not_happen`, `an_event_removed_before_any_check_is_noticed`, `an_event_kept_out_of_the_chain_by_a_view_is_noticed`, `checked_events_changed_while_running_are_found` |
+| Silence the running checks: make an event unreadable, slow a query down, hold a lock | An unreadable event is a broken chain. The checks have time limits, a panic ends one task and not the thread, and `/ready` answers 503 when the checks come to no result for five minutes | INV-162; `an_unreadable_event_is_a_broken_chain`, `a_stuck_background_check_makes_the_service_not_ready` |
+| Destroy signatures, so that genuine events look forged and no backup can be recovered | The running pass and every start verify all signatures. Recovery keeps an event whose signature is gone only when the anchor or a signed checkpoint covers it, and marks it | INV-162; `a_destroyed_signature_is_noticed_and_does_not_block_recovery` |
+| Cut or rewrite a restored backup before or while the operator recovers it | Recovery holds the chain's lock from its check to its first event, requires the event named with `--audit-head`, and checks both again before it writes the anchor | INV-162; `a_recovery_holds_the_chain_to_the_audit_head_it_is_given`, `a_history_rewritten_during_a_recovery_is_refused` |
+| Put text into an audit event that looks like another event on the operator's screen | `encompute audit list` escapes control characters and prints the signature's status before any database text | INV-162; `database_text_cannot_leave_its_place_in_an_audit_line` |
 
 **Remaining limits:**
 
@@ -488,6 +492,10 @@ rollback.
 - Removing the newest audit events, after the last anchored checkpoint (one
   every 100 events by default, `ENCOMPUTE_AUDIT_CHECKPOINT_EVERY`), while the
   service is stopped.
+- Someone who owns the database tables can always hide data or stop the
+  service: for example, show auditors fewer events than the control plane
+  checks. What they cannot do undetected is forge an audit event, or undo a
+  confirmed revocation or spend, apart from the cases listed here.
 - Audit events written before 0.3.7: they are not individually signed, and a
   checkpoint over them does not prove who wrote them.
 - The audit event of an operation that was rolled back, copied out of its

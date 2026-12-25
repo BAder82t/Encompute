@@ -33,14 +33,34 @@ internally with AI assistance. No external review has been done.
   trail). An operation whose audit event the database does not store is
   refused. Events after the last checkpoint that are removed while the
   service is stopped are still not detected.
+- **A damaged audit event can no longer silence the background check.** An
+  event that could not be read stopped the check without an alarm, and one
+  with a missing value ended the background thread (scheduling, messages to
+  key brokers and checkpoints with it) while `/ready` still answered 200.
+  Such an event is now a broken chain. A task that panics no longer stops the
+  others, the checks have time limits, and `/ready` answers 503 when they
+  have not come to a result for five minutes. 0.3.6 has this problem.
+- **`encompute audit list` escapes control characters** and prints the
+  signature's status in the first column. A line break or terminal code in a
+  database field could otherwise look like another event. 0.3.6 has this
+  problem.
+- **`recover --audit-head` is always compared with the database**, and what
+  recovery checked cannot change before it writes. A destroyed signature is
+  noticed, and no longer makes later backups unrecoverable.
 
 ### Changed
 
 - `GET /v1/audit` returns a `signature_status` for each event: `valid`,
-  `not_individually_signed` or `invalid`. A negative `after` is refused.
+  `not_individually_signed`, `signature_lost` or `invalid`. A negative `after` is refused.
 - `encompute-control recover` on a backup from before the upgrade may ask for
   `--audit-head POSITION:HASH`, read from the backup itself, when no
   checkpoint covers the backup's last events.
+- `encompute audit list` prints the signature's status first; scripts that
+  split its lines by column have to be adapted.
+- Start-up verifies the signature of every audit event since the upgrade
+  (about 40 seconds for a million events).
+- New metrics: `encompute_background_age_seconds` and
+  `encompute_audit_check_age_seconds`.
 
 ## 0.3.6 (the party-state anchor, native TLS clients and other fixable limitations)
 

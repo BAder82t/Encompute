@@ -281,7 +281,10 @@ refuse both, so there is no way back except restoring the backup of step 2.
    as it stands, and records in the anchor the last event without a signature
    and its hash. It logs `audit_signing_started` and writes the audit event
    `audit.signing.started`, both with `unsigned_to`. Compare that number with
-   the last audit event of the backup of step 2.
+   the last audit event of the backup of step 2. **If this start was
+   interrupted before it logged that line, the comparison is mandatory:** when
+   `unsigned_to` is higher than the backup's last event, someone added events
+   in between. Stop, restore the backup of step 2 and start again.
 5. Older events now show as `not_individually_signed` in `GET /v1/audit` and
    `encompute audit list`. Later ones show as `valid`.
 
@@ -306,6 +309,20 @@ SELECT seq, hash FROM audit_head;
 If they are equal, run `encompute-control recover --operator NAME --audit-head
 POSITION:HASH`. The hash covers every event up to that position. Your
 confirmation is recorded in the audit trail (`audit.unsigned.confirmed`).
+Whenever you give `--audit-head`, the database must hold exactly that event,
+and every event after it must be signed; otherwise `recover` refuses, because
+the restored database is not the backup you named or was cut short. If a
+recovery is interrupted, run the same command again.
+
+**When signatures were destroyed.** Start-up and the running checks verify the
+signature of every event since the upgrade, not only of new ones. If someone
+overwrote or removed the signature of an event the state anchor or a signed
+checkpoint covers, the event itself is still proven by that hash. `recover`
+keeps it, records `audit.signatures.lost` with the positions, and the event is
+served as `signature_lost`. If you have a backup with the signatures, restoring
+that is better. An event without a valid signature that nothing covers is
+always refused. Verifying takes about 40 microseconds an event, so a start
+takes about 40 seconds longer for each million events.
 
 ## Upgrading from 0.3.5 to 0.3.6
 
@@ -827,7 +844,12 @@ whole again, no checkpoint is signed over a broken one. The newest events, after
 the last checkpoint, can still be cut off the end while the service is
 stopped; while it runs it remembers the newest it has checked and every event
 it wrote since. An operation whose event the database does not store is
-refused, and the rollback alarm is raised. Events written
+refused, and the rollback alarm is raised. The same holds when the chain no
+longer ends with the newest event the process committed. An event that cannot
+be read counts as a changed one. `/ready` answers 503 when the background work
+has not completed a round, or has not been able to check the audit chain, for
+five minutes; `encompute_background_age_seconds` and
+`encompute_audit_check_age_seconds` show the two ages. Events written
 before 0.3.7 are not individually signed: a checkpoint over them does not
 prove who wrote them.
 Auditors read their own organization's events
@@ -933,7 +955,9 @@ Every refusal is ENC2605.
 ## Operations
 
 - **Health.** `GET /live` means the process is up. `GET /ready` means it can
-  accept secure work (the database answers). Key brokers serve the same two.
+  accept secure work (the database answers, and the background work and the
+  audit checks came to a result within the last five minutes). Key brokers
+  serve the same two.
 - **Metrics.** `GET /metrics` (Prometheus text format). In production a
   scraper presents `Authorization: Bearer <metrics token>`
   (`ENCOMPUTE_METRICS_TOKEN_FILE`), unless `ENCOMPUTE_METRICS_PUBLIC=true`;
