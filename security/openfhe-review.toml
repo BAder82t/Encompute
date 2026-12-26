@@ -65,3 +65,9 @@ id = "openfhe-development#1416/#1428, #1418, #1407/#1420, #1365, #1453/#1430/#14
 applies = false
 summary = "BGV with a plaintext modulus t >= 2^32 truncated to 32 bits; BGV FIXEDAUTO producing a 61-bit modulus at t near 2^32; BFV relinearization dropping levels too early; CKKS bootstrapping with a uniform ternary secret; FirstPrime/NextPrime returning a prime above MAX_MODULUS_SIZE. All give wrong decryptions, not disclosure."
 note = "Encompute's BGV uses t = 65537 (crates/encompute-openfhe/cpp/common.h), it uses no BFV, and CKKS bootstrapping is not supported (crates/encompute-ckks/src/params.rs). The FirstPrime case needs a 60-bit request with a large cyclotomic order; its effect would be wrong results, which the release check's workspace and OpenFHE tests would show for the parameter range they cover."
+
+[[upstream]]
+id = "openfhe-development#1339 (fixed by #1353), in v1.6.0"
+applies = false
+summary = "CKKS EvalMultMutable(a, a), with one ciphertext as both arguments, rescales it twice under some scaling modes: decryption fails, or a later use of the ciphertext gives a wrong result without an error. A wrong result, not disclosure."
+note = "The pinned v1.5.1 has the defect, and Encompute does not reach it: its C++ calls EvalMult only, which works on copies of both operands, and none of OpenFHE's Mutable functions. Tested 2026-12-26 against the pinned build: the issue's own case fails with EvalMultMutable under FLEXIBLEAUTOEXT and is right with EvalMult under every scaling mode tried (FIXEDMANUAL, FIXEDAUTO, FLEXIBLEAUTO, FLEXIBLEAUTOEXT). Regression test: crates/encompute-openfhe-client/tests/same_operand.rs squares one ciphertext on CKKS and BGV through Encompute's own calls, and refuses any use of a Mutable function."
