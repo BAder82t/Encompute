@@ -1861,3 +1861,186 @@ fn events_of(url: &str, action: &str) -> i64 {
         .unwrap()
         .get(0)
 }
+
+/// The database is still as 0.3.6 left it, with an asset that only its row
+/// showed as revoked, and the recovery of 0.3.7 is the first thing that runs:
+/// it names the asset too, and no key broker is told.
+#[test]
+fn a_recovery_before_the_first_start_revokes_nothing_nobody_revoked() {
+    for status in ["active", "revoked"] {
+        for lost in [false, true] {
+            let Some((w, n)) = with_the_broker_up() else {
+                return;
+            };
+            let model = w.model_b.clone();
+            let url = w.t.env0.url.clone();
+            let user: String = sql(&url)
+                .query_one(
+                    "SELECT id FROM users WHERE status = 'active' ORDER BY created_at DESC LIMIT 1",
+                    &[],
+                )
+                .unwrap()
+                .get(0);
+            w.t.control.checkpoint_audit().unwrap();
+            let mut notes = vec![];
+            let w = stopped(w, n, |env0| {
+                as_0_3_6(env0);
+                let signer = ServiceSigner::from_seed("control-plane", &env0.seed).unwrap();
+                let store =
+                    encompute_control::anchor::DirAnchor::new(env0.anchor_dir.clone()).unwrap();
+                let (a, _) =
+                    encompute_control::anchor::Anchor::open(Box::new(store), &signer).unwrap();
+                a.update(&signer, |a| {
+                    a.revoked.insert(model.clone());
+                    // Makes the start fail when the row shows the asset as
+                    // revoked.
+                    a.disabled_users.insert(user.clone());
+                })
+                .unwrap();
+                show_as(&url, &model, status);
+                if lost {
+                    let last: i64 = sql(&url)
+                        .query_one("SELECT seq FROM audit_head", &[])
+                        .unwrap()
+                        .get(0);
+                    cut_from(&url, last);
+                }
+                assert!(env0.start().is_err());
+                // The operator read it from the backup: this end of the chain
+                // is not anchored when events were lost.
+                let r = sql(&url)
+                    .query_one("SELECT seq, hash FROM audit_head", &[])
+                    .unwrap();
+                notes = try_recovery_with(env0, Some(&(r.get(0), r.get(1)))).unwrap();
+            });
+            w.t.control.tick();
+            long_waiting(&w.t);
+            w.t.control.tick();
+            assert_eq!(n.received().len(), 0, "{status} {lost}: {notes:?}");
+            assert!(
+                notes
+                    .iter()
+                    .any(|x| x.contains(&model) && x.contains("no audit event")),
+                "{status} {lost}: {notes:?}"
+            );
+            let marked =
+                w.t.control
+                    .anchor
+                    .snapshot()
+                    .revoked_unrecorded
+                    .contains(&model);
+            // With events lost, it may have been a real one: an operator looks.
+            assert_eq!(marked, !lost, "{status}");
+            if lost {
+                if status == "active" {
+                    assert_eq!(warnings(&w.t), json!(["key_revocation_undelivered"]));
+                }
+                continue;
+            }
+            revoke(&w);
+            w.t.control.tick();
+            assert_eq!(n.received().len(), 1, "{status}: the owner's own");
+        }
+    }
+}
+
+/// However many messages are held back for a key broker, one that can be sent
+/// is; and the held ones are when nothing holds them back any more.
+#[test]
+fn held_messages_do_not_keep_others_from_the_broker() {
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    let ids: Vec<String> = (0..=100)
+        .map(|i| {
+            let v = w.t.ok(
+                &w.b_owner,
+                "POST",
+                "/v1/assets",
+                Some(json!({"organization": "modelco", "kind": "model", "name": format!("part-{i}"),
+                            "digest": format!("{i:064x}"),
+                            "key_ref": {"broker": "keybroker-modelco", "provider": "openbao-transit",
+                                        "key_ref": "shared", "key_version": 1}})),
+            );
+            v["id"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    let revoke_one = |id: &str| {
+        w.t.ok(&w.b_owner, "POST", &format!("/v1/assets/{id}/revoke"), None);
+    };
+    for id in &ids[1..] {
+        revoke_one(id);
+    }
+    w.t.control.tick();
+    assert_eq!(n.received().len(), 0);
+    revoke_one(&w.model_b);
+    w.t.control.tick();
+    assert_eq!(n.received().len(), 1, "the one with a key of its own");
+    revoke_one(&ids[0]);
+    for _ in 0..4 {
+        w.t.control.tick();
+    }
+    assert_eq!(n.received().len(), 102);
+}
+
+/// A recovery that lost events left a revocation to an operator. A second
+/// one, that loses none and applies it again, does so too.
+#[test]
+fn a_second_recovery_leaves_the_key_to_an_operator_too() {
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    let url = w.t.env0.url.clone();
+    let model = w.model_b.clone();
+    revoke(&w);
+    w.t.control.tick();
+    assert_eq!(n.received().len(), 1);
+    let sent = first(&url, "key.revocation.sent");
+    let w = stopped(w, n, |env0| {
+        cut_from(&url, sent);
+        run_recovery(env0);
+    });
+    w.t.control.tick();
+    let mut notes = vec![];
+    let w = stopped(w, n, |env0| {
+        show_as(&url, &model, "active");
+        assert!(env0.start().is_err());
+        notes = run_recovery(env0);
+    });
+    w.t.control.tick();
+    assert_eq!(n.received().len(), 1, "{notes:?}");
+    assert!(
+        notes
+            .iter()
+            .any(|x| x.contains(&model) && x.contains("resolve-revocation")),
+        "{notes:?}"
+    );
+    long_waiting(&w.t);
+    w.t.control.tick();
+    assert_eq!(warnings(&w.t), json!(["key_revocation_undelivered"]));
+}
+
+/// An asset that only its row shows as revoked is named in the log once it
+/// has been for a minute; one that its owner revoked is not.
+#[test]
+fn an_asset_revoked_by_its_row_only_is_named() {
+    let Some((w, _)) = with_the_broker_up() else {
+        return;
+    };
+    let other = w.t.ok(
+        &w.b_owner,
+        "POST",
+        "/v1/assets",
+        Some(json!({"organization": "modelco", "kind": "model", "name": "other", "digest": "e".repeat(64)})),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    revoke(&w);
+    show_as(&w.t.env0.url, &other, "revoked");
+    w.t.control.tick();
+    assert!(w.t.control.unrecorded_named().is_empty());
+    w.t.control.unrecorded_waited();
+    w.t.control.tick();
+    assert_eq!(w.t.control.unrecorded_named(), [other]);
+}

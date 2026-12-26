@@ -262,8 +262,14 @@ encrypted assets
   releases the key to a workload that meets the asset's release policy. Look
   at the alarm that names it (see "Operations") and, if the message cannot be
   delivered, stop the broker, revoke the key in its own state with
-  `encompute keys broker revoke --asset ASSET`, and start it again. The broker
-  is told only once the revocation is in the state anchor. Revocations for an
+  `encompute keys broker revoke --asset KEY --version N`, and start it again.
+  `KEY` and `N` are the `key_ref` and `key_version` the asset was registered
+  with (`SELECT key_ref FROM assets WHERE id = '...'`; the log line
+  `key_revocation_held` names them too). **Always give `--version`:** without it
+  the command revokes the current version, which may be the one that replaced
+  the old one. Run it once for each version that is to go. If another active
+  asset uses the same version, do not: the key can go only with that asset. The
+  broker is told only once the revocation is in the state anchor. Revocations for an
   asset go only to a key broker of the platform or of the asset's
   organization.
 - **Failures.** A provider that is unavailable, disabled, refuses the
@@ -304,10 +310,12 @@ refuse both, so there is no way back except restoring the backup of step 2.
 
    0.3.6 made no message at all when the broker had no address, or its service
    account was disabled, at the moment of the revocation. 0.3.7 cannot send
-   those either. List them, and revoke each key in the broker's own state:
+   those either. List them, and revoke each key in the broker's own state (see
+   "Revocation" above for the command):
 
    ```sql
-   SELECT a.id, a.key_ref->>'broker' AS broker, a.key_ref->>'key_ref' AS key
+   SELECT a.id, a.key_ref->>'broker' AS broker, a.key_ref->>'key_ref' AS key,
+          a.key_ref->>'key_version' AS version
      FROM assets a
     WHERE a.status = 'revoked' AND a.key_ref->>'broker' IS NOT NULL
       AND NOT EXISTS (SELECT 1 FROM outbox o
@@ -799,14 +807,19 @@ fail, and its key broker is told again. The asset is also revoked again when it
 is still shown as revoked but the audit events that say its key broker waits
 were lost. When any audit events were lost, no key broker is told: a key may
 have been replaced since, and the event that says so may be among them. The
+same holds for a revocation that a later recovery applies again. The
 command names each asset and the message that waits. Check the key in the broker,
-revoke it there if it is still the old one, and run `encompute-control
+revoke the asset's version there unless another asset still uses it (see
+"Revocation" under the key broker), and run `encompute-control
 resolve-revocation` with that message. For an asset revoked before 0.3.7 nobody
 can tell whether its key broker was told: the command names it, and you check
 its key in the key broker. It also names a revoked asset that the
 database no longer holds. An asset that only its row showed as revoked, with no
 audit event that says so, stays unusable, but its key broker is not told: the
-command names it, and if its owner did revoke it, they revoke it again. Disabled service accounts and users
+command names it, and if its owner did revoke it, they revoke it again. This
+also holds when `recover` is the first command of 0.3.7 that runs on a database
+of 0.3.6. While the service runs, the log line `revocations_without_record`
+names such an asset after about a minute, and once more after each restart. Disabled service accounts and users
 are disabled again, and cancelled or failed jobs end again (never run
 twice). Withdrawn asset approvals are withdrawn again, organizations
 that left a project are removed from it again, and removed roles are
@@ -1051,7 +1064,8 @@ Every refusal is ENC2605.
     If the list does not show one, someone deleted it from the database. One with
     an empty `url` was made while the key broker had no address or its service
     account was disabled; it is sent once an active account has one. The log line
-    `key_revocation_held` says why a message is not sent: another asset uses the
+    `key_revocation_held` says why a message is not sent, once an hour for
+    each: another asset uses the
     same key, which the message would destroy too, a recovery lost audit events,
     or the address in the outbox
     is not the one the broker had when the asset was revoked: someone changed
@@ -1060,7 +1074,8 @@ Every refusal is ENC2605.
     event `key.revocation.waiting` with `key_changed` names the asset. Before
     you move a key broker to another address, let it take what waits for it; a
     waiting revocation is sent to the old address only. When the message cannot or must not be
-    delivered, revoke the old key in the broker's own state, then run
+    delivered, revoke the old version of the key in the broker's own state (with
+    `--version`, see "Revocation"), then run
     `encompute-control resolve-revocation --operator NAME --message ID`. The
     decision is recorded in the audit trail. Do the same for a broker you retired
     for good: disabling its service account does not end the warning. A message

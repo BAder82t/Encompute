@@ -70,8 +70,8 @@ internally with AI assistance. No external review has been done.
   (ENC-SF-2026-418).** Someone who can write to the database could mark an asset
   as revoked. The state anchor took that over, and `encompute-control recover`
   then sent the key broker a signed revocation. Now the anchor marks such an
-  asset, it stays unusable, and `recover` names it instead. The first start of
-  0.3.7 logs `revocations_without_record` when it finds one. 0.3.0-rc.4 to 0.3.6
+  asset, it stays unusable, and `recover` names it instead. The log line
+  `revocations_without_record` names it too. 0.3.0-rc.4 to 0.3.6
   have this problem.
 - **A slow query on the audit events no longer blocks requests.** The check
   that signs a checkpoint used to hold the state anchor's lock while it read
@@ -81,6 +81,11 @@ internally with AI assistance. No external review has been done.
   work.** Each of its messages used to cost a timeout of 30 seconds, one after
   another. A message in the outbox that cannot be read no longer stops the
   others either.
+- **Two control planes that share an anchor file no longer damage it.** When an
+  old process still ran while a new one started, both could write the file at
+  once: it could become unreadable, which stops the control plane, or lose an
+  update. The file is now locked while it is written. An anchor kept in OpenBao
+  is not affected. 0.3.6 has this problem.
 - **A lock held in the database fails an operation after ten seconds,** and a
   slow statement after 30, instead of blocking it for as long as they last.
 - **`encompute audit list` escapes control characters** and prints the

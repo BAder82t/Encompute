@@ -27,6 +27,8 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 /// anew.
 pub(crate) const VALID_FOR: u64 = 7 * 24 * 3600;
 const RENEW_BEFORE: u64 = 3600;
+/// How often the log says again why a message is held back.
+const SAY_AGAIN: Duration = Duration::from_secs(3600);
 
 /// What failed lately. Process memory.
 #[derive(Default)]
@@ -39,6 +41,18 @@ pub struct Deliveries {
     /// What a recipient took, by outbox row, until the database has stored
     /// that it did.
     unrecorded: BTreeMap<String, Taken>,
+    /// The revocations that wait and were passed over, not sent.
+    passed: BTreeMap<String, Passed>,
+}
+
+/// A message that was passed over.
+struct Passed {
+    /// When it was last looked at: the next round looks at the others first,
+    /// so that no number of them keeps one that can be sent from being read.
+    looked: Instant,
+    /// Why, and when the log last said so.
+    why: String,
+    said: Instant,
 }
 
 /// A message its recipient took.
@@ -67,6 +81,11 @@ pub(crate) struct Waiting {
 }
 
 impl Waiting {
+    /// Whether a recovery left it to an operator.
+    pub(crate) fn is_held(&self) -> bool {
+        self.held
+    }
+
     /// As the audit event `e` says.
     pub(crate) fn of(e: &AuditEvent) -> Self {
         Self {
@@ -110,6 +129,40 @@ impl Deliveries {
     fn sent(&mut self, url: &str, message: &str) {
         self.recipients.remove(url);
         self.messages.remove(message);
+        self.passed.remove(message);
+    }
+
+    /// Notes that a message was passed over; whether the log is to say so.
+    fn passed_over(&mut self, message: &str, why: &str) -> bool {
+        let t = Instant::now();
+        let p = self.passed.entry(message.to_owned());
+        let first = matches!(p, std::collections::btree_map::Entry::Vacant(_));
+        let p = p.or_insert_with(|| Passed {
+            looked: t,
+            why: why.to_owned(),
+            said: t,
+        });
+        p.looked = t;
+        let say = first || p.why != why || t.duration_since(p.said) > SAY_AGAIN;
+        if say {
+            p.why = why.to_owned();
+            p.said = t;
+        }
+        say
+    }
+
+    /// The messages passed over, the one looked at longest ago first; only
+    /// those that still wait are kept.
+    fn passed_in_order(&mut self, waiting: &[String]) -> Vec<String> {
+        self.passed
+            .retain(|id, _| waiting.binary_search(id).is_ok());
+        let mut ids: Vec<(Instant, String)> = self
+            .passed
+            .iter()
+            .map(|(id, p)| (p.looked, id.clone()))
+            .collect();
+        ids.sort();
+        ids.into_iter().map(|(_, id)| id).collect()
     }
 }
 
@@ -144,6 +197,9 @@ impl Registered {
 
 const REGISTERED: &str = "asset.registered";
 const REVOKED: &str = "asset.revoked";
+const GAP: &str = "audit.gap.recorded";
+/// Why a recovery revokes an asset again.
+pub(crate) const REAPPLIED: &str = "anchored_revocation_reapplied";
 
 /// Which revocations wait for their key broker, by message ID, as the signed
 /// audit events say: the outbox is only a table, in which a message can be
@@ -163,6 +219,9 @@ pub struct Revocations {
     revoked_before: BTreeSet<String>,
     /// The assets a signed event names a revocation's message for.
     told: BTreeSet<String>,
+    /// Whether a recovery lost events, at any time: an asset that uses a
+    /// revoked key now may have been registered in one of them.
+    gap: bool,
 }
 
 impl Revocations {
@@ -194,6 +253,7 @@ impl Revocations {
     /// Takes in an event of the checked chain; oldest first, again and again
     /// if need be.
     pub fn see(&mut self, e: &AuditEvent) {
+        self.gap |= e.action == GAP;
         if e.action == REVOKED {
             self.revoked.insert(e.resource_id.clone());
         } else {
@@ -244,6 +304,11 @@ impl Revocations {
         if let Some((id, w)) = waits.filter(|(id, _)| !self.done.contains(id)) {
             self.waiting.insert(id, w);
         }
+    }
+
+    /// Whether a recovery lost events, at any time.
+    pub(crate) fn has_gap(&self) -> bool {
+        self.gap
     }
 
     /// The assets a signed event says were revoked.
@@ -344,7 +409,7 @@ impl Control {
     /// pauses after it, so it does not hold up the others. A message that
     /// cannot be read, that this control plane did not sign, that was
     /// delivered before, or that would destroy another asset's key, is passed
-    /// over.
+    /// over, and the next round looks at the others first.
     /// First what was taken before and could not be recorded.
     pub fn deliver_outbox(&self) -> Result<()> {
         let began = Instant::now();
@@ -369,6 +434,7 @@ impl Control {
         // A broker whose address was not known when the asset was revoked: the
         // one it has now.
         let waiting: Vec<String> = self.revocations().waiting.keys().cloned().collect();
+        let passed = self.deliveries().passed_in_order(&waiting);
         let rows = self
             .db
             .conn()?
@@ -376,7 +442,8 @@ impl Control {
                 "SELECT message_id, url, envelope FROM (
                      SELECT message_id, to_url AS url, envelope, attempts, created_at,
                             row_number() OVER (PARTITION BY to_url
-                                ORDER BY message_id = ANY($2) DESC, attempts, created_at) AS n
+                                ORDER BY message_id = ANY($2) DESC, p.at NULLS FIRST,
+                                         attempts, created_at) AS n
                        FROM (SELECT x.*, CASE WHEN x.url <> '' THEN x.url ELSE
                                  (SELECT s.url FROM service_accounts s
                                    WHERE s.id = x.recipient AND s.kind = 'keybroker'
@@ -385,9 +452,11 @@ impl Control {
                                           OR s.organization_id = x.envelope->>'organization'))
                                  END AS to_url
                                FROM outbox x WHERE x.delivered_at IS NULL) y
+                       LEFT JOIN unnest($3::text[]) WITH ORDINALITY AS p (id, at)
+                         ON p.id = y.message_id
                       WHERE to_url IS NOT NULL) o
                   WHERE n <= $1 ORDER BY attempts, created_at",
-                &[&PER_RECIPIENT, &waiting],
+                &[&PER_RECIPIENT, &waiting, &passed],
             )
             .map_err(db_err)?;
         // By recipient, the one with the least tried and oldest message first.
@@ -465,6 +534,24 @@ impl Control {
                 .emit();
             Ok(None)
         };
+        // Said once an hour: a held message may wait for long.
+        let hold = |asset: &str, other: Option<String>, why: &str| {
+            if self.deliveries().passed_over(id, why) {
+                let mut l = LogLine::new(&self.service_id, "key_revocation_held")
+                    .id("message", Some(id))
+                    .field("asset", asset)
+                    .field("key", m.payload["key_ref"].as_str().unwrap_or(""))
+                    .field(
+                        "key_version",
+                        m.payload["key_version"].as_u64().unwrap_or(0),
+                    );
+                if let Some(o) = other {
+                    l = l.field("other_asset", o);
+                }
+                l.field("action", why).emit();
+            }
+            Ok(None)
+        };
         let signed = open(
             &m,
             &self.signer.public_key_hex(),
@@ -488,15 +575,11 @@ impl Control {
             }
             let known = self.revocations().waiting.get(&m.message_id).cloned();
             if known.as_ref().is_some_and(|w| w.held) {
-                LogLine::new(&self.service_id, "key_revocation_held")
-                    .id("message", Some(id))
-                    .field("asset", asset)
-                    .field(
-                        "action",
-                        "a recovery lost audit events, so nothing shows whether this key was replaced since: check the key in the broker, revoke it there if it is still the old one, then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
-                    )
-                    .emit();
-                return Ok(None);
+                return hold(
+                    asset,
+                    None,
+                    "a recovery lost audit events, so nothing shows whether this key was replaced since: check the key in the broker, revoke this version there (`encompute keys broker revoke --asset KEY --version N`) unless an asset still uses it, then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                );
             }
             // Where the signed event says; without an address then, the one
             // the broker's account has now, whatever the row says.
@@ -505,27 +588,18 @@ impl Control {
                 None => self.broker_address(&m)?.as_deref().map(address_hash),
             };
             if address != Some(address_hash(url)) {
-                LogLine::new(&self.service_id, "key_revocation_held")
-                    .id("message", Some(id))
-                    .field("asset", asset)
-                    .field(
-                        "action",
-                        "its address in the outbox is not the one the key broker had when the asset was revoked: nothing is sent there. Someone changed it, or the broker moved. Put the address back, or revoke the key in the broker itself and run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
-                    )
-                    .emit();
-                return Ok(None);
+                return hold(
+                    asset,
+                    None,
+                    "its address in the outbox is not the one the key broker had when the asset was revoked: nothing is sent there. Someone changed it, or the broker moved. Put the address back, or revoke the key in the broker itself and run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                );
             }
             if let Some(other) = self.other_asset(&m, recorded)? {
-                LogLine::new(&self.service_id, "key_revocation_held")
-                    .id("message", Some(id))
-                    .field("asset", asset)
-                    .field("other_asset", other)
-                    .field(
-                        "action",
-                        "the broker revokes every version of a key, and another active asset uses the same one: revoke that asset too, or revoke the one version in the broker by hand and run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
-                    )
-                    .emit();
-                return Ok(None);
+                return hold(
+                    asset,
+                    Some(other),
+                    "the broker revokes every version of a key, and another active asset uses the same one. If that asset uses the same version, revoke it too: nothing else can be done before. If it uses another version, revoke only this one in the broker (`encompute keys broker revoke --asset KEY --version N`) and run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                );
             }
         }
         let taken = Taken {
@@ -705,10 +779,9 @@ impl Control {
             .revocations()
             .waiting
             .iter()
-            .filter(|(_, w)| !w.held)
             .map(|(id, w)| (id.clone(), w.clone()))
             .collect();
-        for (message, w) in &waiting {
+        for (message, w) in waiting.iter().filter(|(_, w)| !w.held) {
             self.db.tx(|t| {
                 let mut d = AuditDraft::new(
                     operator,

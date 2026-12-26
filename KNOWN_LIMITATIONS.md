@@ -135,8 +135,8 @@ every form of database-administrator compromise:
   comes from the database as it stands.
 - **While two active assets use the same key, revoking one of them does not
   revoke the key.** The control plane refuses the revoked asset at once, but its
-  key stays in the broker until the other asset is revoked too, or an operator
-  revokes the one version there. Give a replacement a key name of its own.
+  key stays in the broker until the other asset is revoked too. If the two use
+  different versions of it, an operator can revoke the one version there. Give a replacement a key name of its own.
 - **The control plane cannot tell who took a revocation.** It sends the message
   to the address the key broker's service account has when the asset is
   revoked, and any answer that is not an error counts as delivered. A broker
@@ -165,11 +165,15 @@ every form of database-administrator compromise:
 - **After a recovery that lost audit events, an operator has to finish the
   revocations that wait.** The lost events may include the registration of an
   asset that uses the same key now, so no waiting revocation is sent to a key
-  broker any more. `recover` names each one and `/ready` lists the warning.
+  broker any more, nor one that a later recovery applies again. `recover` names
+  each one and `/ready` lists the warning.
 - **A revocation that no audit event mentions is not sent to a key broker.** An
   asset that only its database row shows as revoked stays unusable, because the
-  row may have been changed by someone else or its event lost. The first start
-  of 0.3.7 and `recover` name such assets. An owner who did revoke one revokes it
+  row may have been changed by someone else or its event lost. `recover` names
+  such assets, and so does the log line `revocations_without_record`, about a
+  minute after the row changed. `/ready` does not. A revocation made just before
+  0.3.6 stopped, which its state anchor did not take over any more, counts as
+  such a one too. An owner who did revoke one revokes it
   again, and the broker is told. When someone who could write to the database
   before the upgrade both planted an event and changed the row, the control
   plane takes the revocation for genuine and says nothing.

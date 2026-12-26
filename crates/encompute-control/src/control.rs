@@ -95,6 +95,9 @@ pub struct Control {
     pub failing: std::sync::Mutex<std::collections::BTreeMap<String, std::time::Instant>>,
     /// The recipients messages did not reach. Process memory.
     pub deliveries: std::sync::Mutex<crate::ops::Deliveries>,
+    /// The assets that only their row shows as revoked: since when, or `None`
+    /// once the log named them.
+    unrecorded: std::sync::Mutex<std::collections::BTreeMap<String, Option<std::time::Instant>>>,
     /// A revocation has not reached its key broker for [`STALLED_AFTER`].
     pub undelivered: std::sync::atomic::AtomicBool,
     /// Which revocations wait for their key broker, as the signed audit
@@ -146,6 +149,9 @@ pub struct Background {
 /// The background work is stuck when it has not got through for this long:
 /// `/ready` answers 503 then.
 pub const STALLED_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
+/// How long an asset is shown as revoked by its row only before the log names
+/// it.
+const UNRECORDED_AFTER: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A look at the newest audit events reads a few rows: one that takes longer
 /// than this is held up in the database, and operations wait meanwhile.
@@ -370,6 +376,7 @@ impl Control {
             audit_alarmed: Default::default(),
             failing: Default::default(),
             deliveries: Default::default(),
+            unrecorded: Default::default(),
             undelivered: Default::default(),
             revocations: Default::default(),
             suppressed: Default::default(),
@@ -542,6 +549,7 @@ impl Control {
             audit_alarmed: Default::default(),
             failing: Default::default(),
             deliveries: Default::default(),
+            unrecorded: Default::default(),
             undelivered: Default::default(),
             revocations: Default::default(),
             suppressed: Default::default(),
@@ -795,17 +803,66 @@ impl Control {
             .field("unsigned_root", root)
             .field("previously_anchored", anchored)
             .emit();
-        if !unrecorded.is_empty() {
-            LogLine::new(&self.service_id, "revocations_without_record")
-                .field("assets", unrecorded.join(","))
-                .field(
-                    "action",
-                    "the database shows these assets as revoked, but no audit event says that anyone revoked them: ask their owners. An owner who did revokes the asset again, and its key broker is told",
-                )
-                .emit();
-        }
+        self.say_unrecorded(unrecorded);
         // Looks at the events just written.
         self.watch_audit()
+    }
+
+    /// Names assets that only their row shows as revoked, each once.
+    fn say_unrecorded(&self, assets: Vec<String>) {
+        if assets.is_empty() {
+            return;
+        }
+        LogLine::new(&self.service_id, "revocations_without_record")
+            .field("assets", assets.join(","))
+            .field(
+                "action",
+                "the database shows these assets as revoked, but no signed or anchored audit event says that anyone revoked them: ask their owners. An owner who did revokes the asset again, and its key broker is told",
+            )
+            .emit();
+        let mut seen = self.unrecorded.lock().unwrap_or_else(|p| p.into_inner());
+        seen.extend(assets.into_iter().map(|x| (x, None)));
+    }
+
+    /// Names the assets marked in the anchor as revoked by their row only,
+    /// once they have been for a minute: another process may have revoked one
+    /// a moment ago, and its event is not read yet.
+    fn watch_unrecorded(&self) {
+        let marked = self.anchor.with_state(|a| a.revoked_unrecorded.clone());
+        let now = std::time::Instant::now();
+        let due: Vec<String> = {
+            let mut seen = self.unrecorded.lock().unwrap_or_else(|p| p.into_inner());
+            seen.retain(|x, _| marked.contains(x));
+            for x in marked {
+                seen.entry(x).or_insert(Some(now));
+            }
+            let late = |t: &std::time::Instant| now.duration_since(*t) >= UNRECORDED_AFTER;
+            seen.iter()
+                .filter(|(_, since)| since.as_ref().is_some_and(late))
+                .map(|(x, _)| x.clone())
+                .collect()
+        };
+        self.say_unrecorded(due);
+    }
+
+    /// The assets already named by the log line `revocations_without_record`
+    /// (tests).
+    #[doc(hidden)]
+    pub fn unrecorded_named(&self) -> Vec<String> {
+        let seen = self.unrecorded.lock().unwrap_or_else(|p| p.into_inner());
+        seen.iter()
+            .filter(|(_, since)| since.is_none())
+            .map(|(x, _)| x.clone())
+            .collect()
+    }
+
+    /// Those not yet named have been marked for a minute longer (tests).
+    #[doc(hidden)]
+    pub fn unrecorded_waited(&self) {
+        let mut seen = self.unrecorded.lock().unwrap_or_else(|p| p.into_inner());
+        for t in seen.values_mut().flatten() {
+            *t = t.checked_sub(UNRECORDED_AFTER).unwrap_or(*t);
+        }
     }
 
     /// The first signed event after unsigned ones, unless it is there: it says
@@ -1024,7 +1081,7 @@ impl Control {
         operator: &str,
         audit_head: Option<&(i64, String)>,
     ) -> Result<Vec<String>> {
-        let a = self.anchor.snapshot();
+        let mut a = self.anchor.snapshot();
         let mut notes = vec![];
         let mut frozen = vec![];
         {
@@ -1220,8 +1277,27 @@ impl Control {
         // event says any more that its key broker is to be told.
         // One that only a row of the database showed is not: nobody is known to
         // have revoked the asset, and a key broker destroys the key for good.
+        // An anchor from before 0.3.7 does not say which those are (its first
+        // start works that out, and may not have come yet): the events do,
+        // unless some were lost. Then nothing is sent, and an operator asks.
+        if a.audit_unsigned_to.is_none() {
+            let unmentioned: Vec<String> = {
+                let known = self.revocations();
+                let r = a.revoked.iter().filter(|x| !known.mentions(x));
+                r.cloned().collect()
+            };
+            if !terms.rewound {
+                a.revoked_unrecorded.extend(unmentioned);
+            } else if !unmentioned.is_empty() {
+                notes.push(format!(
+                    "revoked in the state anchor, but no audit event that is left says that anyone revoked them; ask their owners before you revoke a key in a key broker: {}",
+                    unmentioned.join(", ")
+                ));
+            }
+        }
         let recorded = a.recorded_revocations();
         let mut gone: Vec<&str> = vec![];
+        let mut held: Vec<String> = vec![];
         for asset in &a.revoked {
             let mut again = None;
             self.db.tx(|t| {
@@ -1254,8 +1330,13 @@ impl Control {
                             .org(&row.organization),
                         )?;
                     }
+                    let why = if self.revocations().mentions(asset) {
+                        "only an audit event from before events were signed, which the state anchor did not confirm, says that anyone revoked it"
+                    } else {
+                        "no audit event says that anyone revoked it"
+                    };
                     notes.push(format!(
-                        "asset {asset}: shown as revoked before, but no audit event says that anyone revoked it; it stays unusable, and its key broker was not told. If its owner did revoke it, they revoke it again"
+                        "asset {asset}: shown as revoked before, but {why}; it stays unusable, and its key broker was not told. If its owner did revoke it, they revoke it again"
                     ));
                     return Ok(());
                 }
@@ -1276,13 +1357,16 @@ impl Control {
                     operator,
                     "recovery",
                     &row,
-                    Some("anchored_revocation_reapplied"),
+                    Some(crate::ops::REAPPLIED),
                 )?;
-                again = Some(waits);
                 notes.push(format!("asset {asset}: revocation re-applied"));
+                again = Some(waits);
                 Ok(())
             })?;
             if let Some(waits) = again {
+                if let Some((id, _)) = waits.as_ref().filter(|(_, w)| w.is_held()) {
+                    held.push(format!("{asset} (message {id})"));
+                }
                 self.revocations().wrote(asset, waits);
             }
         }
@@ -1293,13 +1377,18 @@ impl Control {
             ));
         }
         if terms.rewound {
-            let held = self.hold_revocations(operator)?;
-            if !held.is_empty() {
-                notes.push(format!(
-                    "audit events were lost, so nothing shows whether these keys were replaced after their revocation; no key broker is told. Check each key in the key broker itself, then run `encompute-control resolve-revocation`: {}",
-                    held.join(", ")
-                ));
-            }
+            held = self.hold_revocations(operator)?;
+        }
+        if !held.is_empty() {
+            let when = if terms.rewound {
+                ""
+            } else {
+                " in an earlier recovery"
+            };
+            notes.push(format!(
+                "audit events were lost{when}, so nothing shows whether these keys were replaced after their revocation; no key broker is told. Check each key in the key broker itself, then run `encompute-control resolve-revocation`: {}",
+                held.join(", ")
+            ));
         }
         // Events were lost, and with them perhaps the one that says that a
         // revocation from before 0.3.7 still waited. Nobody can tell any more.
@@ -1540,6 +1629,8 @@ impl Control {
             x.audit_unsigned_to = Some(terms.unsigned_to);
             x.audit_unsigned_root = Some(terms.unsigned_root.clone());
             x.audit_signatures_lost = terms.lost.clone();
+            x.revoked_unrecorded
+                .extend(a.revoked_unrecorded.iter().cloned());
             x.ledgers = ledgers.clone();
             for (asset, _, _) in &frozen {
                 x.frozen.insert(asset.clone());
@@ -2154,7 +2245,9 @@ impl Control {
                             + a.removed_memberships.len()
                             + a.removed_roles.len())
             })
-            .map(|_| ())
+            .map(|_| ())?;
+        self.watch_unrecorded();
+        Ok(())
     }
 
     /// Logs and counts a rollback found while the service runs.

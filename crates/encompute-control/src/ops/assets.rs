@@ -676,6 +676,10 @@ impl Control {
             .map(|k| super::delivery::key_hash(&a.organization, &k.broker, &k.key_ref));
         let changed = self.revocations().key_changed(id, shown.as_deref())
             || (key.is_none() && a.key_ref.is_some());
+        // After a recovery that lost events the key may have been replaced, and
+        // the event that says so is gone: an operator finishes this one. That
+        // holds for every later recovery too.
+        let held = reason == Some(super::delivery::REAPPLIED) && self.revocations().has_gap();
         let broker = match &key {
             Some(k) => k.broker.as_str(),
             None if changed => "unknown",
@@ -695,6 +699,9 @@ impl Control {
             }
             if changed {
                 d = d.r#ref("key_changed", "true");
+            }
+            if held {
+                d = d.r#ref("held", "events_lost");
             }
             let e = audit::append(t, &self.signer, d)?;
             Ok(super::delivery::Waiting::of(&e))

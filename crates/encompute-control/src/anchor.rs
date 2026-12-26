@@ -231,6 +231,19 @@ impl DirAnchor {
     fn path(&self) -> PathBuf {
         self.dir.join("state-anchor.json")
     }
+
+    /// Keeps every other process from storing until it is dropped: an old
+    /// control plane may still run while a new one starts. A volume that has
+    /// no locks is used without, as before.
+    fn alone(&self) -> Result<std::fs::File> {
+        let p = self.dir.join("state-anchor.json.lock");
+        let failed = |e: std::io::Error| anchor_err(format!("{}: {e}", p.display()));
+        let f = std::fs::File::create(&p).map_err(failed)?;
+        match f.lock() {
+            Err(e) if e.kind() != std::io::ErrorKind::Unsupported => Err(failed(e)),
+            _ => Ok(f),
+        }
+    }
 }
 
 impl AnchorStore for DirAnchor {
@@ -251,6 +264,7 @@ impl AnchorStore for DirAnchor {
 
     fn store(&self, next: &StateAnchor, expected: u64) -> Result<()> {
         let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let _alone = self.alone()?;
         let current = self.load()?.map_or(0, |a| a.counter);
         if current != expected {
             return Err(anchor_err(format!(
@@ -492,6 +506,37 @@ mod tests {
 
     fn signer() -> ServiceSigner {
         ServiceSigner::from_seed("control-plane", &[7; 32]).unwrap()
+    }
+
+    /// Two control planes on one anchor directory: neither damages the file,
+    /// and no update is lost.
+    #[test]
+    fn two_processes_share_an_anchor_file() {
+        let dir = std::env::temp_dir().join(format!("anchor-shared-{}", std::process::id()));
+        let update = |name: &str| {
+            let store = DirAnchor::new(dir.clone()).unwrap();
+            for i in 0..100 {
+                loop {
+                    let mut a = store
+                        .load()
+                        .unwrap()
+                        .unwrap_or_else(|| StateAnchor::empty(&signer()));
+                    let was = a.counter;
+                    a.counter += 1;
+                    a.revoked.insert(format!("{name}-{i}"));
+                    match store.store(&a, was) {
+                        Ok(()) => break,
+                        Err(e) => assert!(e.message.contains("changed concurrently"), "{e:?}"),
+                    }
+                }
+            }
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| update("a"));
+            s.spawn(|| update("b"));
+        });
+        let a = DirAnchor::new(dir).unwrap().load().unwrap().unwrap();
+        assert_eq!((a.counter, a.revoked.len()), (200, 200));
     }
 
     fn tmp(tag: &str) -> PathBuf {

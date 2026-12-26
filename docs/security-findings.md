@@ -865,6 +865,8 @@ It is not an independent audit.
   audit events, not from the outbox, so a message deleted there is still
   reported and a delivered one is not sent again. One whose key another active
   asset uses is held back, because a broker revokes every version of a key.
+  Messages that are held back are looked at after the others, so that no number
+  of them keeps one that can be sent from being sent.
 - Found by an AI-assisted internal review of the 0.3.7 candidate.
 - Residual: a broker is still not told while it is down, and a message deleted
   from the database is reported but not sent again. The key can be revoked in
@@ -882,7 +884,8 @@ It is not an independent audit.
   version of the key. The key is lost for good. Without a recovery nothing was
   sent.
 - Fix: the anchor marks the revocations that only a row showed
-  (`revoked_unrecorded`). Such an asset stays unusable, `recover` names it, and
+  (`revoked_unrecorded`). When `recover` is the first command of 0.3.7 that
+  runs, it works them out itself. Such an asset stays unusable, `recover` names it, and
   no key broker is told until its owner revokes it. After a recovery that lost
   audit events, every waiting revocation is left to an operator, because the
   lost events may say that the key was replaced. A revocation is also held back
