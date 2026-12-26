@@ -76,6 +76,10 @@ asset's release policy.
     FROM outbox WHERE delivered_at IS NULL;
   ```
 
+- If the broker had no address in the control plane, or its service account was
+  disabled, when the asset was revoked, there was no message, and 0.3.7 sends
+  none either. [deployment.md](deployment.md#upgrading-from-036-to-037) has a
+  query that lists those assets. Revoke each key in the broker's own state.
 - 0.3.7 also delivers the messages an earlier version gave up on. **If you
   have already revoked such a key by hand and replaced it, read step 3 of the
   upgrade first:** a broker revokes every version of a key at once.
@@ -107,22 +111,26 @@ asset's release policy.
   does not answer, or a message that cannot be read, no longer holds up the
   others. After five minutes the control plane logs
   `key_revocation_undelivered`, also when someone deleted the message from the
-  database. A revocation that was delivered is not sent again, and one whose
-  key a newer active asset uses is held back for an operator to look at.
+  database, when the broker has no address, and when its service account was
+  disabled. A message recorded as delivered is not sent again. One whose key a
+  newer active asset uses, or whose address in the database was changed, is
+  held back for an operator to look at.
   `encompute-control resolve-revocation` records that an operator dealt with
   one in the broker itself.
 - **The chain is read under a time limit and without the lock that requests
   need.** With the same slow view, a request that writes waited at most five
   seconds in our test. An operation fails when it waits for a lock in the
-  database for ten seconds, or when one of its statements takes 30.
+  database for ten seconds, or when one of its statements takes 30. Someone who
+  owns the tables can lift both limits within one operation.
 - **`/ready` answers 503 and names the problem,** for example
   `{"ready": false, "problems": ["audit_chain"]}`: at once for a broken chain,
   and after five minutes for background work, checks or checkpoints that make
   no progress. **If a load balancer uses `/ready`, it stops sending requests in
   those states**; [deployment.md](deployment.md#operations) says what to do.
 - **`/ready` can also list `warnings`, with status 200:** an undelivered
-  revocation, audit events the database did not store, a slow audit check, or
-  one background task that keeps failing. Alert on them too.
+  revocation, message deliveries that hang, audit events the database did not
+  store, a slow audit check, or one background task that keeps failing. Alert
+  on them too.
 - New metrics: `encompute_background_age_seconds`,
   `encompute_audit_check_age_seconds`,
   `encompute_audit_checkpoint_overdue_seconds`,
@@ -145,6 +153,7 @@ The full steps are in
    under "Lost key revocations". The next step sends them. If you have already
    replaced one of those keys in its broker, mark its message as delivered
    first; [deployment.md](deployment.md#upgrading-from-036-to-037) says how.
+   Do the same for a broker you no longer run.
 4. Start 0.3.7. It migrates the database, keeps every existing event as it
    is, and records in the anchor the position and hash of the last one without
    a signature. The next event, `audit.signing.started`, is the first signed
@@ -188,8 +197,11 @@ step 1, together. Everything recorded since then is lost.
   the signed event of an operation that was rolled back.
 - **A key broker the control plane cannot reach keeps releasing the key** until
   the message arrives. Someone who can write the database can delete the
-  message: that is reported, but it is not sent again. To be certain, revoke the key in the broker's own state
-  with `encompute keys broker revoke --asset ASSET`.
+  message: that is reported, but it is not sent again. If they change the
+  broker's registered address before the asset is revoked, the message goes
+  there and counts as delivered, and nothing reports it. To be certain, revoke
+  the key in the broker's own state with
+  `encompute keys broker revoke --asset ASSET`.
 - **A valid signature says that the control plane wrote the event,** not that
   its operation took effect.
 - The other limits are in [KNOWN_LIMITATIONS.md](../KNOWN_LIMITATIONS.md).
