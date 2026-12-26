@@ -1353,6 +1353,68 @@ fn a_ledger_that_cannot_be_anchored_shows_in_ready() {
     assert_eq!(ready(&w.t), 200);
 }
 
+/// Of several new ledgers that wait for the anchor, one that was damaged
+/// meanwhile does not keep the others from it, and `/ready` still reports it.
+#[cfg(unix)]
+#[test]
+fn a_damaged_ledger_does_not_keep_others_from_the_anchor() {
+    use std::os::unix::fs::PermissionsExt;
+    // One whose check fails, and one that cannot be read.
+    for damage in ["jsonb_set(genesis, '{version}', '99')", "'{}'"] {
+        let Some(w) = world() else { return };
+        w.t.control.checkpoint_audit().unwrap();
+        w.t.control.tick();
+        let mode = |m| {
+            let dir = &w.t.env0.anchor_dir;
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)).unwrap();
+        };
+        mode(0o555);
+        for i in 0..3 {
+            let (s, v) = w.t.call(
+                &w.a_owner,
+                "POST",
+                "/v1/assets",
+                Some(
+                    serde_json::json!({"organization": "hospital-a", "kind": "dataset",
+                        "name": format!("waits-{i}"), "digest": i.to_string().repeat(64),
+                        "privacy_budget": budget(3.0)}),
+                ),
+            );
+            assert_eq!(s, 500, "{v}");
+        }
+        let mut c = sql(&w.t.env0.url);
+        let mut ids: Vec<String> = c
+            .query("SELECT id FROM assets WHERE name LIKE 'waits-%'", &[])
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        ids.sort();
+        c.execute(
+            &format!("UPDATE privacy_ledgers SET genesis = {damage} WHERE asset_id = $1"),
+            &[&ids[0]],
+        )
+        .unwrap();
+        mode(0o755);
+        w.t.control.tick();
+        let held: Vec<bool> = ids
+            .iter()
+            .map(|id| {
+                w.t.control
+                    .anchor
+                    .with_state(|a| a.ledgers.contains_key(id))
+            })
+            .collect();
+        assert_eq!(held, [false, true, true], "{damage}");
+        for t in w.t.control.failing.lock().unwrap().values_mut() {
+            *t = long_ago();
+        }
+        let (s, v) = w.t.call(&As::Nobody, "GET", "/ready", None);
+        assert_eq!(s, 503);
+        assert_eq!(v["problems"], serde_json::json!(["state_anchor"]));
+    }
+}
+
 /// An event from before the upgrade that is served changed is marked: its
 /// hash no longer fits.
 #[test]

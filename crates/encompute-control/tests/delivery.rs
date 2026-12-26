@@ -2215,3 +2215,36 @@ fn rows_with_an_address_each_do_not_hold_up_a_revocation() {
     assert_eq!(n.received().len(), 2);
     assert!(took < Duration::from_secs(30), "{took:?}");
 }
+
+/// Nor do large ones: what no signed event mentions is not read before the
+/// revocations are sent, nor while an owner waits, and never if it is larger
+/// than any message.
+#[test]
+fn large_unknown_rows_do_not_hold_up_a_revocation() {
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    n.up.store(false, SeqCst);
+    let id = with_key(&w, 1, "k-1");
+    revoke_at(&w.t, &w, &id);
+    sql(&w.t.env0.url)
+        .batch_execute(
+            "INSERT INTO outbox (message_id, recipient, url, envelope, attempts, created_at)
+             SELECT 'msg_planted_' || i, m.recipient, 'http://10.0.0.1/' || i,
+                    jsonb_set(m.envelope, '{payload}', to_jsonb(repeat('x', 4000000))), -1,
+                    m.created_at - interval '1 day'
+               FROM (SELECT * FROM outbox LIMIT 1) m, generate_series(1, 150) i",
+        )
+        .unwrap();
+    n.up.store(true, SeqCst);
+    // The broker failed once, and the planted recipients never did.
+    let began = std::time::Instant::now();
+    let _ = w.t.control.deliver_outbox();
+    println!("a round took {:?}", began.elapsed());
+    assert_eq!(n.received().len(), 1);
+    let began = std::time::Instant::now();
+    revoke(&w);
+    println!("the owner waited {:?}", began.elapsed());
+    assert_eq!(n.received().len(), 2);
+    assert!(began.elapsed() < Duration::from_secs(5));
+}

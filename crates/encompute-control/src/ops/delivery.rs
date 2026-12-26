@@ -32,8 +32,12 @@ const RENEW_BEFORE: u64 = 3600;
 const SAY_AGAIN: Duration = Duration::from_secs(3600);
 /// How many outbox rows that no event mentions are remembered.
 const STRANGERS: usize = 10_000;
-/// The messages one round reads in all.
+/// The messages one round reads in all: as many of those a signed event
+/// mentions, and of the others.
 const PER_ROUND: i64 = 2_000;
+/// The largest message read, in bytes. One the control plane wrote has a few
+/// thousand.
+const LARGEST: i32 = 64 * 1024;
 
 /// What failed lately. Process memory.
 #[derive(Default)]
@@ -160,13 +164,18 @@ impl Deliveries {
     /// `known`: a signed event mentions it.
     fn passed_over(&mut self, message: &str, why: &str, known: bool) -> bool {
         let quiet = self.crowded && !known;
+        self.say(message, why) && !quiet
+    }
+
+    /// Whether the log has not said `why` of `message` within the hour.
+    fn say(&mut self, message: &str, why: &str) -> bool {
         let l = self.looked_at(message);
         let say = l.why != why || l.at.duration_since(l.said) > SAY_AGAIN;
         if say {
             l.why = why.to_owned();
             l.said = l.at;
         }
-        say && !quiet
+        say
     }
 
     /// The messages looked at, the one longest ago first. Kept are those that
@@ -466,14 +475,28 @@ impl Control {
                 problem = Some(e);
             }
         }
-        let r = self.deliver_waiting();
-        problem.map_or(r, Err)
+        // Then the revocations signed events mention, and only then the rest:
+        // whatever else is in the outbox does not keep one of them back.
+        for known in [true, false] {
+            if let Err(e) = self.deliver_messages(began, known) {
+                problem = problem.or(Some(e));
+            }
+        }
+        problem.map_or(Ok(()), Err)
     }
 
-    /// [`Control::deliver_outbox`] without what could not be recorded before:
-    /// for a request, which does not wait for that.
+    /// The part of [`Control::deliver_outbox`] a request waits for: the
+    /// messages that a signed event mentions.
     pub(crate) fn deliver_waiting(&self) -> Result<()> {
-        let began = Instant::now();
+        self.deliver_messages(Instant::now(), true)
+    }
+
+    /// One round, which `began` then, over the messages that a signed event
+    /// mentions, or (not `known`) over the others.
+    fn deliver_messages(&self, began: Instant, known: bool) -> Result<()> {
+        if began.elapsed() > ROUND {
+            return Ok(());
+        }
         let mut problem = None;
         // A broker whose address was not known when the asset was revoked: the
         // one it has now.
@@ -496,17 +519,21 @@ impl Control {
             .db
             .conn()?
             .query(
-                // Of too many rows, those that a signed event mentions come
-                // first, then as many of each recipient.
-                "SELECT message_id, url, envelope FROM (
+                // Of too many rows, as many of each recipient. One that is too
+                // large is not read (its size as stored is looked at first,
+                // which needs no reading).
+                "SELECT message_id, url,
+                        CASE WHEN pg_column_size(envelope) <= $6
+                             THEN CASE WHEN octet_length(envelope::text) <= $6
+                                       THEN envelope END END
+                   FROM (
                   SELECT * FROM (
-                   SELECT o.*, min(attempts) OVER r AS tried, min(created_at) OVER r AS since,
-                          bool_or(waits) OVER r AS due FROM (
+                   SELECT o.*, min(attempts) OVER r AS tried, min(created_at) OVER r AS since
+                     FROM (
                      SELECT message_id, to_url AS url, envelope, attempts, created_at,
-                            p.at IS NULL AS new, message_id = ANY($2) AS waits,
+                            p.at IS NULL AS new,
                             row_number() OVER (PARTITION BY to_url, p.at IS NULL
-                                ORDER BY message_id = ANY($2) DESC, p.at,
-                                         attempts, created_at) AS n
+                                ORDER BY p.at, attempts, created_at) AS n
                        FROM (SELECT x.*, CASE WHEN x.url <> '' THEN x.url ELSE
                                  (SELECT s.url FROM service_accounts s
                                    WHERE s.id = x.recipient AND s.kind = 'keybroker'
@@ -514,14 +541,22 @@ impl Control {
                                      AND (s.organization_id IS NULL
                                           OR s.organization_id = x.envelope->>'organization'))
                                  END AS to_url
-                               FROM outbox x WHERE x.delivered_at IS NULL) y
+                               FROM outbox x WHERE x.delivered_at IS NULL
+                                AND (x.message_id = ANY($2)) = $5) y
                        LEFT JOIN unnest($3::text[]) WITH ORDINALITY AS p (id, at)
                          ON p.id = y.message_id
                       WHERE to_url IS NOT NULL) o
                     WHERE n <= $1 WINDOW r AS (PARTITION BY url)) a
-                   ORDER BY waits DESC, new DESC, n, tried, since LIMIT $4) l
-                  ORDER BY due DESC, tried, since, url, new, n",
-                &[&PER_RECIPIENT, &waiting, &looked, &PER_ROUND],
+                   ORDER BY new DESC, n, tried, since LIMIT $4) l
+                  ORDER BY tried, since, url, new, n",
+                &[
+                    &PER_RECIPIENT,
+                    &waiting,
+                    &looked,
+                    &PER_ROUND,
+                    &known,
+                    &LARGEST,
+                ],
             )
             .map_err(db_err)?;
         // The recipient with the least tried and oldest message first. For
@@ -609,7 +644,18 @@ impl Control {
         };
         // Said once an hour: a held message may wait for long.
         let hold = |asset: &str, other: Option<String>, why: &str| {
-            if self.deliveries().passed_over(id, why, known) {
+            // In a row under another ID, however many there are: once for the
+            // message, which is one that waits.
+            let moved =
+                id != m.message_id && self.revocations().waiting.contains_key(&m.message_id);
+            let say = if moved {
+                let mut d = self.deliveries();
+                d.looked_at(id);
+                d.say(&format!("{} in another row", m.message_id), why)
+            } else {
+                self.deliveries().passed_over(id, why, known)
+            };
+            if say {
                 let mut l = LogLine::new(&self.service_id, "key_revocation_held")
                     .id("message", Some(id))
                     .field("asset", asset)

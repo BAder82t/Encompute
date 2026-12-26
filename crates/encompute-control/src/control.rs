@@ -1922,7 +1922,13 @@ impl Control {
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        // One that cannot be anchored does not keep the others from it.
+        let began = std::time::Instant::now();
+        let mut problem = None;
         for (asset, cp) in pending {
+            if began.elapsed() > PENDING_ROUND {
+                break;
+            }
             let held = self.anchor.with_state(|a| a.ledgers.contains_key(&asset));
             if !held {
                 // A failed store keeps it pending; a refusal (the database
@@ -1931,7 +1937,7 @@ impl Control {
                 match self.anchor_committed(&asset, &cp, true) {
                     Ok(()) => {}
                     Err(e) if is_rollback(&e) => {}
-                    Err(e) => return Err(e),
+                    Err(e) => problem = problem.or(Some(e)),
                 }
             }
             if self.anchor.with_state(|a| a.ledgers.contains_key(&asset)) {
@@ -1941,7 +1947,7 @@ impl Control {
                     .remove(&asset);
             }
         }
-        Ok(())
+        problem.map_or(Ok(()), Err)
     }
 
     /// Anchors the privacy ledger of `asset` as the database now holds it.
@@ -2692,6 +2698,10 @@ fn recreate_frozen_ledger(
     .map_err(db_err)?;
     Ok(Some(genesis))
 }
+
+/// The longest one pass anchors new privacy ledgers: other background work
+/// waits meanwhile.
+const PENDING_ROUND: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// What bounds the live check's wait on the database: it fails (the request
 /// fails, nothing latches) rather than wait longer on a lock a writer holds.

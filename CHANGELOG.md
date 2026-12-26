@@ -80,7 +80,8 @@ internally with AI assistance. No external review has been done.
 - **A key broker that does not answer no longer holds up the background
   work.** Each of its messages used to cost a timeout of 30 seconds, one after
   another. A message in the outbox that cannot be read no longer stops the
-  others either.
+  others either. The revocations that signed events mention are sent before
+  anything else in the outbox, and a request waits for those only.
 - **Two control planes no longer write into the same temporary anchor file.**
   When an old process still ran while a new one started, the anchor file could
   become unreadable, which stops the control plane. Both have to be 0.3.7 for
@@ -89,7 +90,8 @@ internally with AI assistance. No external review has been done.
 - **A state anchor that cannot be written makes `/ready` answer 503** after five
   minutes while a revocation, another withdrawal or a new privacy ledger waits
   for it, also when no checkpoint is due (`state_anchor`). An error of the
-  anchor's store was taken for a rollback that had raised its own alarm.
+  anchor's store was taken for a rollback that had raised its own alarm. A ledger
+  that cannot be anchored no longer keeps the others from it.
 - **A lock held in the database fails an operation after ten seconds,** and a
   slow statement after 30, instead of blocking it for as long as they last.
 - **`encompute audit list` escapes control characters** and prints the
