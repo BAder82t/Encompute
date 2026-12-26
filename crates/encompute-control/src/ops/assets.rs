@@ -263,7 +263,13 @@ impl Control {
                 .r#ref("kind", r.kind.as_str())
                 .r#ref("digest", r.digest.clone());
             if let Some(k) = &r.key_ref {
-                d = d.r#ref("key_provider", k.provider.clone()).r#ref("key_version", k.key_version.to_string());
+                d = d
+                    .r#ref("key_provider", k.provider.clone())
+                    .r#ref("key_version", k.key_version.to_string())
+                    .r#ref(
+                        "key_sha256",
+                        super::delivery::key_hash(&r.organization, &k.broker, &k.key_ref),
+                    );
             }
             audit::append(t, &self.signer, d)?;
             let mut ledger = None;
@@ -293,6 +299,10 @@ impl Control {
             }
             Ok((json!({"id": id, "organization": r.organization, "lineage_root": lineage_root}), ledger))
         })?;
+        if let Some(k) = &r.key_ref {
+            let key = super::delivery::key_hash(&r.organization, &k.broker, &k.key_ref);
+            self.revocations().registered(&id, key);
+        }
         if let Some(genesis) = &out.1 {
             // Not acknowledged until the anchor holds the genesis: no spend
             // is accepted on a ledger the anchor does not hold. If the
@@ -525,7 +535,10 @@ impl Control {
     /// revocation is anchored before it is acknowledged, so restoring an
     /// older database cannot silently make the asset usable again.
     pub fn revoke_asset(&self, ctx: &Ctx, id: &str) -> Result<Value> {
+        let mut waits = None;
+        let mut again = false;
         let r = self.db.tx(|t| {
+            (waits, again) = (None, false);
             revalidate(t, &ctx.principal, &Authority::principal())?;
             let a = asset_row(t, id)?.ok_or_else(|| not_found("asset", id))?;
             if !ctx.principal.member_of(&a.organization) {
@@ -538,10 +551,16 @@ impl Control {
                 revoked: vec![id.to_owned()],
                 ..Negatives::default()
             };
-            if a.status == "revoked" {
+            // Shown as revoked, but no audit event says so: someone changed
+            // the row, and its key broker was never told.
+            let recorded = self.revocations().is_revoked(id);
+            if a.status == "revoked" && recorded {
                 return Ok((json!({"id": id, "status": "revoked", "already": true}), neg));
             }
-            let failed = self.revoke_in(t, ctx.actor(), &ctx.request_id, &a, None)?;
+            again = a.status == "revoked";
+            let reason = again.then_some("shown_as_revoked_without_a_record");
+            let (failed, w) = self.revoke_in(t, ctx.actor(), &ctx.request_id, &a, reason)?;
+            waits = w;
             neg.ended_jobs = failed.clone();
             Ok((
                 json!({"id": id, "status": "revoked", "failed_jobs": failed}),
@@ -554,24 +573,37 @@ impl Control {
         // revocation is anchored (see `deliver_outbox`).
         self.anchor_negatives(&r.1)?;
         let r = r.0;
+        self.revocations().wrote(id, waits);
+        if again {
+            crate::log::LogLine::new(&self.service_id, "revocation_without_record")
+                .field("asset", id)
+                .field(
+                    "action",
+                    "the database showed the asset as revoked, but no audit event says so: it was revoked now, and its key broker is told",
+                )
+                .emit();
+        }
         // And the events that say so, with the one that says its key broker
         // is to be told: cut off the end of the chain while the service is
-        // stopped, they would be forgotten. One that fails raised its alarm;
-        // the revocation itself stands.
+        // stopped, they would be forgotten. One that fails is made good by the
+        // background work; the revocation itself stands.
         if let Err(e) = self.checkpoint_audit() {
+            self.checkpoint_owed
+                .store(true, std::sync::atomic::Ordering::Relaxed);
             crate::log::LogLine::new(&self.service_id, "audit_checkpoint_failed")
                 .field("error", &e.message)
                 .emit();
         }
         self.metrics
             .inc("encompute_key_release_denied_total", "revoked");
-        let _ = self.deliver_outbox();
+        let _ = self.deliver_waiting();
         Ok(r)
     }
 
     /// Revokes `a` in the caller's transaction (authorization done): marks
     /// it revoked, fails the jobs not yet running that use it, and queues
-    /// the key broker's revocation. Returns the failed jobs. `reason`
+    /// the key broker's revocation. Returns the failed jobs, and the message
+    /// that waits. `reason`
     /// annotates the audit event (recovery re-applying an anchored
     /// revocation).
     pub(crate) fn revoke_in(
@@ -581,7 +613,7 @@ impl Control {
         request_id: &str,
         a: &crate::authz::AssetRow,
         reason: Option<&str>,
-    ) -> Result<Vec<String>> {
+    ) -> Result<(Vec<String>, Option<super::delivery::Message>)> {
         let id = a.id.as_str();
         t.execute(
             "UPDATE assets SET status = 'revoked', revoked_at = now() WHERE id = $1",
@@ -628,60 +660,101 @@ impl Control {
                     .r#ref("revoked_asset", id),
             )?;
         }
+        let jobs = jobs.into_iter().map(|j| j.0).collect();
         // Tell the key broker (at least once, idempotent there).
-        if let Some(k) = a
+        let key = a
             .key_ref
             .clone()
-            .and_then(|k| serde_json::from_value::<KeyRef>(k).ok())
-        {
-            let url: Option<Option<String>> = t
-                .query_opt(
-                    "SELECT url FROM service_accounts WHERE id = $1 AND kind = 'keybroker' AND status = 'active'
-                        AND (organization_id IS NULL OR organization_id = $2)",
-                    &[&k.broker, &a.organization],
-                )
-                .map_err(db_err)?
-                .map(|r| r.get(0));
-            // Without an address (none registered, or the account disabled) the
-            // message waits, and is reported, like one the broker does not
-            // take: the broker still holds the key.
-            let url = url.flatten().filter(|u| !u.is_empty());
-            {
-                let m = seal(
-                    &self.signer,
-                    "asset.revoked",
-                    &k.broker,
-                    Scope {
-                        organization: Some(a.organization.clone()),
-                        ..Scope::default()
-                    },
-                    &json!({"asset": id, "key_ref": k.key_ref, "key_version": k.key_version}),
-                    super::delivery::VALID_FOR,
-                )?;
-                t.execute(
-                    "INSERT INTO outbox (message_id, recipient, url, envelope) VALUES ($1, $2, $3, $4)",
-                    &[&m.message_id, &k.broker, &url.as_deref().unwrap_or(""), &serde_json::to_value(&m).expect("serializable")],
-                )
-                .map_err(db_err)?;
-                let action = if url.is_some() {
-                    "key.revocation.sent"
-                } else {
-                    "key.revocation.waiting"
-                };
-                let mut d = draft(action, "asset", id, Outcome::Succeeded)
-                    .org(&a.organization)
-                    .r#ref("broker", k.broker.clone())
-                    .r#ref("message", m.message_id.clone());
-                if let Some(u) = &url {
-                    d = d.r#ref("address_sha256", super::delivery::address_hash(u));
-                }
-                if reason.is_some() {
-                    d = d.r#ref("reapplied", "true");
-                }
-                audit::append(t, &self.signer, d)?;
+            .and_then(|k| serde_json::from_value::<KeyRef>(k).ok());
+        let shown = key
+            .as_ref()
+            .map(|k| super::delivery::key_hash(&a.organization, &k.broker, &k.key_ref));
+        let changed = self.revocations().key_changed(id, shown.as_deref())
+            || (key.is_none() && a.key_ref.is_some());
+        let broker = match &key {
+            Some(k) => k.broker.as_str(),
+            None if changed => "unknown",
+            None => return Ok((jobs, None)),
+        };
+        let event = |t: &mut postgres::Transaction<'_>,
+                     action,
+                     message: &str,
+                     address: Option<&String>|
+         -> Result<()> {
+            let mut d = draft(action, "asset", id, Outcome::Succeeded)
+                .org(&a.organization)
+                .r#ref("broker", broker.to_owned())
+                .r#ref("message", message.to_owned());
+            if let Some(u) = address {
+                d = d.r#ref("address_sha256", u.clone());
             }
-        }
-        Ok(jobs.into_iter().map(|j| j.0).collect())
+            if reason.is_some() {
+                d = d.r#ref("reapplied", "true");
+            }
+            if changed {
+                d = d.r#ref("key_changed", "true");
+            }
+            audit::append(t, &self.signer, d).map(|_| ())
+        };
+        // The row does not show the key the asset was registered with: which
+        // one to revoke, only an operator can find out. The revocation waits,
+        // and is reported, until then.
+        let Some(k) = key.as_ref().filter(|_| !changed) else {
+            let message = crate::model::new_id("msg");
+            event(t, "key.revocation.waiting", &message, None)?;
+            crate::log::LogLine::new(&self.service_id, "key_revocation_held")
+                .id("message", Some(&message))
+                .field("asset", id)
+                .field(
+                    "action",
+                    "the database does not show the key this asset was registered with, so no key broker is told: revoke the asset's key in the broker itself, then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                )
+                .emit();
+            let w = super::delivery::Waiting::since_now(broker, None, reason.is_some());
+            return Ok((jobs, Some((message, w))));
+        };
+        // Without an address (none registered, or the account disabled) the
+        // message waits, and is reported, like one the broker does not take:
+        // the broker still holds the key.
+        let url: Option<String> = t
+            .query_opt(
+                "SELECT url FROM service_accounts WHERE id = $1 AND kind = 'keybroker' AND status = 'active'
+                    AND (organization_id IS NULL OR organization_id = $2)",
+                &[&k.broker, &a.organization],
+            )
+            .map_err(db_err)?
+            .and_then(|r| r.get::<_, Option<String>>(0))
+            .filter(|u| !u.is_empty());
+        let m = seal(
+            &self.signer,
+            "asset.revoked",
+            &k.broker,
+            Scope {
+                organization: Some(a.organization.clone()),
+                ..Scope::default()
+            },
+            &json!({"asset": id, "key_ref": k.key_ref, "key_version": k.key_version}),
+            super::delivery::VALID_FOR,
+        )?;
+        t.execute(
+            "INSERT INTO outbox (message_id, recipient, url, envelope) VALUES ($1, $2, $3, $4)",
+            &[
+                &m.message_id,
+                &k.broker,
+                &url.as_deref().unwrap_or(""),
+                &serde_json::to_value(&m).expect("serializable"),
+            ],
+        )
+        .map_err(db_err)?;
+        let address = url.as_deref().map(super::delivery::address_hash);
+        let action = if address.is_some() {
+            "key.revocation.sent"
+        } else {
+            "key.revocation.waiting"
+        };
+        event(t, action, &m.message_id, address.as_ref())?;
+        let w = super::delivery::Waiting::since_now(&k.broker, address, reason.is_some());
+        Ok((jobs, Some((m.message_id, w))))
     }
 
     /// Lineage: ancestors and descendants the caller may see; others are

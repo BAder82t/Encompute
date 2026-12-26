@@ -1037,8 +1037,12 @@ Every refusal is ENC2605.
     account was disabled; it is sent once an active account has one. The log line
     `key_revocation_held` says why a message is not sent: another asset uses the
     same key, which the message would destroy too, or the address in the outbox
-    is not the one the broker had when the asset was revoked, so someone changed
-    it. When the message cannot or must not be
+    is not the one the broker had when the asset was revoked: someone changed
+    it, or the broker moved. It can also say that the asset no longer shows the
+    key it was registered with; then there is no message, and only the audit
+    event `key.revocation.waiting` with `key_changed` names the asset. Before
+    you move a key broker to another address, let it take what waits for it; a
+    waiting revocation is sent to the old address only. When the message cannot or must not be
     delivered, revoke the old key in the broker's own state, then run
     `encompute-control resolve-revocation --operator NAME --message ID`. The
     decision is recorded in the audit trail. Do the same for a broker you retired

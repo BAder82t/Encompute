@@ -104,6 +104,9 @@ pub struct Control {
     pub suppressed: std::sync::atomic::AtomicBool,
     /// The last look at the newest audit events took over [`SLOW_CHECK`].
     pub audit_slow: std::sync::atomic::AtomicBool,
+    /// An event that must not be forgotten waits for a checkpoint: the next
+    /// one is made at once, however few events there are.
+    pub checkpoint_owed: std::sync::atomic::AtomicBool,
 }
 
 /// Audit events (position, hash) this process checked up to.
@@ -371,6 +374,7 @@ impl Control {
             revocations: Default::default(),
             suppressed: Default::default(),
             audit_slow: Default::default(),
+            checkpoint_owed: Default::default(),
             background: Default::default(),
         };
         c.ensure_self_registered()?;
@@ -542,6 +546,7 @@ impl Control {
             revocations: Default::default(),
             suppressed: Default::default(),
             audit_slow: Default::default(),
+            checkpoint_owed: Default::default(),
             background: Default::default(),
         })
     }
@@ -619,6 +624,8 @@ impl Control {
             &mut |e| {
                 if e.seq > unsigned_to {
                     revocations.see(e);
+                } else {
+                    revocations.see_unsigned(e);
                 }
             },
         )?;
@@ -1162,6 +1169,21 @@ impl Control {
                     ));
                 }
             }
+            // The keys the assets were registered with, for the revocations
+            // applied again below.
+            let mut known = crate::ops::Revocations::default();
+            let key = audit::EventKey::new(&self.signer, terms.unsigned_to)
+                .with_lost(terms.lost.clone());
+            audit::verify_holding(
+                t,
+                0,
+                audit::GENESIS,
+                Some(&key),
+                &Default::default(),
+                None,
+                &mut |e| known.see_unsigned(e),
+            )?;
+            *self.revocations() = known;
             Ok(terms)
         })?;
         // Revocations the restored database forgot are applied again: the
@@ -2117,10 +2139,12 @@ impl Control {
         let known = self.audit_seen().last.0.max(self.db.newest_written());
         let behind = head.as_ref().is_ok_and(|h| *h < anchored);
         let newest = head.as_ref().map_or(known, |h| known.max(*h));
-        if !behind && newest.saturating_sub(anchored) < self.audit_every as i64 {
+        let owed = self.checkpoint_owed.swap(false, Relaxed);
+        if !behind && !owed && newest.saturating_sub(anchored) < self.audit_every as i64 {
             return head.map(|_| ());
         }
         self.checkpoint_audit().map(|_| ()).inspect_err(|e| {
+            self.checkpoint_owed.fetch_or(owed, Relaxed);
             LogLine::new(&self.service_id, "audit_checkpoint_failed")
                 .field("error", &e.message)
                 .emit();

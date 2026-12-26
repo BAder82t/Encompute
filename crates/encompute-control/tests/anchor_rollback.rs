@@ -417,7 +417,30 @@ fn broker_revocation_is_delivered_only_once_anchored() {
             ],
         )
         .unwrap();
+        let mut t = c.transaction().unwrap();
+        encompute_control::audit::append(
+            &mut t,
+            &w.t.control.signer,
+            encompute_control::audit::AuditDraft::new(
+                "x",
+                "r",
+                "key.revocation.sent",
+                "asset",
+                &w.model_b,
+                encompute_control::audit::Outcome::Succeeded,
+            )
+            .r#ref("broker", "keybroker-modelco".to_owned())
+            .r#ref("message", m.message_id.clone())
+            .r#ref(
+                "address_sha256",
+                encompute_verification::service::sha256_hex(b"http://kb.internal:8760"),
+            ),
+        )
+        .unwrap();
+        t.commit().unwrap();
     }
+    // The process knows that it waits: only the anchor is missing.
+    w.t.control.watch_audit().unwrap();
     w.t.control.deliver_outbox().unwrap();
     assert!(
         w.t.transport.drain().is_empty(),

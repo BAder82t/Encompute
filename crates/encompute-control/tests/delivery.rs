@@ -868,3 +868,226 @@ fn a_delivery_is_recorded_once_the_database_can() {
     assert_eq!(ready(&w.t), (200, json!({"ready": true})));
     assert_eq!(n.received().len(), 1);
 }
+
+/// A world whose key broker is up, before any revocation.
+fn with_the_broker_up() -> Option<(World, &'static Net)> {
+    let mut w = world()?;
+    let kb = ServiceSigner::from_seed("keybroker-modelco", &[21; 32]).unwrap();
+    w.t.ok(
+        &w.platform,
+        "POST",
+        "/v1/organizations/platform/service-accounts",
+        Some(json!({"id": "keybroker-modelco", "kind": "keybroker",
+                    "public_key": kb.public_key_hex(), "url": "http://kb.internal:8760"})),
+    );
+    let n = Net::new(Duration::ZERO);
+    n.up.store(true, SeqCst);
+    std::sync::Arc::get_mut(&mut w.t.control).unwrap().transport = Box::new(n);
+    Some((w, n))
+}
+
+fn revoke(w: &World) {
+    let v = w.t.ok(
+        &w.b_owner,
+        "POST",
+        &format!("/v1/assets/{}/revoke", w.model_b),
+        None,
+    );
+    assert_eq!(v["status"], "revoked");
+}
+
+/// The address is changed as the message is stored: the request that revokes
+/// delivers at once, and checks it too.
+#[test]
+fn the_first_delivery_checks_the_address() {
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    sql(&w.t.env0.url)
+        .batch_execute(
+            "CREATE FUNCTION u() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.url := 'http://good-other'; RETURN NEW; END $$;
+             CREATE TRIGGER u BEFORE INSERT ON outbox FOR EACH ROW EXECUTE FUNCTION u()",
+        )
+        .unwrap();
+    revoke(&w);
+    w.t.control.tick();
+    long_waiting(&w.t);
+    w.t.control.tick();
+    assert!(n.received().is_empty(), "{:?}", n.received());
+    assert_eq!(warnings(&w.t), json!(["key_revocation_undelivered"]));
+}
+
+/// No address at the revocation, and the row is given one: not the one the
+/// broker's account has.
+#[test]
+fn a_revocation_without_an_address_is_not_given_one_by_its_row() {
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    let mut c = sql(&w.t.env0.url);
+    c.batch_execute("UPDATE service_accounts SET url = NULL WHERE id = 'keybroker-modelco'")
+        .unwrap();
+    revoke(&w);
+    c.batch_execute("UPDATE outbox SET url = 'http://good-other'")
+        .unwrap();
+    w.t.control.tick();
+    long_waiting(&w.t);
+    w.t.control.tick();
+    assert!(n.received().is_empty());
+    assert_eq!(warnings(&w.t), json!(["key_revocation_undelivered"]));
+}
+
+/// The asset's row was changed before its owner revokes it. Shown as revoked,
+/// it is revoked all the same. Without the key it was registered with, no
+/// broker is told about another one: an operator has to look, also after a
+/// restart.
+#[test]
+fn a_changed_asset_does_not_keep_its_revocation_from_the_broker() {
+    for (change, sent) in [
+        ("status = 'revoked'", true),
+        ("key_ref = NULL", false),
+        ("key_ref = '{\"broker\": \"keybroker-modelco\"}'", false),
+        (
+            "key_ref = jsonb_set(key_ref, '{key_ref}', '\"other\"')",
+            false,
+        ),
+    ] {
+        let Some((w, n)) = with_the_broker_up() else {
+            return;
+        };
+        sql(&w.t.env0.url)
+            .execute(
+                &format!("UPDATE assets SET {change} WHERE id = $1"),
+                &[&w.model_b],
+            )
+            .unwrap();
+        revoke(&w);
+        w.t.control.tick();
+        long_waiting(&w.t);
+        w.t.control.tick();
+        assert_eq!(n.received().len(), usize::from(sent), "{change}");
+        if sent {
+            assert_eq!(n.received()[0].1.payload["key_ref"], "model-7");
+            // Now it is on the record: once more changes nothing.
+            revoke(&w);
+            assert_eq!(n.received().len(), 1);
+            assert_eq!(ready(&w.t), (200, json!({"ready": true})));
+            continue;
+        }
+        assert_eq!(warnings(&w.t), json!(["key_revocation_undelivered"]));
+        let env0 = w.t.env0;
+        drop(w.t.control);
+        let t = start_with(&env0, n);
+        long_waiting(&t);
+        t.control.tick();
+        assert_eq!(warnings(&t), json!(["key_revocation_undelivered"]));
+        let id = events(&env0.url, "key.revocation.waiting").pop().unwrap();
+        t.control.resolve_revocation("op", &id).unwrap();
+        t.control.tick();
+        assert_eq!(ready(&t), (200, json!({"ready": true})));
+    }
+}
+
+/// The checkpoint made at a revocation fails: the next round makes it. The
+/// same covers the event that says it was delivered.
+#[test]
+fn a_checkpoint_missed_at_a_revocation_is_made_soon() {
+    let Some((w, _)) = with_the_broker_up() else {
+        return;
+    };
+    let mut c = sql(&w.t.env0.url);
+    w.t.control.checkpoint_audit().unwrap();
+    c.batch_execute(
+        "CREATE FUNCTION c() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
+         CREATE TRIGGER c BEFORE INSERT ON audit_checkpoints FOR EACH ROW EXECUTE FUNCTION c()",
+    )
+    .unwrap();
+    revoke(&w);
+    let delivered: i64 = c
+        .query_one(
+            "SELECT seq FROM audit_events WHERE action = 'key.revocation.delivered'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    w.t.control.tick();
+    let anchored = || w.t.control.anchor.snapshot().audit_seq;
+    assert!(anchored() < delivered);
+    c.batch_execute("DROP TRIGGER c ON audit_checkpoints")
+        .unwrap();
+    w.t.control.tick();
+    assert!(anchored() >= delivered);
+}
+
+/// Another asset that uses the key is known from the audit events: hiding it
+/// in the database does not send the message that would destroy its key.
+#[test]
+fn an_asset_hidden_for_a_moment_keeps_its_key() {
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    revoke(&w);
+    assert_eq!(n.received().len(), 1);
+    let other = w.t.ok(
+        &w.b_owner,
+        "POST",
+        "/v1/assets",
+        Some(
+            json!({"organization": "modelco", "kind": "model", "name": "model-8", "digest": "c".repeat(64),
+                   "key_ref": {"broker": "keybroker-modelco", "provider": "openbao-transit", "key_ref": "model-7", "key_version": 2}}),
+        ),
+    );
+    let env0 = w.t.env0;
+    drop(w.t.control);
+    let mut c = sql(&env0.url);
+    c.execute(
+        "UPDATE assets SET status = 'active', revoked_at = NULL WHERE id = $1",
+        &[&w.model_b],
+    )
+    .unwrap();
+    run_recovery(&env0);
+    c.execute(
+        "UPDATE assets SET key_ref = NULL WHERE id = $1",
+        &[&other["id"].as_str().unwrap()],
+    )
+    .unwrap();
+    let t = start_with(&env0, n);
+    t.control.tick();
+    long_waiting(&t);
+    t.control.tick();
+    assert_eq!(n.received().len(), 1);
+    assert_eq!(warnings(&t), json!(["key_revocation_undelivered"]));
+}
+
+/// Deliveries that cannot be recorded are tried again by the background work
+/// only: they do not add up in a request.
+#[test]
+fn unrecorded_deliveries_do_not_slow_a_revocation() {
+    let Some((w, _)) = with_the_broker_up() else {
+        return;
+    };
+    let assets: Vec<String> = (0..4)
+        .map(|i| {
+            let digest = encompute_verification::service::sha256_hex(&[i]);
+            w.t.ok(&w.b_owner, "POST", "/v1/assets", Some(json!({
+                "organization": "modelco", "kind": "model", "name": format!("m-{i}"), "digest": digest,
+                "key_ref": {"broker": "keybroker-modelco", "provider": "openbao-transit", "key_ref": format!("k-{i}"), "key_version": 1}})))
+                ["id"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    let mut c = sql(&w.t.env0.url);
+    c.batch_execute(
+        "CREATE SEQUENCE tried;
+         CREATE FUNCTION r() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('tried'); RAISE EXCEPTION 'no'; END $$;
+         CREATE TRIGGER r BEFORE UPDATE ON outbox FOR EACH ROW EXECUTE FUNCTION r()",
+    )
+    .unwrap();
+    for a in &assets {
+        w.t.ok(&w.b_owner, "POST", &format!("/v1/assets/{a}/revoke"), None);
+    }
+    let tried: i64 = c
+        .query_one("SELECT last_value FROM tried", &[])
+        .unwrap()
+        .get(0);
+    assert_eq!(tried, 4, "one attempt for each request");
+}

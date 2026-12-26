@@ -126,8 +126,9 @@ every form of database-administrator compromise:
   from its signed audit events, that the broker has not confirmed it, and
   warns after five minutes; it does not send the message again. It also holds
   a revocation back, with the same warning, when its address in the outbox was
-  changed, or when a newer active asset uses the same key, because a broker
-  revokes every version of a key at once. In these cases an operator revokes
+  changed, when the asset no longer shows the key it was registered with, or
+  when a newer active asset uses the same key, because a broker revokes every
+  version of a key at once. In these cases an operator revokes
   the key in the broker's own state
   ([docs/deployment.md](docs/deployment.md)). At the first start of 0.3.7, and
   after recovering a backup from before it, the list of waiting revocations
@@ -140,6 +141,17 @@ every form of database-administrator compromise:
   receives the message instead of the broker, and nothing is reported. The
   control plane refuses the asset all the same. To be certain, check the key
   in the broker's own state.
+- **For an asset registered before 0.3.7, the control plane knows its key from
+  the database only.** The audit events of such an asset do not name the key.
+  Someone who changes the key's name in the asset's row before the owner
+  revokes it has the broker told about another key, and one who hides such an
+  asset can have its key destroyed by a late revocation of an older asset with
+  the same key. Nothing is reported. The control plane does notice when the key
+  is missing from the row altogether.
+- **A key broker can get a revocation twice when the service stops within
+  seconds of the delivery** and someone cuts the newest event off and marks the
+  message as undelivered. This does harm only if the key was replaced in the
+  broker alone in the meantime.
 - **Someone who owns the database tables can lift the time limits within one
   transaction.** Statements are limited to 30 seconds and waits for a lock to
   10. A trigger can lift both for the transaction it runs in, so that one

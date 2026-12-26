@@ -1442,22 +1442,8 @@ fn one_damaged_event_stops_nothing_but_the_checkpoints() {
         assert_eq!(t.call(&w.a_owner, "GET", &asset, None).0, 200);
         t.ok(&w.a_owner, "POST", &format!("{asset}/revoke"), None);
         assert!(c.anchor.snapshot().revoked.contains(&w.dataset_a));
-        let m = encompute_control::transport::seal(
-            &c.signer,
-            "asset.revoked",
-            "keybroker-modelco",
-            Default::default(),
-            &serde_json::json!({"asset": w.dataset_a, "key_ref": "k", "key_version": 1}),
-            3600,
-        )
-        .unwrap();
-        sql(&url)
-            .execute(
-                "INSERT INTO outbox (message_id, recipient, url, envelope)
-                 VALUES ($1, 'keybroker-modelco', 'http://kb.internal:8760', $2)",
-                &[&m.message_id, &serde_json::to_value(&m).unwrap()],
-            )
-            .unwrap();
+        let model = format!("/v1/assets/{}/revoke", w.model_b);
+        t.ok(&w.b_owner, "POST", &model, None);
         c.tick();
         broker.up.store(true, SeqCst);
         c.tick();
