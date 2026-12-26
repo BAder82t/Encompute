@@ -165,9 +165,13 @@ broker that takes it revokes every version of the key for good.
   revocation, message deliveries that hang, audit events the database did not
   store, a slow audit check, or one background task that keeps failing. Alert
   on them too.
-- **Two control planes that share an anchor file no longer damage it.** This
-  could happen in 0.3.6 when an old process still ran while a new one started.
-  An anchor kept in OpenBao is not affected.
+- **Two control planes no longer write into the same temporary anchor file.** In
+  0.3.6 the anchor file could become unreadable when an old process still ran
+  while a new one started. Both have to be 0.3.7 for this, so stop every 0.3.6
+  process before the upgrade. One at a time is still the only supported way to
+  run them. An anchor kept in OpenBao is not affected.
+- **A state anchor that cannot be written makes `/ready` answer 503** after five
+  minutes. 0.3.6 only logged it.
 - New metrics: `encompute_background_age_seconds`,
   `encompute_audit_check_age_seconds`,
   `encompute_audit_checkpoint_overdue_seconds`,
