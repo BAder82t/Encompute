@@ -171,7 +171,8 @@ broker that takes it revokes every version of the key for good.
   process before the upgrade. One at a time is still the only supported way to
   run them. An anchor kept in OpenBao is not affected.
 - **A state anchor that cannot be written makes `/ready` answer 503** after five
-  minutes. 0.3.6 only logged it.
+  minutes: `state_anchor` while a revocation or another withdrawal waits for it,
+  `audit_checkpoint` when a checkpoint is due. 0.3.6 only logged it.
 - New metrics: `encompute_background_age_seconds`,
   `encompute_audit_check_age_seconds`,
   `encompute_audit_checkpoint_overdue_seconds`,
