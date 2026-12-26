@@ -116,7 +116,10 @@ asset's release policy.
   held back for an operator to look at when a newer active asset uses its key,
   when its address in the database was changed, or when the asset no longer
   shows the key it was registered with. For assets registered from 0.3.7 on,
-  the key is compared with the signed event of the registration.
+  the key is compared with the signed event of the registration; for older
+  ones, only whether they had a key. A recovery that lost the event of a
+  waiting revocation applies the revocation again, or names the asset if it was
+  revoked before 0.3.7.
   `encompute-control resolve-revocation` records that an operator dealt with
   one in the broker itself.
 - **The chain is read under a time limit and without the lock that requests
@@ -201,7 +204,8 @@ step 1, together. Everything recorded since then is lost.
   the message arrives. Someone who can write the database can delete the
   message: that is reported, but it is not sent again. If they change the
   broker's registered address before the asset is revoked, the message goes
-  there and counts as delivered, and nothing reports it. For an asset
+  there and counts as delivered, and nothing reports it. For a broker that had
+  no address then, the same holds for the first address it is given. For an asset
   registered before 0.3.7, neither does anything report that the name of its key
   was changed in the database. To be certain, revoke
   the key in the broker's own state with
