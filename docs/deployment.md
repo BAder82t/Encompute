@@ -283,15 +283,29 @@ refuse both, so there is no way back except restoring the backup of step 2.
 3. If you can, compare the newest audit events with a record kept outside the
    database, such as your log collector's. The upgrade keeps every existing
    event, and nothing in the database can show whether one was planted.
+   Also list the key revocations that never reached their broker, because the
+   first start of 0.3.7 sends them:
+
+   ```sql
+   SELECT message_id, recipient, envelope->'payload' AS key, created_at
+     FROM outbox WHERE delivered_at IS NULL;
+   ```
+
+   A broker revokes every version of a key at once. If you have already
+   revoked one of these keys by hand and put a new version in its place, the
+   message would destroy the new one. The control plane holds it back when a
+   newer active asset uses the same key, but it cannot see a key that was only
+   replaced in the broker. For each such message run `UPDATE outbox SET
+   delivered_at = now() WHERE message_id = '...'` before the upgrade.
 4. Start 0.3.7. The first start applies the migration, anchors the audit chain
    as it stands, and records in the anchor the last event without a signature
    and its hash. It logs `audit_signing_started` and writes the audit event
    `audit.signing.started`, both with `unsigned_to` (its position) and
    `unsigned_root` (its hash). Compare both with the last audit event of the
-   backup of step 2 (`SELECT seq, hash FROM audit_head` in the backup). **If
-   this start was interrupted before it logged that line, the comparison is
-   mandatory.** When either differs, someone added or replaced events in
-   between. Stop, restore the backup of step 2 and start again.
+   backup of step 2 (`SELECT seq, hash FROM audit_head` in the backup). **Do
+   not skip this:** nothing else shows events that were added or replaced
+   between the backup and this start. When either value differs, stop, restore
+   the backup of step 2 and start again.
 5. Older events now show as `not_individually_signed` in `GET /v1/audit` and
    `encompute audit list`. Later ones show as `valid`.
 
@@ -858,9 +872,10 @@ five minutes, the background work has not completed a round, the audit chain
 could not be checked or its check made no progress, or a due checkpoint could
 not be made (which includes a state anchor that cannot be written). The
 metrics `encompute_background_age_seconds`, `encompute_audit_check_age_seconds`
-and `encompute_audit_checkpoint_overdue_seconds` show the three ages. A key
-broker that does not answer delays a round by its timeout, 30 seconds, not by
-one for each message, and is then asked less often, at least once a minute.
+and `encompute_audit_checkpoint_overdue_seconds` show the three ages. Messages
+to key brokers are sent apart from this work, one for each broker in turn. A
+broker that does not answer delays the others by its timeout, 30 seconds, not
+by one for each message, and is then asked less often, at least once a minute.
 
 `/ready` also answers 503 as soon as a check has found the audit chain broken
 or behind the anchor (`audit_chain`), and until a complete pass finds it whole
@@ -998,9 +1013,23 @@ Every refusal is ENC2605.
   - `key_revocation_undelivered`: a key broker has not received a revocation
     for five minutes (`encompute_undelivered_revocation_seconds` is its age,
     the log line `outbox_retry` gives the reason, and
-    `SELECT recipient, url, attempts, last_error FROM outbox WHERE delivered_at
-    IS NULL` lists them). A broker you retired for good stays in this list
-    until you disable its service account;
+    `SELECT message_id, recipient, url, attempts, last_error FROM outbox WHERE
+    delivered_at IS NULL` lists them). What waits is known from the signed audit
+    events: each `key.revocation.sent` or `key.revocation.waiting` without a
+    `key.revocation.delivered` for the same message. If the list does not show
+    one, someone deleted it from the database. The log line
+    `key_revocation_held` means that a newer asset uses the same key, which the
+    message would destroy too. When the message cannot or must not be
+    delivered, revoke the old key in the broker's own state, then run
+    `encompute-control resolve-revocation --operator NAME --message ID`. The
+    decision is recorded in the audit trail. A broker you retired for good stays
+    in this list until you disable its service account;
+  - `audit_events_suppressed`: the database did not store an audit event, and
+    its operation was refused. Someone or something suppresses them. The
+    warning stays until the next start, because nothing shows that the cause is
+    gone;
+  - `audit_check_slow`: the last look at the newest audit events took over five
+    seconds, and operations that write one had to wait;
   - `background_TASK`: this background task has failed for five minutes (the
     log line `background_error` gives the reason).
 
@@ -1134,6 +1163,7 @@ encompute-control serve
 encompute-control verify-state           # does the database extend the anchor?
 encompute-control recover --operator NAME [--audit-head POSITION:HASH]
 encompute-control anchor-ledgers --operator NAME (--asset ID ... | --all)   # anchor unanchored privacy ledgers, audited
+encompute-control resolve-revocation --operator NAME --message ID   # a revocation dealt with in the key broker itself, audited
 encompute-control public-key FILE        # a service key's public key, for registration
 
 encompute login --url URL --token-file TOKEN

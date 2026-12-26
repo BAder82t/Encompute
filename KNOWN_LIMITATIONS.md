@@ -105,18 +105,31 @@ every form of database-administrator compromise:
   someone who can write to the database can remove its first signed event and
   add an unsigned one, which the next start takes for an old event (marked
   `not_individually_signed`), or replace the last old one. Comparing
-  `unsigned_to` and `unsigned_root` with the backup shows both: that step of the upgrade is mandatory after an interrupted start
-  ([docs/deployment.md](docs/deployment.md)).
+  `unsigned_to` and `unsigned_root` with the backup shows both: that step of
+  the upgrade is mandatory ([docs/deployment.md](docs/deployment.md)).
 - **The newest audit events can be removed while the service is stopped.**
   Every event is signed from 0.3.7, but events after the last checkpoint
   (every 100 events by default) can be cut off the end without detection
   unless the service is running and has seen them.
 - **A change to audit events already checked is found late.** While the
   service runs, it goes over the whole audit chain about once a minute, 5,000
-  events every two seconds (about seven minutes for a million events). Until
+  events every two seconds (about seven minutes for a million events). Someone
+  who slows the reads down or makes them fail can stretch that before `/ready`
+  answers 503: to about seven minutes on a small trail and about twenty for a
+  million events. The failures are logged and counted meanwhile. Until
   that pass reaches a changed or deleted event, `GET /v1/audit` serves the
   database as it is. An event with a valid signature is always as the control
   plane wrote it.
+- **A key broker that is told late, or not at all, keeps its key.** The control
+  plane sends a revocation until the broker takes it, but someone who can write
+  to the database can delete the message. The control plane then still knows,
+  from its signed audit events, that the broker has not confirmed it, and
+  warns after five minutes; it does not send the message again. It also holds
+  a revocation back, with the same warning, when a newer active asset uses the
+  same key, because a broker revokes every version of a key at once. In both
+  cases an operator revokes the key in the broker's own state
+  ([docs/deployment.md](docs/deployment.md)). At the first start of 0.3.7 the
+  list of waiting revocations comes from the database as it stands.
 - **A valid signature does not say that the operation took effect.** It says
   that the control plane wrote the event. An event is signed inside the
   transaction of its operation, so someone who can both write to the database

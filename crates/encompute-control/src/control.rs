@@ -97,6 +97,13 @@ pub struct Control {
     pub deliveries: std::sync::Mutex<crate::ops::Deliveries>,
     /// A revocation has not reached its key broker for [`STALLED_AFTER`].
     pub undelivered: std::sync::atomic::AtomicBool,
+    /// Which revocations wait for their key broker, as the signed audit
+    /// events say. Process memory, filled from the checked chain.
+    pub revocations: std::sync::Mutex<crate::ops::Revocations>,
+    /// The database did not store an audit event since the start.
+    pub suppressed: std::sync::atomic::AtomicBool,
+    /// The last look at the newest audit events took over [`SLOW_CHECK`].
+    pub audit_slow: std::sync::atomic::AtomicBool,
 }
 
 /// Audit events (position, hash) this process checked up to.
@@ -135,6 +142,10 @@ pub struct Background {
 /// `/ready` answers 503 then.
 pub const STALLED_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// A look at the newest audit events reads a few rows: one that takes longer
+/// than this is held up in the database, and operations wait meanwhile.
+const SLOW_CHECK: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Runs `f`; a panic in it is an error, not the end of the thread.
 fn caught(f: impl FnOnce() -> Result<()>) -> Result<()> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
@@ -161,11 +172,12 @@ const RECHECK_CHUNKS: usize = 5;
 
 /// Whether a pass over `events` that began `ago` takes far longer than one
 /// does (about 2.5 s for each 5000 events, the pauses included): it is slowed
-/// down or made to fail. Its steps then no longer count as looks at the
+/// down or made to fail. Messages are delivered in a thread of their own, so
+/// that a key broker that does not answer is not mistaken for it. Its steps then no longer count as looks at the
 /// chain.
 fn overdue(ago: std::time::Duration, events: i64) -> bool {
     let steps = u64::try_from(events / 5000).unwrap_or(0) + 1;
-    ago > std::time::Duration::from_secs(steps.saturating_mul(10).saturating_add(120))
+    ago > std::time::Duration::from_secs(steps.saturating_mul(4).saturating_add(120))
 }
 
 pub fn rollback(what: &str, detail: impl std::fmt::Display) -> Error {
@@ -354,6 +366,9 @@ impl Control {
             failing: Default::default(),
             deliveries: Default::default(),
             undelivered: Default::default(),
+            revocations: Default::default(),
+            suppressed: Default::default(),
+            audit_slow: Default::default(),
             background: Default::default(),
         };
         c.ensure_self_registered()?;
@@ -522,6 +537,9 @@ impl Control {
             failing: Default::default(),
             deliveries: Default::default(),
             undelivered: Default::default(),
+            revocations: Default::default(),
+            suppressed: Default::default(),
+            audit_slow: Default::default(),
             background: Default::default(),
         })
     }
@@ -581,7 +599,11 @@ impl Control {
         };
         // The anchored event has to be among the very rows that are checked:
         // a query of its own could be answered differently.
+        // The same holds for the last unsigned one.
         let anchored = (a.audit_seq, a.audit_root.clone());
+        let old_end = a.audit_unsigned_to.zip(a.audit_unsigned_root.clone());
+        let want = std::iter::once(anchored).chain(old_end.clone()).collect();
+        let mut revocations = crate::ops::Revocations::default();
         let ((seq, root), missing) = audit::verify_holding(
             &mut *c,
             0,
@@ -590,8 +612,13 @@ impl Control {
                 &audit::EventKey::new(&self.signer, unsigned_to)
                     .with_lost(a.audit_signatures_lost.clone()),
             ),
-            &[anchored].into(),
+            &want,
             None,
+            &mut |e| {
+                if e.seq > unsigned_to {
+                    revocations.see(e);
+                }
+            },
         )?;
         if !anchor_existed {
             let spent: i64 = c
@@ -608,6 +635,14 @@ impl Control {
                 ));
             }
             return Ok(());
+        }
+        if let Some((n, _)) = old_end.filter(|e| missing.contains(e)) {
+            return Err(rollback(
+                "AUDIT",
+                format!(
+                    "audit event {n}, the last one from before events were signed, is missing or not the one the anchor recorded"
+                ),
+            ));
         }
         if !missing.is_empty() {
             return Err(rollback(
@@ -655,8 +690,9 @@ impl Control {
                 }
             }
         }
-        check_negatives(&mut *c, &a, &|_| false, &rollback)?;
+        check_negatives(&mut *c, &a, &|_| false, &rollback, None)?;
         self.note_audit_seen(seq, root);
+        *self.revocations() = revocations;
         Ok(())
     }
 
@@ -679,8 +715,24 @@ impl Control {
             let (unsigned_to, root, cp) = self.db.tx(|t| {
                 t.query_one("SELECT seq FROM audit_head WHERE id FOR UPDATE", &[])
                     .map_err(db_err)?;
-                let n = audit::last_unsigned(t)?;
-                let root = audit::hash_at(t, n)?.unwrap_or_default();
+                // The position and its hash come from the very rows that are
+                // checked: a query of its own could be answered differently,
+                // and the operator compares them with the backup.
+                let anchor = (a.audit_seq, a.audit_root.clone());
+                let chain = audit::survey(t, &self.signer, &[anchor.clone()].into())?;
+                if !chain.found.contains(&anchor) {
+                    return Err(rollback(
+                        "AUDIT",
+                        format!("the anchored audit event {anchored} is missing or differs"),
+                    ));
+                }
+                let (n, root) = chain.unsigned_end.clone();
+                if let Some((_, bad)) = chain.not_signed.last().filter(|(_, b)| *b > n) {
+                    return Err(rollback(
+                        "AUDIT",
+                        format!("audit event {bad} is not signed by this control plane, but an earlier one is"),
+                    ));
+                }
                 let said = t
                     .query_opt(
                         "SELECT 1 FROM audit_events WHERE seq > $1 AND action = 'audit.signing.started' LIMIT 1",
@@ -703,12 +755,15 @@ impl Control {
                         .r#ref("unsigned_root", root.clone())
                         .r#ref("previously_anchored", anchored.to_string()),
                     )?;
+                    self.note_waiting(t)?;
                 }
+                // From the end of the chain just checked, whatever the
+                // database shows of it now.
                 let cp = audit::checkpoint_extending(
                     t,
                     &self.signer,
-                    a.audit_seq,
-                    &a.audit_root,
+                    chain.head.0,
+                    &chain.head.1,
                     &audit::EventKey::new(&self.signer, n),
                     &Default::default(),
                     None,
@@ -730,7 +785,8 @@ impl Control {
             .field("unsigned_root", root)
             .field("previously_anchored", anchored)
             .emit();
-        Ok(())
+        // Looks at the events just written.
+        self.watch_audit()
     }
 
     /// What checks the audit events' signatures. An anchor without the
@@ -785,18 +841,50 @@ impl Control {
         let mut must = written.clone();
         must.insert(self.audit_seen().last);
         let limits = self.audit_limits(from);
-        let (seq, root) = self.db.tx(|t| {
+        let began = std::time::Instant::now();
+        let mut new = vec![];
+        let r = self.db.tx(|t| {
+            new.clear();
             limits.apply(t)?;
             t.query_one("SELECT seq FROM audit_head WHERE id FOR UPDATE", &[])
                 .map_err(db_err)?;
-            audit::verify_from(t, from, &root, Some(&key), &must, Some(&limits))
-        })?;
+            let (end, missing) = audit::verify_holding(
+                t,
+                from,
+                &root,
+                Some(&key),
+                &must,
+                Some(&limits),
+                &mut |e| {
+                    if crate::ops::Revocations::concerns(e) {
+                        new.push(e.clone());
+                    }
+                },
+            )?;
+            audit::none_missing(&missing)?;
+            Ok(end)
+        });
+        let slow = began.elapsed() > SLOW_CHECK;
+        if slow && !self.audit_slow.swap(true, Relaxed) {
+            LogLine::new(&self.service_id, "audit_check_slow")
+                .field("seconds", began.elapsed().as_secs())
+                .emit();
+        }
+        self.audit_slow.store(slow, Relaxed);
+        let (seq, root) = r?;
         self.note_audit_seen(seq, root);
+        {
+            let mut known = self.revocations();
+            new.iter().for_each(|e| known.see(e));
+        }
         self.db.forget_written(&written);
         // An event the database refused to store is in no chain, and its
         // operation was refused; but someone suppresses them.
         match self.db.take_dropped() {
-            Some(why) => Err(Error::new(Code::TrustEvidence, why)),
+            Some(why) => {
+                self.suppressed.store(true, Relaxed);
+                Err(Error::new(Code::TrustEvidence, why))
+            }
             None => Ok(()),
         }
     }
@@ -1737,15 +1825,21 @@ impl Control {
         .into_iter()
         .flatten()
         .collect();
-        let r = check_negatives(&mut *c, &probe, &|_| false, &|what, detail| {
-            self.rollback_alarm("security-negative", what);
-            runtime_rollback(
-                what,
-                format!(
+        let r = check_negatives(
+            &mut *c,
+            &probe,
+            &|_| false,
+            &|what, detail| {
+                self.rollback_alarm("security-negative", what);
+                runtime_rollback(
+                    what,
+                    format!(
                     "{detail}; the call is not acknowledged and the anchor holds the transition"
                 ),
-            )
-        });
+                )
+            },
+            None,
+        );
         let mut tolerated = self
             .refused_negatives
             .lock()
@@ -1795,8 +1889,13 @@ impl Control {
         let r = self.anchor.with_state(|a| {
             let mut c = self.db.conn()?;
             let mut t = c.transaction().map_err(db_err)?;
-            t.batch_execute(ENFORCE_TIMEOUT).map_err(db_err)?;
-            check_negatives(&mut t, a, &|id| tolerated.contains(id), &runtime_rollback)
+            check_negatives(
+                &mut t,
+                a,
+                &|id| tolerated.contains(id),
+                &runtime_rollback,
+                Some(std::time::Instant::now()),
+            )
         });
         match r {
             Ok(()) => Ok(()),
@@ -2011,8 +2110,15 @@ impl Control {
             audit: now,
             checkpoint: now,
         });
+        // Messages in a thread of their own: a key broker that does not
+        // answer holds up no other work.
+        let sender = me.clone();
         std::thread::spawn(move || loop {
-            me.tick();
+            sender.tick_deliveries();
+            std::thread::sleep(Duration::from_secs(2));
+        });
+        std::thread::spawn(move || loop {
+            me.tick_work();
             std::thread::sleep(Duration::from_secs(2));
         });
     }
@@ -2058,12 +2164,20 @@ impl Control {
 
     /// What needs an operator while the service can still be used: `/ready`
     /// names them and answers 200, because taking the control plane out of
-    /// service would not help. A key broker that has not got a revocation,
-    /// and background work that keeps failing.
+    /// service would not help. A key broker that has not got a revocation, an
+    /// audit event the database did not store (until the next start: nothing
+    /// shows that the cause is gone), a look at the newest events that was held
+    /// up, and background work that keeps failing.
     pub fn warnings(&self) -> Vec<String> {
         let mut out = vec![];
         if self.undelivered.load(Relaxed) {
             out.push("key_revocation_undelivered".to_owned());
+        }
+        if self.suppressed.load(Relaxed) {
+            out.push("audit_events_suppressed".to_owned());
+        }
+        if self.audit_slow.load(Relaxed) {
+            out.push("audit_check_slow".to_owned());
         }
         out.extend(
             self.failing_long()
@@ -2088,38 +2202,53 @@ impl Control {
         self.failing.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// One round of the periodic work. A task that fails or panics is
-    /// logged, and the others still run.
-    pub fn tick(&self) {
-        let report = |what: &str, f: &dyn Fn() -> Result<()>| {
-            let r = caught(f);
-            {
-                let mut failing = self.lock_failing();
-                match &r {
-                    Ok(()) => {
-                        failing.remove(what);
-                    }
-                    Err(_) => {
-                        failing
-                            .entry(what.to_owned())
-                            .or_insert_with(std::time::Instant::now);
-                    }
+    /// Runs one background task: a failure or panic is logged, counted and
+    /// remembered.
+    fn report(&self, what: &str, f: &dyn Fn() -> Result<()>) {
+        let r = caught(f);
+        {
+            let mut failing = self.lock_failing();
+            match &r {
+                Ok(()) => {
+                    failing.remove(what);
+                }
+                Err(_) => {
+                    failing
+                        .entry(what.to_owned())
+                        .or_insert_with(std::time::Instant::now);
                 }
             }
-            if let Err(e) = r {
-                self.metrics.inc("encompute_background_errors_total", what);
-                LogLine::new(&self.service_id, "background_error")
-                    .field("task", what)
-                    .field("error", e.message)
-                    .emit();
-            }
-        };
+        }
+        if let Err(e) = r {
+            self.metrics.inc("encompute_background_errors_total", what);
+            LogLine::new(&self.service_id, "background_error")
+                .field("task", what)
+                .field("error", e.message)
+                .emit();
+        }
+    }
+
+    /// One round of everything periodic.
+    pub fn tick(&self) {
+        self.tick_work();
+        self.tick_deliveries();
+    }
+
+    /// One round of message deliveries.
+    fn tick_deliveries(&self) {
+        self.report("outbox", &|| self.deliver_outbox());
+        self.report("undelivered", &|| self.measure_undelivered());
+    }
+
+    /// One round of the other periodic work. A task that fails does not keep
+    /// the others from running.
+    fn tick_work(&self) {
+        let report = |what: &str, f: &dyn Fn() -> Result<()>| self.report(what, f);
         report("health", &|| self.expire_evaluators());
         report("schedule", &|| self.schedule_pending());
         report("enforce", &|| self.enforce());
         report("anchor_ledgers", &|| self.anchor_pending_genesis());
         report("anchor", &|| self.sync_anchor());
-        report("outbox", &|| self.deliver_outbox());
         report("nonces", &|| {
             self.db
                 .conn()
@@ -2165,7 +2294,6 @@ impl Control {
     /// Sets the gauges read from the database.
     fn measure(&self) -> Result<()> {
         self.note_anchor_size();
-        self.measure_undelivered()?;
         let ids = self.unanchored_ledgers()?;
         self.metrics
             .set("encompute_unanchored_ledgers", "all", ids.len() as i64);
@@ -2244,7 +2372,11 @@ fn recreate_frozen_ledger(
 
 /// What bounds the live check's wait on the database: it fails (the request
 /// fails, nothing latches) rather than wait longer on a lock a writer holds.
+/// Set before each of its queries, since code in the database can lift it for
+/// the ones after its own.
 const ENFORCE_TIMEOUT: &str = "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '5s'";
+/// How long all of its queries may take before the next one is not begun.
+const ENFORCE_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Fails with `fail(what, detail)` when the database undoes a security-negative
 /// transition `a` records: a revoked asset that is not revoked, a disabled
@@ -2252,11 +2384,13 @@ const ENFORCE_TIMEOUT: &str = "SET LOCAL lock_timeout = '5s'; SET LOCAL statemen
 /// that is not ended, a withdrawn approval, a removed project membership or a
 /// removed role that the database holds again. Run at start-up over the whole
 /// anchor, and by [`Control::anchor_negatives`] over what a call committed.
+/// With `bounded_since`, each query and all of them together are bounded.
 fn check_negatives(
     c: &mut impl GenericClient,
     a: &crate::anchor::StateAnchor,
     skip: &dyn Fn(&str) -> bool,
     fail: &dyn Fn(&str, String) -> Error,
+    bounded_since: Option<std::time::Instant>,
 ) -> Result<()> {
     // The first row of `sql` over `ids` that `skip` does not excuse (absent
     // rows are fine: IDs are never reissued, so an absent one cannot act,
@@ -2265,6 +2399,15 @@ fn check_negatives(
         |sql: &str, ids: &std::collections::BTreeSet<String>| -> Result<Option<(String, String)>> {
             if ids.is_empty() {
                 return Ok(None);
+            }
+            if let Some(began) = bounded_since {
+                if began.elapsed() > ENFORCE_WITHIN {
+                    return Err(Error::new(
+                        Code::Remote,
+                        "database: the check of revoked and ended state takes too long",
+                    ));
+                }
+                c.batch_execute(ENFORCE_TIMEOUT).map_err(db_err)?;
             }
             let ids: Vec<&String> = ids.iter().collect();
             Ok(c.query(sql, &[&ids])

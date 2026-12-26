@@ -303,3 +303,254 @@ fn a_broker_that_fails_slowly_does_not_hold_up_the_others() {
     assert!(at.elapsed() < Duration::from_secs(5), "{:?}", at.elapsed());
     assert_eq!(n.received().len(), 1);
 }
+
+fn warnings(t: &T) -> Value {
+    ready(t).1["warnings"].clone()
+}
+
+/// The signed audit events of one action: what each says of its message.
+fn events(url: &str, action: &str) -> Vec<String> {
+    sql(url)
+        .query(
+            "SELECT refs->>'message' FROM audit_events WHERE action = $1 ORDER BY seq",
+            &[&action],
+        )
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect()
+}
+
+/// `STALLED_AFTER` in the past, for the revocations that wait.
+fn long_waiting(t: &T) {
+    t.control.revocations.lock().unwrap().waited(3600);
+}
+
+/// A waiting revocation deleted from the outbox, or marked as delivered:
+/// the signed audit events still say that it waits, also after a restart.
+#[test]
+fn a_revocation_taken_out_of_the_outbox_is_still_reported() {
+    for stmt in [
+        "DELETE FROM outbox",
+        "UPDATE outbox SET delivered_at = now()",
+    ] {
+        let Some((w, n)) = revoked_with_the_broker_down() else {
+            return;
+        };
+        n.up.store(true, SeqCst);
+        sql(&w.env0.url).batch_execute(stmt).unwrap();
+        w.t.control.tick();
+        long_waiting(&w.t);
+        w.t.control.tick();
+        assert!(n.received().is_empty());
+        assert_eq!(warnings(&w.t), json!(["key_revocation_undelivered"]));
+        let env0 = w.env0;
+        drop(w.t);
+        let t = start_with(&env0, n);
+        long_waiting(&t);
+        t.control.tick();
+        assert_eq!(warnings(&t), json!(["key_revocation_undelivered"]));
+        // An operator revoked the key in the broker's own state.
+        let id = events(&env0.url, "key.revocation.sent").pop().unwrap();
+        assert!(t.control.resolve_revocation("op", "another").is_err());
+        t.control.resolve_revocation("op", &id).unwrap();
+        t.control.tick();
+        assert_eq!(ready(&t), (200, json!({"ready": true})));
+        drop(t);
+        let t = start_with(&env0, n);
+        long_waiting(&t);
+        t.control.tick();
+        assert_eq!(ready(&t), (200, json!({"ready": true})));
+    }
+}
+
+/// Messages planted before a waiting revocation do not keep it back, and its
+/// age is not the one the row says.
+#[test]
+fn a_planted_message_does_not_keep_a_revocation_back() {
+    let Some((w, n)) = revoked_with_the_broker_down() else {
+        return;
+    };
+    let url = &w.env0.url;
+    sql(url)
+        .batch_execute(
+            "INSERT INTO outbox (message_id, recipient, url, envelope, attempts)
+               SELECT 'p' || i, 'nobody', url, jsonb_set(envelope, '{payload}', '{\"x\": 1}'), -2000000000
+                 FROM outbox, generate_series(1, 300) i;
+             UPDATE outbox SET created_at = '2100-01-01' WHERE message_id NOT LIKE 'p%'",
+        )
+        .unwrap();
+    w.t.control.tick();
+    long_waiting(&w.t);
+    w.t.control.tick();
+    assert_eq!(warnings(&w.t), json!(["key_revocation_undelivered"]));
+    n.up.store(true, SeqCst);
+    w.t.control.tick();
+    let got = n.received();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].1.kind, REVOKED);
+}
+
+/// A delivered revocation marked as waiting is not sent again: the broker
+/// would destroy a key that has replaced the revoked one.
+#[test]
+fn a_delivered_revocation_is_not_sent_again() {
+    let Some((w, n)) = revoked_with_the_broker_down() else {
+        return;
+    };
+    n.up.store(true, SeqCst);
+    w.t.control.tick();
+    assert_eq!(n.received().len(), 1);
+    assert_eq!(
+        events(&w.env0.url, "key.revocation.delivered"),
+        events(&w.env0.url, "key.revocation.sent")
+    );
+    let again = "UPDATE outbox SET delivered_at = NULL, message_id = 'other'";
+    sql(&w.env0.url).batch_execute(again).unwrap();
+    w.t.control.tick();
+    let env0 = w.env0;
+    drop(w.t);
+    let t = start_with(&env0, n);
+    t.control.tick();
+    assert_eq!(n.received().len(), 1);
+}
+
+/// The revoked key was replaced and registered with a new asset before the
+/// broker could be told: the message would destroy the new key, so an
+/// operator has to look.
+#[test]
+fn a_revocation_does_not_destroy_the_key_of_a_newer_asset() {
+    let Some((w, n)) = revoked_with_the_broker_down() else {
+        return;
+    };
+    let mut c = sql(&w.env0.url);
+    c.batch_execute(
+        "INSERT INTO assets (id, organization_id, kind, name, digest, policy, lineage_root, key_ref, status, created_by, created_at)
+           SELECT 'ast_newer', organization_id, kind, 'newer', digest, policy, 'ast_newer', key_ref, 'active', created_by, now() + interval '5 seconds'
+             FROM assets WHERE status = 'revoked'",
+    )
+    .unwrap();
+    n.up.store(true, SeqCst);
+    w.t.control.tick();
+    long_waiting(&w.t);
+    w.t.control.tick();
+    assert!(n.received().is_empty());
+    assert_eq!(warnings(&w.t), json!(["key_revocation_undelivered"]));
+    // Without the newer asset it goes out.
+    c.batch_execute("DELETE FROM assets WHERE id = 'ast_newer'")
+        .unwrap();
+    w.t.control.tick();
+    assert_eq!(n.received().len(), 1);
+}
+
+/// An upgrade: what waited at the first start is sent, whatever its age;
+/// what an earlier release had delivered is not, whatever the outbox says.
+#[test]
+fn an_upgrade_sends_only_what_was_waiting() {
+    let Some((w, n)) = revoked_with_the_broker_down() else {
+        return;
+    };
+    let env0 = w.env0;
+    drop(w.t);
+    let mut c = sql(&env0.url);
+    // As an earlier release leaves it, a minute ago.
+    c.batch_execute(
+        "ALTER TABLE audit_events DROP CONSTRAINT audit_events_signed;
+         UPDATE audit_events SET signature = NULL",
+    )
+    .unwrap();
+    let signer = ServiceSigner::from_seed("control-plane", &env0.seed).unwrap();
+    let aged = |url: &str, m: &mut MessageEnvelope| {
+        m.created_at -= 60;
+        m.signature = signer
+            .sign(
+                encompute_verification::service::SERVICE_MESSAGE,
+                &m.statement(),
+            )
+            .unwrap();
+        (url.to_owned(), serde_json::to_value(&*m).unwrap())
+    };
+    let was: Value = c
+        .query_one("SELECT envelope FROM outbox", &[])
+        .unwrap()
+        .get(0);
+    let mut waits: MessageEnvelope = serde_json::from_value(was).unwrap();
+    let mut done = waits.clone();
+    done.message_id = "msg_delivered_long_ago".into();
+    let (_, waits) = aged("", &mut waits);
+    let (_, done) = aged("", &mut done);
+    c.execute("UPDATE outbox SET envelope = $1", &[&waits])
+        .unwrap();
+    c.execute(
+        "INSERT INTO outbox (message_id, recipient, url, envelope, delivered_at)
+           SELECT 'msg_delivered_long_ago', recipient, url, $1, now() FROM outbox",
+        &[&done],
+    )
+    .unwrap();
+    let store = encompute_control::anchor::DirAnchor::new(env0.anchor_dir.clone()).unwrap();
+    let (a, _) = encompute_control::anchor::Anchor::open(Box::new(store), &signer).unwrap();
+    a.update(&signer, |a| {
+        a.audit_unsigned_to = None;
+        a.audit_unsigned_root = None;
+    })
+    .unwrap();
+    let t = start_with(&env0, n);
+    assert_eq!(events(&env0.url, "key.revocation.waiting").len(), 1);
+    c.batch_execute("UPDATE outbox SET delivered_at = NULL")
+        .unwrap();
+    n.up.store(true, SeqCst);
+    t.control.tick();
+    t.control.tick();
+    let got = n.received();
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_ne!(got[0].1.message_id, "msg_delivered_long_ago");
+}
+
+/// A broker that takes its messages slowly gets one in turn with the others.
+#[test]
+fn a_slow_broker_that_answers_does_not_hold_up_the_others() {
+    struct Slow(Mutex<Vec<String>>);
+    impl MessageTransport for &'static Slow {
+        fn send(&self, url: &str, _: &MessageEnvelope) -> encompute_ir::Result<()> {
+            self.0.lock().unwrap().push(url.into());
+            Ok(())
+        }
+    }
+    let Some(w) = world() else { return };
+    let env0 = w.t.env0;
+    drop(w.t.control);
+    for i in 0..30 {
+        queue(&env0, &format!("m{i}"), "http://slow", None);
+    }
+    queue(&env0, "last", "http://other", None);
+    let n: &'static Slow = Box::leak(Box::new(Slow(Default::default())));
+    let mut t = env0.start().unwrap();
+    std::sync::Arc::get_mut(&mut t.control).unwrap().transport = Box::new(n);
+    t.control.deliver_outbox().unwrap();
+    let got = n.0.lock().unwrap().clone();
+    assert_eq!(got.len(), 31);
+    assert_eq!(got[1], "http://other");
+}
+
+/// The outcome of one message cannot be stored: the others still go out, and
+/// it is not sent again and again.
+#[test]
+fn a_message_whose_outcome_cannot_be_stored_does_not_stop_the_others() {
+    let Some(w) = world() else { return };
+    let env0 = w.t.env0;
+    drop(w.t.control);
+    queue(&env0, "first", "http://good-a", None);
+    queue(&env0, "second", "http://good-b", None);
+    sql(&env0.url)
+        .batch_execute(
+            "CREATE FUNCTION r() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
+             CREATE TRIGGER r BEFORE UPDATE ON outbox FOR EACH ROW WHEN (OLD.message_id = 'first') EXECUTE FUNCTION r()",
+        )
+        .unwrap();
+    let n = Net::new(Duration::ZERO);
+    let t = start_with(&env0, n);
+    assert!(t.control.deliver_outbox().is_err());
+    let _ = t.control.deliver_outbox();
+    let got: Vec<_> = n.received().into_iter().map(|(u, _)| u).collect();
+    assert_eq!(got, ["http://good-a", "http://good-b"]);
+}

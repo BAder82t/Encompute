@@ -50,7 +50,12 @@ internally with AI assistance. No external review has been done.
   delivers the ones an earlier version gave up on. When a revocation has
   waited for five minutes, the control plane logs
   `key_revocation_undelivered`, `/ready` lists it under `warnings`, and
-  `encompute_undelivered_revocation_seconds` shows for how long. All 0.3
+  `encompute_undelivered_revocation_seconds` shows for how long. Signed audit
+  events (`key.revocation.sent`, `key.revocation.delivered`) say what waits, so
+  a message deleted from the database is reported too, and a delivered one is
+  not sent again. A revocation is held back, with the same warning, when a
+  newer active asset uses the same key. `encompute-control resolve-revocation`
+  records that an operator dealt with one in the key broker itself. All 0.3
   releases before 0.3.7 have this problem.
 - **A slow query on the audit events no longer blocks requests.** The check
   that signs a checkpoint used to hold the state anchor's lock while it read
@@ -60,8 +65,8 @@ internally with AI assistance. No external review has been done.
   work.** Each of its messages used to cost a timeout of 30 seconds, one after
   another. A message in the outbox that cannot be read no longer stops the
   others either.
-- **A lock held in the database fails an operation after ten seconds** instead
-  of blocking it for as long as it is held.
+- **A lock held in the database fails an operation after ten seconds,** and a
+  slow statement after 30, instead of blocking it for as long as they last.
 - **`encompute audit list` escapes control characters** and prints the
   signature's status in the first column. A line break or terminal code in a
   database field could otherwise look like another event. 0.3.6 has this
@@ -82,7 +87,9 @@ internally with AI assistance. No external review has been done.
 - Start-up verifies the signature of every audit event since the upgrade
   (about 40 seconds for a million events).
 - `/ready` can answer 200 with `warnings`: something needs an operator, but
-  the control plane can still be used.
+  the control plane can still be used. They name an undelivered revocation,
+  audit events the database did not store, a slow audit check, and a background
+  task that keeps failing.
 - `/ready` answers 503 while the audit chain is broken, and its body names the
   problems (`{"ready": false, "problems": ["audit_chain"]}`). A load balancer
   that uses `/ready` stops sending requests in that state; see "Operations" in

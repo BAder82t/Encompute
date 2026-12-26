@@ -613,10 +613,18 @@ fn shown(v: &Value) -> String {
 /// The longest text from the database shown in one column.
 const SHOWN: usize = 80;
 
-/// [`shown`], cut off, and with its spaces made visible: a value has none,
-/// and a line that wraps on a narrow terminal cannot look like two.
+/// [`shown`], cut off, and with everything but visible ASCII escaped: the
+/// control plane writes nothing else there, and blanks of any width could
+/// make a line that wraps on a narrow terminal look like two.
 fn column(v: &Value) -> String {
-    let s = shown(v).replace(' ', "\\u{20}");
+    let mut s = String::new();
+    for c in shown(v).chars() {
+        if c.is_ascii_graphic() {
+            s.push(c);
+        } else {
+            s.extend(c.escape_unicode());
+        }
+    }
     match s.char_indices().nth(SHOWN) {
         None => s,
         Some((at, _)) => format!("{}...", &s[..at]),
@@ -735,7 +743,7 @@ mod tests {
     #[test]
     fn database_text_cannot_leave_its_place_in_an_audit_line() {
         let fake =
-            "x\n    99  asset.approved  succeeded  asset  ast_1 usr_dr_smith\n\u{1b}[8m\u{9b}8m\u{202e}\r";
+            "x\u{a0}\u{3000}\u{3164}\n    99  asset.approved  succeeded  asset  ast_1 usr_dr_smith\n\u{1b}[8m\u{9b}8m\u{202e}\r";
         for field in ["action", "result", "resource_type", "resource_id", "actor"] {
             let mut e = json!({"seq": 7, "signature_status": "invalid"});
             e[field] = json!(fake);
@@ -743,6 +751,7 @@ mod tests {
             assert!(line.starts_with("INVALID SIGNATURE "), "{line}");
             assert!(line.contains("asset.approved"));
             assert!(!line.chars().any(|c| c.is_control() || c == '\u{202e}'));
+            assert!(line.chars().all(|c| c == ' ' || c.is_ascii_graphic()));
         }
         // Nor does it look like a second line where the terminal wraps it.
         let wrapped = format!("{}valid                 8  asset.approved", " ".repeat(60));

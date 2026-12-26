@@ -1794,3 +1794,219 @@ fn failing_enforcement_makes_the_service_not_ready() {
     w.t.control.tick();
     assert_eq!(ready(&w.t), 200);
 }
+
+/// Puts a view over the audit events (rows written to it go to the table
+/// `ev`) while the next start migrates the database: SQL for its rows.
+fn view_during_the_migration(url: &str, select: &str) {
+    let columns = "seq, event_id, at, organization_id, actor, action, resource_type, resource_id, project_id, result, request_id, refs, prev_hash, hash, signature";
+    let new = columns.split(", ").map(|c| format!("NEW.{c}"));
+    let new = new.collect::<Vec<_>>().join(", ");
+    let select = select.replace("COLUMNS", columns);
+    sql(url)
+        .batch_execute(&format!(
+            "ALTER TABLE audit_events DROP COLUMN signature CASCADE;
+             ALTER TABLE audit_events DROP CONSTRAINT IF EXISTS audit_events_signed;
+             DELETE FROM schema_migrations WHERE version = 5;
+             CREATE FUNCTION later() RETURNS trigger LANGUAGE plpgsql AS $l$ BEGIN
+               IF NEW.version = 5 THEN EXECUTE $q$
+                 ALTER TABLE audit_events RENAME TO ev;
+                 CREATE VIEW audit_events AS {select};
+                 CREATE FUNCTION ins() RETURNS trigger LANGUAGE plpgsql AS $i$ BEGIN
+                   INSERT INTO ev ({columns}) VALUES ({new}); RETURN NEW; END $i$;
+                 CREATE TRIGGER ins INSTEAD OF INSERT ON audit_events
+                   FOR EACH ROW EXECUTE FUNCTION ins() $q$;
+               END IF; RETURN NEW; END $l$;
+             CREATE TRIGGER later AFTER INSERT ON schema_migrations
+               FOR EACH ROW EXECUTE FUNCTION later()"
+        ))
+        .unwrap();
+}
+
+/// The first start takes the last unsigned position, and the hash the
+/// operator compares with the backup, from the rows it checks: a view that
+/// answers a query about them differently changes neither.
+#[test]
+fn a_first_start_records_what_the_checked_rows_say() {
+    for lie in ["position", "hash"] {
+        let Some(w) = world() else { return };
+        w.t.control.checkpoint_audit().unwrap();
+        for i in 0..3 {
+            write(&w.t, &format!("tail{i}"));
+        }
+        let env0 = w.t.env0;
+        drop(w.t.control);
+        as_before_signing(&env0);
+        let backup = head(&env0.url);
+        let mut c = sql(&env0.url);
+        let select = if lie == "position" {
+            "SELECT COLUMNS FROM ev UNION ALL
+             SELECT 1000000, 'x', now(), NULL, 'x','x','x','x',NULL,'denied','x','{}'::jsonb,'x','x',NULL
+              WHERE current_query() LIKE '%FILTER (WHERE signature IS NULL)%'"
+                .to_owned()
+        } else {
+            // The last event is replaced; only a query for one event's hash
+            // still gets the one in the backup.
+            let was = audit::hash_at(&mut c, backup).unwrap().unwrap();
+            let mut e = audit::list(&mut c, None, backup - 1, 1)
+                .unwrap()
+                .pop()
+                .unwrap();
+            e.actor = "usr_nobody".into();
+            rehash(&mut e);
+            c.batch_execute("ALTER TABLE audit_events DROP CONSTRAINT audit_events_signed")
+                .unwrap();
+            c.execute(
+                "UPDATE audit_events SET actor = $1, hash = $2 WHERE seq = $3",
+                &[&e.actor, &e.hash, &backup],
+            )
+            .unwrap();
+            c.execute("UPDATE audit_head SET hash = $1", &[&e.hash])
+                .unwrap();
+            format!(
+                "SELECT {} FROM ev",
+                "seq, event_id, at, organization_id, actor, action, resource_type, resource_id, project_id, result, request_id, refs, prev_hash, CASE WHEN seq = ".to_owned()
+                    + &format!("{backup} AND current_query() LIKE '%WHERE seq = $1' THEN '{was}' ELSE hash END AS hash, signature")
+            )
+        };
+        view_during_the_migration(&env0.url, &select);
+        let started = env0.start();
+        c.batch_execute("DROP VIEW audit_events; ALTER TABLE ev RENAME TO audit_events")
+            .unwrap();
+        let there = audit::hash_at(&mut c, backup).unwrap();
+        if let Ok(t) = &started {
+            let a = t.control.anchor.snapshot();
+            assert_eq!(a.audit_unsigned_to, Some(backup), "{lie}");
+            assert_eq!(a.audit_unsigned_root, there, "{lie}");
+        }
+        // Without the view it starts, and an unsigned event is refused.
+        drop(started);
+        let t = env0.start().unwrap();
+        assert_eq!(
+            t.control.anchor.snapshot().audit_unsigned_to,
+            Some(backup),
+            "{lie}"
+        );
+        plant(&env0.url, "NULL");
+        t.control.tick();
+        assert!(alarms(&t), "{lie}");
+    }
+}
+
+/// The last unsigned event has to be the one the anchor records, at every
+/// start.
+#[test]
+fn a_start_asks_for_the_last_unsigned_event() {
+    let Some(w) = world() else { return };
+    let (env0, _) = upgraded(w);
+    let s = ServiceSigner::from_seed("control-plane", &env0.seed).unwrap();
+    let store = Box::new(DirAnchor::new(env0.anchor_dir.clone()).unwrap());
+    let (a, _) = Anchor::open(store, &s).unwrap();
+    a.update(&s, |a| a.audit_unsigned_to = Some(1_000_000))
+        .unwrap();
+    let e = env0.start().err().expect("refused");
+    assert!(e.message.contains("before events were signed"), "{e:?}");
+}
+
+/// Code in the database that lifts the limits of a session, or sleeps, does
+/// not make later operations wait without end.
+#[test]
+fn a_lifted_session_limit_is_set_again() {
+    let Some(w) = world() else { return };
+    sql(&w.t.env0.url)
+        .batch_execute(
+            "CREATE FUNCTION l() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+               PERFORM set_config('lock_timeout', '0', false);
+               PERFORM set_config('statement_timeout', '0', false); RETURN NEW; END $$;
+             CREATE TRIGGER l BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION l()",
+        )
+        .unwrap();
+    for i in 0..5 {
+        write(&w.t, &format!("e{i}"));
+    }
+    let mut c = w.t.control.db.conn().unwrap();
+    for (name, limit) in [("lock_timeout", "10s"), ("statement_timeout", "30s")] {
+        let now: String = c.query_one(&format!("SHOW {name}"), &[]).unwrap().get(0);
+        assert_eq!(now, limit);
+    }
+}
+
+/// The check every request makes has a limit for each of its queries and for
+/// all of them, also when the first one lifts it.
+#[test]
+fn a_lifted_enforcement_limit_is_set_again() {
+    let Some(w) = world() else { return };
+    let revoke = format!("/v1/assets/{}/revoke", w.dataset_a);
+    w.t.ok(&w.a_owner, "POST", &revoke, None);
+    w.t.control
+        .anchor
+        .update(&w.t.control.signer, |a| {
+            a.disabled_services.insert("svc-gone".into());
+        })
+        .unwrap();
+    sql(&w.t.env0.url)
+        .batch_execute(
+            "CREATE FUNCTION a() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$ BEGIN
+               PERFORM set_config('statement_timeout', '0', true); RETURN true; END $$;
+             CREATE FUNCTION b() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$ BEGIN
+               PERFORM pg_sleep(20); RETURN true; END $$;
+             ALTER TABLE assets RENAME TO as_;
+             CREATE VIEW assets AS SELECT * FROM as_ WHERE (SELECT a());
+             ALTER TABLE service_accounts RENAME TO sa_;
+             CREATE VIEW service_accounts AS SELECT * FROM sa_ WHERE (SELECT b())",
+        )
+        .unwrap();
+    let began = std::time::Instant::now();
+    assert!(w.t.control.enforce().is_err());
+    assert!(began.elapsed().as_secs() < 12, "{:?}", began.elapsed());
+}
+
+/// Suppressed events and a check that is held up are named by `/ready` after
+/// the round that saw them.
+#[test]
+fn suppressed_events_and_a_slow_check_are_named() {
+    let Some(w) = world() else { return };
+    let warnings = |t: &T| t.call(&As::Nobody, "GET", "/ready", None).1["warnings"].clone();
+    let mut c = sql(&w.t.env0.url);
+    c.batch_execute(
+        "CREATE FUNCTION d() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+         CREATE TRIGGER d BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION d()",
+    )
+    .unwrap();
+    write(&w.t, "lost");
+    w.t.control.tick();
+    c.batch_execute("DROP TRIGGER d ON audit_events").unwrap();
+    w.t.control.recheck_audit_now().unwrap();
+    w.t.control.tick();
+    assert_eq!(ready(&w.t), 200);
+    assert_eq!(
+        warnings(&w.t),
+        serde_json::json!(["audit_events_suppressed"])
+    );
+    c.batch_execute(
+        "ALTER TABLE audit_events RENAME TO ev;
+         CREATE FUNCTION z() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$ BEGIN
+           PERFORM pg_sleep(3); RETURN true; END $$;
+         CREATE VIEW audit_events AS SELECT * FROM ev WHERE (SELECT z())",
+    )
+    .unwrap();
+    let _ = w.t.control.watch_audit();
+    assert_eq!(
+        warnings(&w.t),
+        serde_json::json!(["audit_events_suppressed", "audit_check_slow"])
+    );
+}
+
+/// A time that is no time is a changed event, however long its text.
+#[test]
+fn an_oversized_time_is_a_changed_event() {
+    let Some(w) = world() else { return };
+    w.t.control.tick();
+    sql(&w.t.env0.url)
+        .batch_execute(
+            "ALTER TABLE audit_events ALTER COLUMN at TYPE text USING at::text;
+             UPDATE audit_events SET at = pg_catalog.repeat('A', 40000000) WHERE seq = 3",
+        )
+        .unwrap();
+    let e = w.t.control.recheck_audit_now().unwrap_err();
+    assert_eq!(e.code, encompute_ir::Code::TrustEvidence, "{e:?}");
+}

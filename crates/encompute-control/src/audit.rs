@@ -414,7 +414,7 @@ fn columns() -> String {
     .map(|c| format!("pg_catalog.left({c}, {MAX_FIELD}) AS {c}"))
     .join(", ");
     format!(
-        "seq, at, {text}, CASE WHEN pg_catalog.length(refs::pg_catalog.text) OPERATOR(pg_catalog.<=) {MAX_FIELD} THEN refs END AS refs"
+        "seq, CASE WHEN pg_catalog.length(at::pg_catalog.text) OPERATOR(pg_catalog.<=) 64 THEN at END AS at, {text}, CASE WHEN pg_catalog.length(refs::pg_catalog.text) OPERATOR(pg_catalog.<=) {MAX_FIELD} THEN refs END AS refs"
     )
 }
 
@@ -825,9 +825,15 @@ pub fn verify_from(
     must: &Written,
     limits: Option<&Limits>,
 ) -> Result<(i64, String)> {
-    let (end, missing) = verify_holding(c, from, root, key, must, limits)?;
+    let (end, missing) = verify_holding(c, from, root, key, must, limits, &mut |_| {})?;
+    none_missing(&missing)?;
+    Ok(end)
+}
+
+/// Fails when `missing` names an event.
+pub fn none_missing(missing: &Written) -> Result<()> {
     match missing.first() {
-        None => Ok(end),
+        None => Ok(()),
         Some((seq, _)) => Err(chain_err(format!(
             "audit event {seq}, which this control plane wrote or checked before, is missing or differs"
         ))),
@@ -835,6 +841,7 @@ pub fn verify_from(
 }
 
 /// [`verify_from`], returning the events of `want` the chain does not hold.
+/// `see` is given each event that was accepted, oldest first.
 pub fn verify_holding(
     c: &mut impl GenericClient,
     from: i64,
@@ -842,12 +849,15 @@ pub fn verify_holding(
     key: Option<&EventKey>,
     want: &Written,
     limits: Option<&Limits>,
+    see: &mut dyn FnMut(&AuditEvent),
 ) -> Result<((i64, String), Written)> {
     let mut missing = want.clone();
     missing.remove(&(from, root.to_owned()));
     let end = walk(c, from, root, limits, &mut |e, signature| {
         missing.remove(&(e.seq, e.hash.clone()));
-        key.map_or(Ok(()), |k| k.accepts(e, signature))
+        key.map_or(Ok(()), |k| k.accepts(e, signature))?;
+        see(e);
+        Ok(())
     })?;
     Ok((end, missing))
 }

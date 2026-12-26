@@ -833,12 +833,16 @@ It is not an independent audit.
   database text unescaped (also in 0.3.6). A third one found that start-up and
   recovery looked for the anchored event with a query of their own, which a
   view could answer falsely, and that a view could lift the checks' time
-  limit. These are fixed too.
+  limit. A fourth one found the same kind of query in the first start after the
+  upgrade: with it, a database writer could fix a last unsigned position far
+  ahead, and so have unsigned events accepted from then on, or make a replaced
+  event pass the comparison with the backup. It also found that the time
+  limits of a session could be lifted for good. These are fixed too.
 - Residual: events from before the upgrade cannot be authenticated and are
   marked. A table owner can hide an event from the query that serves auditors
   only, and can plant one unsigned event after an interrupted first start,
-  which the upgrade steps reveal. The newest events can be removed while the service is stopped. A
-  changed event that was already checked is served until the next pass
+  which the upgrade steps reveal. The newest events can be removed while the
+  service is stopped. A changed event that was already checked is served until the next pass
   reaches it. A valid signature does not say that the operation took effect.
 - Invariant: INV-162 (extended).
 
@@ -856,7 +860,12 @@ It is not an independent audit.
   validity is signed again with the same ID and content, if this control
   plane signed it. A message that cannot be read is passed over. After five
   minutes the control plane logs an alarm, and `/ready` and a metric show it.
+  Which revocations wait and which were delivered is read from the signed
+  audit events, not from the outbox, so a message deleted there is still
+  reported and a delivered one is not sent again. One whose key a newer active
+  asset uses is held back, because a broker revokes every version of a key.
 - Found by an AI-assisted internal review of the 0.3.7 candidate.
-- Residual: a broker is still not told while it is down. Its owner can revoke
-  the key in the broker's own state.
+- Residual: a broker is still not told while it is down, and a message deleted
+  from the database is reported but not sent again. The key can be revoked in
+  the broker's own state.
 - Invariant: INV-193 (extended).
