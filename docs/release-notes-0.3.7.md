@@ -76,7 +76,9 @@ asset's release policy.
     FROM outbox WHERE delivered_at IS NULL;
   ```
 
-- 0.3.7 also delivers the messages an earlier version gave up on.
+- 0.3.7 also delivers the messages an earlier version gave up on. **If you
+  have already revoked such a key by hand and replaced it, read step 3 of the
+  upgrade first:** a broker revokes every version of a key at once.
 
 ## What changed
 
@@ -90,8 +92,7 @@ asset's release policy.
   `signature_status`: `valid`, `not_individually_signed`, `signature_lost`
   (destroyed, and kept by an operator's recovery because the anchor or a signed
   checkpoint covers the event) or `invalid`. `encompute audit list` prints it
-  in the first column, for every status but `valid`, and escapes control
-  characters. Scripts that split its lines by column have to be adapted.
+  in the first column, and escapes everything but plain ASCII characters. Scripts that split its lines by column have to be adapted.
 - **Missing and changed events are noticed while the service runs.** The
   process remembers every event it wrote until it has found it in the chain,
   and goes over the whole chain again about once a minute (longer for a large
@@ -105,18 +106,23 @@ asset's release policy.
   sent until the broker takes it, with pauses of up to a minute. A broker that
   does not answer, or a message that cannot be read, no longer holds up the
   others. After five minutes the control plane logs
-  `key_revocation_undelivered`.
+  `key_revocation_undelivered`, also when someone deleted the message from the
+  database. A revocation that was delivered is not sent again, and one whose
+  key a newer active asset uses is held back for an operator to look at.
+  `encompute-control resolve-revocation` records that an operator dealt with
+  one in the broker itself.
 - **The chain is read under a time limit and without the lock that requests
   need.** With the same slow view, a request that writes waited at most five
-  seconds in our test. An operation that waits for a lock in the database
-  fails after ten seconds.
+  seconds in our test. An operation fails when it waits for a lock in the
+  database for ten seconds, or when one of its statements takes 30.
 - **`/ready` answers 503 and names the problem,** for example
   `{"ready": false, "problems": ["audit_chain"]}`: at once for a broken chain,
   and after five minutes for background work, checks or checkpoints that make
   no progress. **If a load balancer uses `/ready`, it stops sending requests in
   those states**; [deployment.md](deployment.md#operations) says what to do.
 - **`/ready` can also list `warnings`, with status 200:** an undelivered
-  revocation, or one background task that keeps failing. Alert on them too.
+  revocation, audit events the database did not store, a slow audit check, or
+  one background task that keeps failing. Alert on them too.
 - New metrics: `encompute_background_age_seconds`,
   `encompute_audit_check_age_seconds`,
   `encompute_audit_checkpoint_overdue_seconds`,
@@ -135,13 +141,18 @@ The full steps are in
    together.
 2. If you keep a copy of the audit trail outside the database, compare the
    newest events with it. The upgrade keeps every event it finds.
-3. Start 0.3.7. It migrates the database, keeps every existing event as it
+3. List the key revocations that never reached their broker, with the query
+   under "Lost key revocations". The next step sends them. If you have already
+   replaced one of those keys in its broker, mark its message as delivered
+   first; [deployment.md](deployment.md#upgrading-from-036-to-037) says how.
+4. Start 0.3.7. It migrates the database, keeps every existing event as it
    is, and records in the anchor the position and hash of the last one without
    a signature. The next event, `audit.signing.started`, is the first signed
    one and names both. After that no unsigned event is accepted.
-4. Compare that position and hash with the last event of the backup of step 1.
+5. Compare that position and hash with the last event of the backup of step 1.
    If they differ, someone changed the database in between: restore the backup.
-5. Upgrade each compiled artifact with `encompute migrate ARTIFACT --out DIR`,
+   Nothing else shows this, so do not skip it.
+6. Upgrade each compiled artifact with `encompute migrate ARTIFACT --out DIR`,
    or recompile it: 0.3.7 refuses one compiled by 0.3.6 (`ENC1401`). Do it on
    every party that shares the artifact.
 
@@ -163,7 +174,8 @@ step 1, together. Everything recorded since then is lost.
   many events a checkpoint may wait for.
 - **A change to an event already checked is found late:** when the next pass
   over the chain reaches it, about a minute for a small trail and about seven
-  for a million events.
+  for a million events. Someone who makes the reads fail can stretch that to
+  about seven and twenty minutes before `/ready` answers 503.
 - **Damage at the end of the chain stops every operation that writes an
   event:** a row planted right after the newest event, or the newest event
   removed. Jobs are then not scheduled and a new revocation is refused, because
@@ -175,7 +187,8 @@ step 1, together. Everything recorded since then is lost.
   alarm. They cannot write an event that is shown as `valid`, but they can keep
   the signed event of an operation that was rolled back.
 - **A key broker the control plane cannot reach keeps releasing the key** until
-  the message arrives. To be certain, revoke the key in the broker's own state
+  the message arrives. Someone who can write the database can delete the
+  message: that is reported, but it is not sent again. To be certain, revoke the key in the broker's own state
   with `encompute keys broker revoke --asset ASSET`.
 - **A valid signature says that the control plane wrote the event,** not that
   its operation took effect.
