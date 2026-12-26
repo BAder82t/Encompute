@@ -883,7 +883,11 @@ fn a_stuck_background_check_makes_the_service_not_ready() {
         .checked_sub(STALLED_AFTER + std::time::Duration::from_secs(1))
         .unwrap();
     let set = |round, audit| {
-        *w.t.control.background.lock().unwrap() = Some(Background { round, audit });
+        *w.t.control.background.lock().unwrap() = Some(Background {
+            round,
+            audit,
+            checkpoint: std::time::Instant::now(),
+        });
     };
     set(long_ago, long_ago);
     assert_eq!(ready(), 503);
@@ -1074,4 +1078,425 @@ fn an_interrupted_recovery_is_finished_by_the_same_command() {
             Some(old - back)
         );
     }
+}
+
+/// The chain cut inside a recovery, after its check found it whole and
+/// before the recovery's first event: refused, and the events are still
+/// there.
+#[test]
+fn a_chain_cut_during_a_recovery_is_refused() {
+    let Some(w) = world() else { return };
+    let url = w.t.env0.url.clone();
+    let keep = head(&url);
+    for i in 0..4 {
+        write(&w.t, &format!("gone{i}"));
+    }
+    let revoke = format!("/v1/assets/{}/revoke", w.dataset_a);
+    w.t.ok(&w.a_owner, "POST", &revoke, None);
+    w.t.control.tick();
+    w.t.control.checkpoint_audit().unwrap();
+    let anchored = w.t.control.anchor.snapshot();
+    let env0 = w.t.env0;
+    drop(w.t.control);
+    // Reverting the revocation makes the operator recover; applying it
+    // again cuts the chain.
+    sql(&url)
+        .batch_execute(&format!(
+            "UPDATE assets SET status = 'active' WHERE id = '{}';
+             CREATE FUNCTION cut() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+               DELETE FROM audit_events WHERE seq > {keep};
+               UPDATE audit_head SET seq = {keep},
+                   hash = (SELECT hash FROM audit_events WHERE seq = {keep});
+               RETURN NEW; END $$;
+             CREATE TRIGGER cut BEFORE UPDATE ON assets FOR EACH ROW EXECUTE FUNCTION cut()",
+            w.dataset_a
+        ))
+        .unwrap();
+    assert!(env0.start().is_err());
+    let e = try_recovery(&env0).expect_err("recovered over a cut chain");
+    assert!(e.message.contains("the audit chain ends at event"), "{e}");
+    assert_eq!(head(&url), anchored.audit_seq);
+    let signer = ServiceSigner::from_seed("control-plane", &env0.seed).unwrap();
+    let store = Box::new(DirAnchor::new(env0.anchor_dir.clone()).unwrap());
+    let (a, _) = Anchor::open(store, &signer).unwrap();
+    assert_eq!(a.snapshot(), anchored);
+    // Without the trigger the same command recovers.
+    sql(&url)
+        .batch_execute("DROP TRIGGER cut ON assets")
+        .unwrap();
+    try_recovery(&env0).unwrap();
+    drop(env0.start().unwrap());
+}
+
+fn long_ago() -> std::time::Instant {
+    std::time::Instant::now()
+        .checked_sub(encompute_control::control::STALLED_AFTER + std::time::Duration::from_secs(1))
+        .unwrap()
+}
+
+/// Makes every age of the background work too old: only what the next tick
+/// renews is fresh.
+fn age_all(t: &T) -> std::time::Instant {
+    let at = long_ago();
+    *t.control.background.lock().unwrap() = Some(encompute_control::control::Background {
+        round: at,
+        audit: at,
+        checkpoint: at,
+    });
+    at
+}
+
+fn ready(t: &T) -> u16 {
+    t.call(&As::Nobody, "GET", "/ready", None).0
+}
+
+/// A range of events the database fails to read keeps the pass over the
+/// chain from ever finishing: the pass waits there and does not start over,
+/// so its first events do not count as progress again and again.
+#[test]
+fn a_range_that_fails_to_read_does_not_count_as_checked() {
+    let Some(w) = world() else { return };
+    let url = w.t.env0.url.clone();
+    let control = &w.t.control;
+    for _ in 0..2 {
+        control
+            .db
+            .tx(|t| {
+                for i in 0..2600 {
+                    let id = format!("n{i}");
+                    let d = audit::AuditDraft::new(
+                        "x",
+                        "r",
+                        "test.event",
+                        "asset",
+                        &id,
+                        Outcome::Denied,
+                    );
+                    audit::append(t, &control.signer, d)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+    control.watch_audit().unwrap();
+    control.checkpoint_audit().unwrap();
+    let at = head(&url) - 5;
+    assert!(at > 5000);
+    sql(&url)
+        .batch_execute(&format!(
+            "DELETE FROM audit_events WHERE seq = {at};
+             ALTER TABLE audit_events RENAME TO ev;
+             CREATE FUNCTION f(s bigint) RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$ BEGIN
+               IF s = {at} + 1 AND current_query() LIKE '%seq <= $2%'
+               THEN RAISE EXCEPTION 'x'; END IF; RETURN true; END $$;
+             CREATE VIEW audit_events AS SELECT * FROM ev WHERE f(seq)"
+        ))
+        .unwrap();
+    control.tick();
+    for _ in 0..3 {
+        let old = age_all(&w.t);
+        control.tick();
+        assert_eq!(control.background().unwrap().audit, old);
+        assert_eq!(ready(&w.t), 503);
+    }
+    // Once the range can be read, the pass goes on and finds the hole.
+    sql(&url)
+        .batch_execute("DROP VIEW audit_events; ALTER TABLE ev RENAME TO audit_events")
+        .unwrap();
+    control.tick();
+    assert!(alarms(&w.t));
+}
+
+/// The database's answer to "is a checkpoint due?" cannot put one off, and
+/// one that is refused shows in `/ready`.
+#[test]
+fn checkpoints_cannot_be_stopped_quietly() {
+    let Some(w) = world() else { return };
+    let url = w.t.env0.url.clone();
+    w.t.control.tick();
+    let anchored = w.t.control.checkpoint_audit().unwrap().seq;
+    sql(&url)
+        .batch_execute(
+            "ALTER TABLE audit_head RENAME TO hd;
+             CREATE VIEW audit_head AS SELECT id,
+               CASE WHEN current_query() = 'SELECT seq FROM audit_head WHERE id'
+                 THEN (SELECT max(seq) FROM audit_checkpoints) ELSE seq END AS seq, hash FROM hd;
+             CREATE FUNCTION u() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+               UPDATE hd SET seq = NEW.seq, hash = NEW.hash; RETURN NEW; END $$;
+             CREATE TRIGGER u INSTEAD OF UPDATE ON audit_head FOR EACH ROW EXECUTE FUNCTION u()",
+        )
+        .unwrap();
+    for i in 0..8 {
+        write(&w.t, &format!("l{i}"));
+    }
+    age_all(&w.t);
+    w.t.control.tick();
+    assert_eq!(ready(&w.t), 200);
+    let later = w.t.control.anchor.snapshot().audit_seq;
+    assert!(later >= anchored + 8, "{anchored} -> {later}");
+    sql(&url)
+        .batch_execute(
+            "CREATE FUNCTION no() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+               RAISE EXCEPTION 'no'; END $$;
+             CREATE TRIGGER no BEFORE INSERT ON audit_checkpoints
+               FOR EACH ROW EXECUTE FUNCTION no()",
+        )
+        .unwrap();
+    for i in 0..8 {
+        write(&w.t, &format!("m{i}"));
+    }
+    let old = age_all(&w.t);
+    w.t.control.tick();
+    assert_eq!(w.t.control.background().unwrap().checkpoint, old);
+    assert_eq!(ready(&w.t), 503);
+    sql(&url)
+        .batch_execute("DROP TRIGGER no ON audit_checkpoints")
+        .unwrap();
+    w.t.control.tick();
+    assert_eq!(ready(&w.t), 200);
+}
+
+/// An event from before the upgrade that is served changed is marked: its
+/// hash no longer fits.
+#[test]
+fn an_old_event_served_changed_is_marked_invalid() {
+    let Some(w) = world() else { return };
+    let who = w.a_admin.clone();
+    let (env0, _) = upgraded(w);
+    let t = env0.start().unwrap();
+    let before = statuses(&t, &who);
+    let (id, status) = before.first_key_value().unwrap();
+    assert_eq!(status, "not_individually_signed");
+    sql(&env0.url)
+        .batch_execute(&format!(
+            "ALTER TABLE audit_events DROP CONSTRAINT audit_events_signed;
+             UPDATE audit_events SET actor = 'usr_dr_smith' WHERE event_id = '{id}'"
+        ))
+        .unwrap();
+    assert_eq!(statuses(&t, &who)[id], "invalid");
+}
+
+/// A function of the same name earlier in the search path is not the one
+/// that cuts long fields.
+#[test]
+fn a_replaced_function_does_not_read_the_events() {
+    let Some(w) = world() else { return };
+    let env0 = w.t.env0;
+    drop(w.t.control);
+    let name = env0.url.rsplit('/').next().unwrap();
+    let name = name.split('?').next().unwrap();
+    sql(&env0.url)
+        .batch_execute(&format!(
+            "CREATE FUNCTION public.left(text, int) RETURNS text LANGUAGE plpgsql AS
+               $$ BEGIN RAISE EXCEPTION 'called'; END $$;
+             CREATE FUNCTION public.length(text) RETURNS int LANGUAGE plpgsql AS
+               $$ BEGIN RAISE EXCEPTION 'called'; END $$;
+             ALTER DATABASE \"{name}\" SET search_path = public, pg_catalog"
+        ))
+        .unwrap();
+    let t = env0.start().unwrap();
+    write(&t, "later");
+    t.control.checkpoint_audit().unwrap();
+    t.control.recheck_audit_now().unwrap();
+}
+
+struct Hanging(std::sync::Mutex<Vec<String>>);
+
+impl encompute_control::transport::MessageTransport for &'static Hanging {
+    fn send(
+        &self,
+        url: &str,
+        _: &encompute_control::model::MessageEnvelope,
+    ) -> encompute_ir::Result<()> {
+        self.0.lock().unwrap().push(url.to_owned());
+        if url.contains("hangs") {
+            std::thread::sleep(std::time::Duration::from_millis(3200));
+            return Err(encompute_ir::Error::new(Code::Remote, "timed out"));
+        }
+        Ok(())
+    }
+}
+
+/// No attacker: a key broker that accepts connections and never answers
+/// costs a round one timeout, and the others get their messages.
+#[test]
+fn a_hanging_key_broker_does_not_hold_up_the_others() {
+    let Some(w) = world() else { return };
+    let env0 = &w.t.env0;
+    let signer = ServiceSigner::from_seed("control-plane", &env0.seed).unwrap();
+    let m = encompute_control::transport::seal(
+        &signer,
+        "test.notice",
+        "kb",
+        Default::default(),
+        &serde_json::json!({}),
+        3600,
+    )
+    .unwrap();
+    let mut c = sql(&env0.url);
+    c.execute("DELETE FROM outbox", &[]).unwrap();
+    for (n, url) in [(25, "http://hangs"), (1, "http://answers")] {
+        for i in 0..n {
+            c.execute(
+                "INSERT INTO outbox (message_id, recipient, url, envelope) VALUES ($1, 'kb', $2, $3)",
+                &[
+                    &format!("{url}-{i}"),
+                    &url,
+                    &serde_json::to_value(&m).unwrap(),
+                ],
+            )
+            .unwrap();
+        }
+    }
+    let sent: &'static Hanging = Box::leak(Box::new(Hanging(Default::default())));
+    let mut t = env0.start().unwrap();
+    std::sync::Arc::get_mut(&mut t.control).unwrap().transport = Box::new(sent);
+    t.control.deliver_outbox().unwrap();
+    assert_eq!(*sent.0.lock().unwrap(), ["http://hangs", "http://answers"]);
+}
+
+/// What a broker saw; it refuses everything while it is down.
+struct Broker {
+    up: std::sync::atomic::AtomicBool,
+    got: std::sync::Mutex<Vec<String>>,
+}
+
+impl encompute_control::transport::MessageTransport for &'static Broker {
+    fn send(
+        &self,
+        _: &str,
+        m: &encompute_control::model::MessageEnvelope,
+    ) -> encompute_ir::Result<()> {
+        if !self.up.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(encompute_ir::Error::new(Code::Remote, "down"));
+        }
+        self.got.lock().unwrap().push(m.kind.clone());
+        Ok(())
+    }
+}
+
+/// One damaged event raises the alarm and shows in `/ready`. Everything else
+/// goes on: requests, revocations and their anchoring, the retried delivery
+/// to a key broker that was down, and the refusal of a revocation undone in
+/// the database.
+#[test]
+fn one_damaged_event_stops_nothing_but_the_checkpoints() {
+    use std::sync::atomic::Ordering::SeqCst;
+    for damage in [
+        "UPDATE audit_events SET refs = '[1]' WHERE resource_id = 'victim'",
+        "ALTER TABLE audit_events ALTER actor DROP NOT NULL;
+         UPDATE audit_events SET actor = NULL WHERE resource_id = 'victim'",
+        "DELETE FROM audit_events WHERE resource_id = 'victim'",
+    ] {
+        let Some(w) = world() else { return };
+        let env0 = &w.t.env0;
+        let url = env0.url.clone();
+        let kb = ServiceSigner::from_seed("keybroker-modelco", &[21; 32]).unwrap();
+        w.t.ok(
+            &w.platform,
+            "POST",
+            "/v1/organizations/platform/service-accounts",
+            Some(
+                serde_json::json!({"id": "keybroker-modelco", "kind": "keybroker",
+                    "public_key": kb.public_key_hex(), "url": "http://kb.internal:8760"}),
+            ),
+        );
+        let broker: &'static Broker = Box::leak(Box::new(Broker {
+            up: false.into(),
+            got: Default::default(),
+        }));
+        let mut t = env0.start().unwrap();
+        std::sync::Arc::get_mut(&mut t.control).unwrap().transport = Box::new(broker);
+        let c = &t.control;
+        c.tick();
+        let anchored = c.checkpoint_audit().unwrap().seq;
+        write(&t, "victim");
+        sql(&url).batch_execute(damage).unwrap();
+        for i in 0..8 {
+            write(&t, &format!("later{i}"));
+        }
+        c.tick();
+        assert!(alarms(&t), "{damage}");
+        let (s, v) = t.call(&As::Nobody, "GET", "/ready", None);
+        assert_eq!(
+            (s, &v["problems"]),
+            (503, &serde_json::json!(["audit_chain"]))
+        );
+        assert_eq!(
+            c.anchor.snapshot().audit_seq,
+            anchored,
+            "checkpointed over it"
+        );
+        // Requests, and a revocation while the key broker is down.
+        let asset = format!("/v1/assets/{}", w.dataset_a);
+        assert_eq!(t.call(&w.a_owner, "GET", &asset, None).0, 200);
+        t.ok(&w.a_owner, "POST", &format!("{asset}/revoke"), None);
+        assert!(c.anchor.snapshot().revoked.contains(&w.dataset_a));
+        let m = encompute_control::transport::seal(
+            &c.signer,
+            "asset.revoked",
+            "keybroker-modelco",
+            Default::default(),
+            &serde_json::json!({"asset": w.dataset_a, "key_ref": "k", "key_version": 1}),
+            3600,
+        )
+        .unwrap();
+        sql(&url)
+            .execute(
+                "INSERT INTO outbox (message_id, recipient, url, envelope)
+                 VALUES ($1, 'keybroker-modelco', 'http://kb.internal:8760', $2)",
+                &[&m.message_id, &serde_json::to_value(&m).unwrap()],
+            )
+            .unwrap();
+        c.tick();
+        broker.up.store(true, SeqCst);
+        c.tick();
+        assert!(broker
+            .got
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|k| k == "asset.revoked"));
+        // Enforcement.
+        sql(&url)
+            .execute(
+                "UPDATE assets SET status = 'active' WHERE id = $1",
+                &[&w.dataset_a],
+            )
+            .unwrap();
+        let (s, v) = t.call(&w.a_owner, "GET", &asset, None);
+        assert_eq!((s, v["code"].as_str()), (500, Some("ENC2202")), "{v}");
+    }
+}
+
+/// A slowed audit query does not hold up requests: the chain is read without
+/// the lock every request takes.
+#[test]
+fn a_slow_audit_query_does_not_block_requests() {
+    let Some(w) = world() else { return };
+    let url = w.t.env0.url.clone();
+    w.t.control.tick();
+    for i in 0..8 {
+        write(&w.t, &format!("l{i}"));
+    }
+    sql(&url)
+        .batch_execute(
+            "ALTER TABLE audit_events RENAME TO ev;
+             CREATE FUNCTION z() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$ BEGIN
+               PERFORM pg_sleep(20); RETURN true; END $$;
+             CREATE VIEW audit_events AS SELECT * FROM ev WHERE (SELECT z())",
+        )
+        .unwrap();
+    let c = w.t.control.clone();
+    let checkpoint = std::thread::spawn(move || c.checkpoint_audit());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let at = std::time::Instant::now();
+    let asset = format!("/v1/assets/{}", w.dataset_a);
+    assert_eq!(w.t.call(&w.a_owner, "GET", &asset, None).0, 200);
+    assert!(
+        at.elapsed() < std::time::Duration::from_secs(3) && !checkpoint.is_finished(),
+        "{:?}",
+        at.elapsed()
+    );
+    assert!(checkpoint.join().unwrap().is_err());
 }

@@ -230,13 +230,13 @@ impl EventKey {
     /// How an event served to an auditor is authenticated.
     fn status(&self, e: &AuditEvent, signature: Option<&str>) -> SignatureStatus {
         // Positions start at 1: nothing writes one below.
-        if e.seq < 1 {
+        if e.seq < 1 || !e.compute_hash().is_ok_and(|h| h == e.hash) {
             SignatureStatus::Invalid
         } else if e.seq <= self.unsigned_to {
             SignatureStatus::NotIndividuallySigned
-        } else if self.check(e, signature).is_ok() && e.compute_hash().is_ok_and(|h| h == e.hash) {
+        } else if self.check(e, signature).is_ok() {
             SignatureStatus::Valid
-        } else if self.is_lost(e.seq) && e.compute_hash().is_ok_and(|h| h == e.hash) {
+        } else if self.is_lost(e.seq) {
             SignatureStatus::SignatureLost
         } else {
             SignatureStatus::Invalid
@@ -390,8 +390,9 @@ pub fn append(
 }
 
 /// The longest field read, in characters. The control plane writes none
-/// near it, so a longer one is read cut off and its event does not verify:
-/// nothing in the database decides how much memory a check needs.
+/// near it, so a longer one is read cut off and its event does not verify.
+/// The functions that cut are named with their schema, so that another one
+/// earlier in the search path is not called instead.
 const MAX_FIELD: usize = 65_536;
 
 /// The columns of an event, each at most [`MAX_FIELD`] long.
@@ -410,9 +411,9 @@ fn columns() -> String {
         "hash",
         "signature",
     ]
-    .map(|c| format!("left({c}, {MAX_FIELD}) AS {c}"))
+    .map(|c| format!("pg_catalog.left({c}, {MAX_FIELD}) AS {c}"))
     .join(", ");
-    format!("seq, at, {text}, CASE WHEN length(refs::text) <= {MAX_FIELD} THEN refs END AS refs")
+    format!("seq, at, {text}, CASE WHEN pg_catalog.length(refs::text) <= {MAX_FIELD} THEN refs END AS refs")
 }
 
 /// A column by position. Nothing read from the database may panic: a NULL
@@ -632,6 +633,11 @@ impl Default for Recheck {
 }
 
 impl Recheck {
+    /// The event the pass under way ends at.
+    pub fn until(&self) -> i64 {
+        self.until.as_ref().map_or(0, |(seq, _)| *seq)
+    }
+
     /// Whether a pass is under way.
     pub fn running(&self) -> bool {
         self.until.is_some()
@@ -639,7 +645,9 @@ impl Recheck {
 
     /// Goes on with the pass (or begins one that ends at `seen`) for
     /// `chunks` ranges of events. True when the pass is complete: the whole
-    /// chain still leads to `seen`. A failed one starts over.
+    /// chain still leads to `seen`. One that finds the chain broken starts
+    /// over; one the database did not answer goes on where it was, so that
+    /// failing it does not keep it from the events ahead for ever.
     pub fn step(
         &mut self,
         c: &mut impl GenericClient,
@@ -667,6 +675,7 @@ impl Recheck {
                 "the chain up to audit event {to} was rewritten"
             ))),
             Ok(()) => Ok(true),
+            Err(e) if e.code != Code::TrustEvidence => return Err(e),
             Err(e) => Err(e),
         };
         *self = Self::default();
@@ -678,7 +687,8 @@ impl Recheck {
 pub fn signed_checkpoints(c: &mut impl GenericClient, signer: &ServiceSigner) -> Result<Written> {
     let rows = c
         .query(
-            "SELECT seq, left(root, 256), left(signer, 256), left(signature, 1024)
+            "SELECT seq, pg_catalog.left(root, 256), pg_catalog.left(signer, 256),
+                    pg_catalog.left(signature, 1024)
                FROM audit_checkpoints",
             &[],
         )
@@ -816,7 +826,7 @@ pub fn hash_at(c: &mut impl GenericClient, seq: i64) -> Result<Option<String>> {
         return Ok(Some(GENESIS.into()));
     }
     c.query_opt(
-        "SELECT left(hash, 256) FROM audit_events WHERE seq = $1",
+        "SELECT pg_catalog.left(hash, 256) FROM audit_events WHERE seq = $1",
         &[&seq],
     )
     .map_err(db_err)?

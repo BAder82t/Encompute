@@ -136,6 +136,15 @@ pub(crate) fn note_appended(seq: i64, hash: &str) {
     });
 }
 
+/// Notes, in the current [`Db::tx`], an audit event found as the chain's end
+/// while the head is locked: nothing is linked to a chain that ends before
+/// it, and every later check asks for it.
+pub(crate) fn note_checked(seq: i64, hash: &str) {
+    if seq > 0 {
+        note_appended(seq, hash);
+    }
+}
+
 /// Notes that the database did not store an audit event of the current
 /// [`Db::tx`], whether or not anyone looks at the error.
 pub(crate) fn note_dropped(why: &str) {
@@ -232,6 +241,11 @@ impl Db {
     /// the chain must hold every one of them.
     pub fn written(&self) -> Written {
         self.audit_memory().written.clone()
+    }
+
+    /// The position of the newest audit event this process committed.
+    pub fn newest_written(&self) -> i64 {
+        self.audit_memory().newest.as_ref().map_or(0, |(s, _)| *s)
     }
 
     /// Drops `checked` events, now part of a checked chain.

@@ -210,7 +210,7 @@ fn online_audit_rollback_is_never_reanchored() {
     let before = w.t.control.anchor.snapshot();
     // Behind the anchor: the background checkpoint alarms (it used to
     // wrap around and re-sign every tick).
-    w.t.control.maybe_checkpoint();
+    assert!(w.t.control.maybe_checkpoint().is_err());
     assert_eq!(w.t.control.anchor.snapshot(), before);
     assert!(rollbacks_counted(&w.t, "audit"));
     // This process knows the event it wrote last, and links nothing to a
@@ -257,7 +257,7 @@ fn online_audit_rollback_is_never_reanchored() {
             .contains("AUDIT STATE ROLLBACK"),
         "{v}"
     );
-    w.t.control.maybe_checkpoint();
+    assert!(w.t.control.maybe_checkpoint().is_err());
     assert_eq!(
         w.t.control.anchor.snapshot(),
         before,

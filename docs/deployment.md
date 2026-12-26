@@ -280,11 +280,12 @@ refuse both, so there is no way back except restoring the backup of step 2.
 4. Start 0.3.7. The first start applies the migration, anchors the audit chain
    as it stands, and records in the anchor the last event without a signature
    and its hash. It logs `audit_signing_started` and writes the audit event
-   `audit.signing.started`, both with `unsigned_to`. Compare that number with
-   the last audit event of the backup of step 2. **If this start was
-   interrupted before it logged that line, the comparison is mandatory:** when
-   `unsigned_to` is higher than the backup's last event, someone added events
-   in between. Stop, restore the backup of step 2 and start again.
+   `audit.signing.started`, both with `unsigned_to` (its position) and
+   `unsigned_root` (its hash). Compare both with the last audit event of the
+   backup of step 2 (`SELECT seq, hash FROM audit_head` in the backup). **If
+   this start was interrupted before it logged that line, the comparison is
+   mandatory.** When either differs, someone added or replaced events in
+   between. Stop, restore the backup of step 2 and start again.
 5. Older events now show as `not_individually_signed` in `GET /v1/audit` and
    `encompute audit list`. Later ones show as `valid`.
 
@@ -846,10 +847,21 @@ stopped; while it runs it remembers the newest it has checked and every event
 it wrote since. An operation whose event the database does not store is
 refused, and the rollback alarm is raised. The same holds when the chain no
 longer ends with the newest event the process committed. An event that cannot
-be read counts as a changed one. `/ready` answers 503 when the background work
-has not completed a round, or has not been able to check the audit chain, for
-five minutes; `encompute_background_age_seconds` and
-`encompute_audit_check_age_seconds` show the two ages. Events written
+be read counts as a changed one. `/ready` answers 503 when, for
+five minutes, the background work has not completed a round, the audit chain
+could not be checked or its check made no progress, or a due checkpoint could
+not be made (which includes a state anchor that cannot be written). The
+metrics `encompute_background_age_seconds`, `encompute_audit_check_age_seconds`
+and `encompute_audit_checkpoint_overdue_seconds` show the three ages. A key
+broker that does not answer delays a round by its timeout, 30 seconds, not by
+one for each message.
+
+`/ready` also answers 503 as soon as a check has found the audit chain broken
+or behind the anchor (`audit_chain`), and until a complete pass finds it whole
+again. The other background work goes on in that state: jobs are scheduled,
+revocations are anchored and key brokers get their messages. What stops is the
+audit checkpoint, because the control plane does not sign over a chain it
+could not verify. Events written
 before 0.3.7 are not individually signed: a checkpoint over them does not
 prove who wrote them.
 Auditors read their own organization's events
@@ -955,9 +967,24 @@ Every refusal is ENC2605.
 ## Operations
 
 - **Health.** `GET /live` means the process is up. `GET /ready` means it can
-  accept secure work (the database answers, and the background work and the
-  audit checks came to a result within the last five minutes). Key brokers
-  serve the same two.
+  accept secure work. When it cannot, the control plane answers 503 and names
+  what is wrong, for example
+  `{"ready": false, "problems": ["audit_chain"]}`:
+  - `database`: the database does not answer;
+  - `latched`: the database is behind the state anchor, and every request is
+    refused (see "A latched control plane" above);
+  - `background`: the background work has not completed a round for five
+    minutes;
+  - `audit_check`: the check of the audit chain has made no progress for five
+    minutes;
+  - `audit_checkpoint`: a checkpoint has been due for five minutes and could
+    not be made;
+  - `audit_chain`: the audit chain is broken or behind the anchor.
+
+  Requests are still answered in every state except `latched` and `database`.
+  A load balancer that stops sending requests to a service that is not ready
+  makes these alarms an outage: use `/live` there and alert on `/ready`, or
+  accept that. Key brokers serve the same two paths, without `problems`.
 - **Metrics.** `GET /metrics` (Prometheus text format). In production a
   scraper presents `Authorization: Bearer <metrics token>`
   (`ENCOMPUTE_METRICS_TOKEN_FILE`), unless `ENCOMPUTE_METRICS_PUBLIC=true`;
@@ -973,6 +1000,8 @@ Every refusal is ENC2605.
   - SecAgg round durations;
   - state rollbacks found while running (`encompute_state_rollback_total`,
     labelled `privacy` or `audit`);
+  - failed background tasks (`encompute_background_errors_total`, labelled
+    with the task; the log line `background_error` gives the reason);
   - service accounts still holding `security_admin`
     (`encompute_legacy_service_admins`, a gauge that should be 0);
   - the size of the signed state anchor in bytes

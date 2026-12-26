@@ -39,7 +39,15 @@ internally with AI assistance. No external review has been done.
   key brokers and checkpoints with it) while `/ready` still answered 200.
   Such an event is now a broken chain. A task that panics no longer stops the
   others, the checks have time limits, and `/ready` answers 503 when they
-  have not come to a result for five minutes. 0.3.6 has this problem.
+  make no progress for five minutes. The same holds for a due checkpoint that
+  cannot be made. 0.3.6 has this problem.
+- **A slow query on the audit events no longer blocks requests.** The check
+  that signs a checkpoint used to hold the state anchor's lock while it read
+  the chain, and every request waits for that lock. It now reads first, with a
+  time limit, and takes the lock only to write. 0.3.6 has this problem.
+- **A key broker that does not answer no longer holds up the background
+  work.** Each of its messages used to cost a timeout of 30 seconds, one after
+  another.
 - **`encompute audit list` escapes control characters** and prints the
   signature's status in the first column. A line break or terminal code in a
   database field could otherwise look like another event. 0.3.6 has this
@@ -59,8 +67,17 @@ internally with AI assistance. No external review has been done.
   split its lines by column have to be adapted.
 - Start-up verifies the signature of every audit event since the upgrade
   (about 40 seconds for a million events).
-- New metrics: `encompute_background_age_seconds` and
-  `encompute_audit_check_age_seconds`.
+- `/ready` answers 503 while the audit chain is broken, and its body names the
+  problems (`{"ready": false, "problems": ["audit_chain"]}`). A load balancer
+  that uses `/ready` stops sending requests in that state; see "Operations" in
+  docs/deployment.md.
+- New metrics: `encompute_background_age_seconds`,
+  `encompute_audit_check_age_seconds`,
+  `encompute_audit_checkpoint_overdue_seconds` and
+  `encompute_background_errors_total`.
+- A regression test covers multiplying an OpenFHE ciphertext by itself
+  (openfhe-development#1339). Encompute does not call the affected function;
+  `security/openfhe-review.toml` records the check.
 
 ## 0.3.6 (the party-state anchor, native TLS clients and other fixable limitations)
 

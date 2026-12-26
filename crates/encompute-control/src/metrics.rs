@@ -88,6 +88,16 @@ const HELP: &[(&str, &str, &str)] = &[
         "Seconds since the background work last got through (should stay near 0; above 300 the service is not ready)",
     ),
     (
+        "encompute_background_errors_total",
+        "counter",
+        "Background tasks that failed, by task",
+    ),
+    (
+        "encompute_audit_checkpoint_overdue_seconds",
+        "gauge",
+        "Seconds since no audit checkpoint was overdue; /ready answers 503 above 300",
+    ),
+    (
         "encompute_audit_check_age_seconds",
         "gauge",
         "Seconds since the audit chain was last checked with a result (should stay near 0; above 300 the service is not ready)",
