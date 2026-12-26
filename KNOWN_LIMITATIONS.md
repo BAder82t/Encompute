@@ -127,12 +127,16 @@ every form of database-administrator compromise:
   warns after five minutes; it does not send the message again. It also holds
   a revocation back, with the same warning, when its address in the outbox was
   changed, when the asset no longer shows the key it was registered with, or
-  when a newer active asset uses the same key, because a broker revokes every
-  version of a key at once. In these cases an operator revokes
-  the key in the broker's own state
+  when another active asset uses the same key, because a broker revokes every
+  version of a key at once. In these cases an
+  operator revokes the key in the broker's own state
   ([docs/deployment.md](docs/deployment.md)). At the first start of 0.3.7, and
   after recovering a backup from before it, the list of waiting revocations
   comes from the database as it stands.
+- **While two active assets use the same key, revoking one of them does not
+  revoke the key.** The control plane refuses the revoked asset at once, but its
+  key stays in the broker until the other asset is revoked too, or an operator
+  revokes the one version there. Give a replacement a key name of its own.
 - **The control plane cannot tell who took a revocation.** It sends the message
   to the address the key broker's service account has when the asset is
   revoked, and any answer that is not an error counts as delivered. A broker
@@ -148,13 +152,27 @@ every form of database-administrator compromise:
   Someone who changes the key's name in the asset's row before the owner
   revokes it has the broker told about another key, and one who hides such an
   asset can have its key destroyed by a late revocation of an older asset with
-  the same key. Nothing is reported. The control plane does notice when the key
+  the same key. Nothing is reported. The same holds for an asset whose
+  registration was lost in a recovery, when an older asset with the same key is
+  revoked later. The control plane does notice when the key
   is missing from the row altogether, and when an asset registered without a key
   shows one.
 - **A recovery that lost audit events cannot tell whether a revocation from
   before 0.3.7 was still waiting.** Only one signed event says so. When it is
   among the lost ones, `recover` names the asset, and an operator checks the key
-  in the broker. It applies a revocation made from 0.3.7 on again.
+  in the broker. It applies a revocation made from 0.3.7 on again, unless the
+  database no longer holds the asset: then it names the asset too.
+- **After a recovery that lost audit events, an operator has to finish the
+  revocations that wait.** The lost events may include the registration of an
+  asset that uses the same key now, so no waiting revocation is sent to a key
+  broker any more. `recover` names each one and `/ready` lists the warning.
+- **A revocation that no audit event mentions is not sent to a key broker.** An
+  asset that only its database row shows as revoked stays unusable, because the
+  row may have been changed by someone else or its event lost. The first start
+  of 0.3.7 and `recover` name such assets. An owner who did revoke one revokes it
+  again, and the broker is told. When someone who could write to the database
+  before the upgrade both planted an event and changed the row, the control
+  plane takes the revocation for genuine and says nothing.
 - **A key broker can get a revocation twice when the service stops within
   seconds of the delivery** and someone cuts the newest event off and marks the
   message as undelivered. This does harm only if the key was replaced in the
@@ -172,7 +190,8 @@ every form of database-administrator compromise:
   transaction of its operation, so someone who can both write to the database
   and copy the row out of a transaction that is then rolled back holds a
   signed event of an operation that did not happen. They cannot choose what
-  it says.
+  it says. Such an event of a revocation does not keep the owner's next one
+  from the key broker.
 
 What remains after GHSA-j974 (every version with `aggregate join`):
 

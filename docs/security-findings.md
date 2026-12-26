@@ -810,6 +810,7 @@ It is not an independent audit.
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | ENC-SF-2026-416 | A correctly chained audit event planted by a database writer was signed and anchored by the next checkpoint or start. Confirmed in 0.3.6; earlier 0.3 releases use the same code path (not tested) | Medium | encompute-control (`audit.rs`, `control.rs`) | fixed | @BAder82t | 2026-12-25 | 2026-12-25 | 0.3.7 | see CHANGELOG | `crates/encompute-control/tests/audit_forgery.rs` | INV-162 (extended) | deployment.md, threat-model.md §4.6, compatibility.md, api.md, KNOWN_LIMITATIONS.md, CHANGELOG.md |
 | ENC-SF-2026-417 | A key broker that was down for about 200 seconds never received a key revocation: the control plane gave up after 100 attempts, without an alarm. Confirmed in 0.3.6; every 0.3 release has the same limit (by reading) | Medium | encompute-control (`ops/delivery.rs`) | fixed | @BAder82t | 2026-12-26 | 2026-12-26 | 0.3.7 | see CHANGELOG | `crates/encompute-control/tests/delivery.rs` | INV-193 (extended) | deployment.md, CHANGELOG.md |
+| ENC-SF-2026-418 | A database writer who marked an asset as revoked could have an operator's `recover` send its key broker a signed revocation that nobody made. Confirmed in 0.3.6; 0.3.0-rc.4 and later have the same code (by reading) | Medium | encompute-control (`control.rs`, `ops/delivery.rs`) | fixed | @BAder82t | 2026-12-26 | 2026-12-26 | 0.3.7 | see CHANGELOG | `crates/encompute-control/tests/delivery.rs` | INV-193 (extended) | deployment.md, threat-model.md, KNOWN_LIMITATIONS.md, CHANGELOG.md |
 
 ### ENC-SF-2026-416: the control plane signed audit events it did not write
 
@@ -862,10 +863,31 @@ It is not an independent audit.
   minutes the control plane logs an alarm, and `/ready` and a metric show it.
   Which revocations wait and which were delivered is read from the signed
   audit events, not from the outbox, so a message deleted there is still
-  reported and a delivered one is not sent again. One whose key a newer active
+  reported and a delivered one is not sent again. One whose key another active
   asset uses is held back, because a broker revokes every version of a key.
 - Found by an AI-assisted internal review of the 0.3.7 candidate.
 - Residual: a broker is still not told while it is down, and a message deleted
   from the database is reported but not sent again. The key can be revoked in
   the broker's own state.
+- Invariant: INV-193 (extended).
+
+### ENC-SF-2026-418: a recovery sent a revocation nobody made
+
+- Cause: the background work copied every asset whose row showed it as revoked
+  into the state anchor, whether or not an audit event said so. `recover`
+  took every anchored revocation for a real one.
+- Impact: someone who can write to the database marks an asset as revoked,
+  waits for the anchor, and marks it as active again. The next start is
+  refused and names `recover`, which then tells the key broker to revoke every
+  version of the key. The key is lost for good. Without a recovery nothing was
+  sent.
+- Fix: the anchor marks the revocations that only a row showed
+  (`revoked_unrecorded`). Such an asset stays unusable, `recover` names it, and
+  no key broker is told until its owner revokes it. After a recovery that lost
+  audit events, every waiting revocation is left to an operator, because the
+  lost events may say that the key was replaced. A revocation is also held back
+  while another active asset uses the same key.
+- Found by an AI-assisted internal review of the 0.3.7 candidate.
+- Residual: when the same person also added a matching audit event before the
+  upgrade, the revocation counts as genuine.
 - Invariant: INV-193 (extended).

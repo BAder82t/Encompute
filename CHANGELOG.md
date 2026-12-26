@@ -53,17 +53,26 @@ internally with AI assistance. No external review has been done.
   `encompute_undelivered_revocation_seconds` shows for how long. Signed audit
   events (`key.revocation.sent`, `key.revocation.delivered`) say what waits, so
   a message deleted from the database is reported too, and a delivered one is
-  not sent again. A revocation is held back, with the same warning, when a
-  newer active asset uses the same key, when its address in the database was
-  changed, or when the asset no longer shows the key it was registered with.
+  not sent again. A revocation is held back, with the same warning, when
+  another active asset uses the same key, when its address in the
+  database was changed, or when the asset no longer shows the key it was registered with.
   That includes an asset registered without a key that now shows one. For an
   asset registered before 0.3.7 only the presence of a key is compared, not its
   name; `asset.registered` now carries `key_sha256`. A recovery that lost the
-  event of a waiting revocation applies the revocation again. One made while the broker has no address waits for one, with
+  event of a waiting revocation applies the revocation again, or names the
+  asset when the database no longer holds it. It leaves the key to an operator,
+  because the lost events may say that the key was replaced. One made while the broker has no address waits for one, with
   the same warning. Disabling the broker's service account does not end the
   warning. `encompute-control resolve-revocation`
   records that an operator dealt with one in the key broker itself. All 0.3
   releases before 0.3.7 have this problem.
+- **A recovery could have a key destroyed that nobody revoked
+  (ENC-SF-2026-418).** Someone who can write to the database could mark an asset
+  as revoked. The state anchor took that over, and `encompute-control recover`
+  then sent the key broker a signed revocation. Now the anchor marks such an
+  asset, it stays unusable, and `recover` names it instead. The first start of
+  0.3.7 logs `revocations_without_record` when it finds one. 0.3.0-rc.4 to 0.3.6
+  have this problem.
 - **A slow query on the audit events no longer blocks requests.** The check
   that signs a checkpoint used to hold the state anchor's lock while it read
   the chain, and every request waits for that lock. It now reads first, with a

@@ -730,6 +730,7 @@ impl Control {
     /// before the anchor is, so an interrupted start leaves the unsigned
     /// events closed off by it.
     fn begin_audit_signing(&self) -> Result<()> {
+        let mut unrecorded = vec![];
         let mut began = None;
         self.anchor.try_update(&self.signer, |a| {
             began = None;
@@ -772,6 +773,13 @@ impl Control {
                 )?;
                 Ok((n, root, cp))
             })?;
+            // Revocations that no event mentions: only a row said so.
+            unrecorded = {
+                let known = self.revocations();
+                let r = a.revoked.iter().filter(|x| !known.mentions(x));
+                r.cloned().collect()
+            };
+            a.revoked_unrecorded.extend(unrecorded.iter().cloned());
             a.audit_unsigned_to = Some(unsigned_to);
             a.audit_unsigned_root = Some(root.clone());
             a.audit_seq = cp.seq;
@@ -787,6 +795,15 @@ impl Control {
             .field("unsigned_root", root)
             .field("previously_anchored", anchored)
             .emit();
+        if !unrecorded.is_empty() {
+            LogLine::new(&self.service_id, "revocations_without_record")
+                .field("assets", unrecorded.join(","))
+                .field(
+                    "action",
+                    "the database shows these assets as revoked, but no audit event says that anyone revoked them: ask their owners. An owner who did revokes the asset again, and its key broker is told",
+                )
+                .emit();
+        }
         // Looks at the events just written.
         self.watch_audit()
     }
@@ -1201,12 +1218,47 @@ impl Control {
         // asset is revoked, jobs not yet running fail, the broker is told.
         // So is one the database still shows, but whose events were lost: no
         // event says any more that its key broker is to be told.
+        // One that only a row of the database showed is not: nobody is known to
+        // have revoked the asset, and a key broker destroys the key for good.
+        let recorded = a.recorded_revocations();
+        let mut gone: Vec<&str> = vec![];
         for asset in &a.revoked {
+            let mut again = None;
             self.db.tx(|t| {
+                again = None;
+                let lost = self.revocations().lost_message(asset, &recorded);
                 let Some(row) = crate::authz::asset_row(t, asset)? else {
+                    if lost {
+                        gone.push(asset);
+                    }
                     return Ok(());
                 };
-                let lost = self.revocations().lost_message(asset);
+                if !recorded.contains(asset) && !self.revocations().signed().contains(asset) {
+                    if row.status != "revoked" {
+                        t.execute(
+                            "UPDATE assets SET status = 'revoked', revoked_at = now() WHERE id = $1",
+                            &[asset],
+                        )
+                        .map_err(db_err)?;
+                        audit::append(
+                            t,
+                            &self.signer,
+                            AuditDraft::new(
+                                operator,
+                                "recovery",
+                                "asset.revocation.unconfirmed",
+                                "asset",
+                                asset,
+                                Outcome::Succeeded,
+                            )
+                            .org(&row.organization),
+                        )?;
+                    }
+                    notes.push(format!(
+                        "asset {asset}: shown as revoked before, but no audit event says that anyone revoked it; it stays unusable, and its key broker was not told. If its owner did revoke it, they revoke it again"
+                    ));
+                    return Ok(());
+                }
                 if row.status == "revoked" && !lost {
                     return Ok(());
                 }
@@ -1219,16 +1271,35 @@ impl Control {
                     )
                     .map_err(db_err)?;
                 }
-                self.revoke_in(
+                let (_, waits) = self.revoke_in(
                     t,
                     operator,
                     "recovery",
                     &row,
                     Some("anchored_revocation_reapplied"),
                 )?;
+                again = Some(waits);
                 notes.push(format!("asset {asset}: revocation re-applied"));
                 Ok(())
             })?;
+            if let Some(waits) = again {
+                self.revocations().wrote(asset, waits);
+            }
+        }
+        if !gone.is_empty() {
+            notes.push(format!(
+                "revoked, but the database holds neither the asset nor an event that says whether its key broker was told; check these keys in the key broker itself: {}",
+                gone.join(", ")
+            ));
+        }
+        if terms.rewound {
+            let held = self.hold_revocations(operator)?;
+            if !held.is_empty() {
+                notes.push(format!(
+                    "audit events were lost, so nothing shows whether these keys were replaced after their revocation; no key broker is told. Check each key in the key broker itself, then run `encompute-control resolve-revocation`: {}",
+                    held.join(", ")
+                ));
+            }
         }
         // Events were lost, and with them perhaps the one that says that a
         // revocation from before 0.3.7 still waited. Nobody can tell any more.
@@ -1237,7 +1308,7 @@ impl Control {
             let unsure: Vec<&str> = a
                 .revoked
                 .iter()
-                .filter(|x| known.unsure(x))
+                .filter(|x| recorded.contains(*x) && known.unsure(x))
                 .map(String::as_str)
                 .collect();
             if !unsure.is_empty() {
@@ -1887,6 +1958,9 @@ impl Control {
         }
         self.anchor.try_update(&self.signer, |a| {
             let mut changed = false;
+            for id in &n.revoked {
+                changed |= a.revoked_unrecorded.remove(id);
+            }
             for (set, ids) in [
                 (&mut a.revoked, &n.revoked),
                 (&mut a.disabled_services, &n.disabled_services),
@@ -2021,7 +2095,8 @@ impl Control {
     /// users, cancelled and failed jobs, withdrawn asset approvals, removed
     /// project memberships and organization roles. Only ever adds. Runs after the
     /// operations that make such transitions and in the background (a
-    /// crash between a commit and its anchoring is caught up here).
+    /// crash between a commit and its anchoring is caught up here). A revoked
+    /// asset that no signed event names is marked as such, until one does.
     pub fn sync_anchor(&self) -> Result<()> {
         let (revoked, services, users, jobs, withdrawn, removed, roles) = {
             let mut c = self.db.conn()?;
@@ -2048,8 +2123,13 @@ impl Control {
                 ids(&mut c, "SELECT id FROM removed_roles")?,
             )
         };
+        let signed = self.revocations().signed().clone();
         self.anchor
             .try_update(&self.signer, |a| {
+                let marked = a.revoked_unrecorded.clone();
+                a.revoked_unrecorded
+                    .extend(revoked.iter().filter(|x| !a.revoked.contains(*x)).cloned());
+                a.revoked_unrecorded.retain(|x| !signed.contains(x));
                 let before = a.revoked.len()
                     + a.disabled_services.len()
                     + a.disabled_users.len()
@@ -2064,14 +2144,15 @@ impl Control {
                 a.withdrawn_grants.extend(withdrawn.iter().cloned());
                 a.removed_memberships.extend(removed.iter().cloned());
                 a.removed_roles.extend(roles.iter().cloned());
-                Ok(before
-                    != a.revoked.len()
-                        + a.disabled_services.len()
-                        + a.disabled_users.len()
-                        + a.ended_jobs.len()
-                        + a.withdrawn_grants.len()
-                        + a.removed_memberships.len()
-                        + a.removed_roles.len())
+                Ok(marked != a.revoked_unrecorded
+                    || before
+                        != a.revoked.len()
+                            + a.disabled_services.len()
+                            + a.disabled_users.len()
+                            + a.ended_jobs.len()
+                            + a.withdrawn_grants.len()
+                            + a.removed_memberships.len()
+                            + a.removed_roles.len())
             })
             .map(|_| ())
     }

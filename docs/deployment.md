@@ -256,7 +256,8 @@ encrypted assets
 - **Revocation.** Revoking an asset on the control plane is immediate: no
   new job may use it, jobs not yet running fail, and its key broker is told
   (a signed message, delivered at least once) to destroy every version of
-  its key. A broker that is down gets the message when it is back, however
+  its key. While another active asset uses the same key, the message is held
+  back and reported. A broker that is down gets the message when it is back, however
   long that takes. If it is up but the control plane cannot reach it, it still
   releases the key to a workload that meets the asset's release policy. Look
   at the alarm that names it (see "Operations") and, if the message cannot be
@@ -293,8 +294,8 @@ refuse both, so there is no way back except restoring the backup of step 2.
 
    A broker revokes every version of a key at once. If you have already
    revoked one of these keys by hand and put a new version in its place, the
-   message would destroy the new one. The control plane holds it back when a
-   newer active asset uses the same key, but it cannot see a key that was only
+   message would destroy the new one. The control plane holds it back when
+   another active asset uses the same key, but it cannot see a key that was only
    replaced in the broker. For each such message run `UPDATE outbox SET
    delivered_at = now() WHERE message_id = '...'` before the upgrade.
    Do the same for a broker you no longer run, or use `encompute-control
@@ -320,7 +321,11 @@ refuse both, so there is no way back except restoring the backup of step 2.
    backup of step 2 (`SELECT seq, hash FROM audit_head` in the backup). **Do
    not skip this:** nothing else shows events that were added or replaced
    between the backup and this start. When either value differs, stop, restore
-   the backup of step 2 and start again.
+   the backup of step 2 and start again. If it also logs
+   `revocations_without_record`, the database shows the named assets as revoked,
+   but no audit event says that anyone revoked them. Ask their owners. The
+   assets stay unusable; an owner who did revoke one revokes it again, and its
+   key broker is told.
 5. Older events now show as `not_individually_signed` in `GET /v1/audit` and
    `encompute audit list`. Later ones show as `valid`.
 
@@ -790,10 +795,18 @@ It **freezes** every rolled-back ledger: the ledger is treated as exhausted,
 so budget the database forgot is never spent again. Ledgers the anchor had
 frozen are frozen again. It re-applies every anchored revocation the
 database forgot: the asset is revoked again, jobs that had not started
-fail, and its key broker is told again. The same happens when the asset is
-still shown as revoked but the audit events that say its key broker waits were
-lost. For an asset revoked before 0.3.7 nobody can tell: the command names it,
-and you check its key in the key broker. Disabled service accounts and users
+fail, and its key broker is told again. The asset is also revoked again when it
+is still shown as revoked but the audit events that say its key broker waits
+were lost. When any audit events were lost, no key broker is told: a key may
+have been replaced since, and the event that says so may be among them. The
+command names each asset and the message that waits. Check the key in the broker,
+revoke it there if it is still the old one, and run `encompute-control
+resolve-revocation` with that message. For an asset revoked before 0.3.7 nobody
+can tell whether its key broker was told: the command names it, and you check
+its key in the key broker. It also names a revoked asset that the
+database no longer holds. An asset that only its row showed as revoked, with no
+audit event that says so, stays unusable, but its key broker is not told: the
+command names it, and if its owner did revoke it, they revoke it again. Disabled service accounts and users
 are disabled again, and cancelled or failed jobs end again (never run
 twice). Withdrawn asset approvals are withdrawn again, organizations
 that left a project are removed from it again, and removed roles are
@@ -1039,7 +1052,8 @@ Every refusal is ENC2605.
     an empty `url` was made while the key broker had no address or its service
     account was disabled; it is sent once an active account has one. The log line
     `key_revocation_held` says why a message is not sent: another asset uses the
-    same key, which the message would destroy too, or the address in the outbox
+    same key, which the message would destroy too, a recovery lost audit events,
+    or the address in the outbox
     is not the one the broker had when the asset was revoked: someone changed
     it, or the broker moved. It can also say that the asset no longer shows the
     key it was registered with; then there is no message, and only the audit

@@ -109,6 +109,11 @@ pub struct StateAnchor {
     /// before them still verify.)
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub revoked: BTreeSet<String>,
+    /// Those of `revoked` that only a row of the database showed: no audit
+    /// event said that anyone revoked the asset. It stays unusable, but this
+    /// is no reason to have a key destroyed.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub revoked_unrecorded: BTreeSet<String>,
     /// Disabled service accounts: a restored database must still show them
     /// disabled (or not hold them).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -150,6 +155,7 @@ impl StateAnchor {
             ledgers: BTreeMap::new(),
             frozen: Default::default(),
             revoked: Default::default(),
+            revoked_unrecorded: Default::default(),
             disabled_services: Default::default(),
             disabled_users: Default::default(),
             ended_jobs: Default::default(),
@@ -160,6 +166,14 @@ impl StateAnchor {
             signer_public_key: signer.public_key_hex(),
             signature: String::new(),
         }
+    }
+
+    /// The revoked assets, without those that only a row showed.
+    pub(crate) fn recorded_revocations(&self) -> BTreeSet<String> {
+        self.revoked
+            .difference(&self.revoked_unrecorded)
+            .cloned()
+            .collect()
     }
 
     fn statement(&self) -> StateAnchor {

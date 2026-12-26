@@ -549,10 +549,14 @@ impl Control {
                 revoked: vec![id.to_owned()],
                 ..Negatives::default()
             };
-            // Shown as revoked, but no audit event says so: someone changed
-            // the row, and its key broker was never told.
-            let anchored = self.anchor.snapshot().revoked;
-            let recorded = self.revocations().is_revoked(id, &anchored);
+            // Shown as revoked, but no audit event says so, or none says what
+            // became of its key: someone changed the row, or the revocation
+            // was rolled back, and its key broker was never told.
+            let earlier = self.anchor.snapshot().recorded_revocations();
+            let recorded = {
+                let known = self.revocations();
+                known.is_revoked(id, &earlier) && !known.lost_message(id, &earlier)
+            };
             if a.status == "revoked" && recorded {
                 return Ok((json!({"id": id, "status": "revoked", "already": true}), neg));
             }
@@ -580,7 +584,7 @@ impl Control {
                 .field("asset", id)
                 .field(
                     "action",
-                    "the database showed the asset as revoked, but no audit event says so: it was revoked now, and its key broker is told",
+                    "the database showed the asset as revoked, but no audit event says so, or none names a message to its key broker: it was revoked now, and its key broker is told",
                 )
                 .emit();
         }
@@ -688,9 +692,6 @@ impl Control {
                 .r#ref("message", message.to_owned());
             if let Some(u) = address {
                 d = d.r#ref("address_sha256", u.clone());
-            }
-            if reason.is_some() {
-                d = d.r#ref("reapplied", "true");
             }
             if changed {
                 d = d.r#ref("key_changed", "true");
