@@ -1,11 +1,13 @@
 # Encompute 0.3.7: release notes
 
 A security patch for the control plane of the stable 0.3 line
-(ENC-SF-2026-416). Someone who can write the control plane's database could
-add false events to the audit trail, and the control plane then signed them.
-They could also stop its background work, or hold up requests, without an
-alarm. The changes were reviewed by the maintainers with AI assistance. This
-is an internal review. No external review has been done.
+(ENC-SF-2026-416 and ENC-SF-2026-417). Someone who can write the control
+plane's database could add false events to the audit trail, and the control
+plane then signed them. They could also stop its background work, or hold up
+requests, without an alarm. Separately, and without any attacker, a key broker
+that was down for a few minutes never received a key revocation. The changes
+were reviewed by the maintainers with AI assistance. This is an internal
+review. No external review has been done.
 
 **Unlike earlier 0.3.x patches, this one changes the database schema and the
 state anchor.** 0.3.6 and earlier refuse both after the upgrade. Read
@@ -13,11 +15,11 @@ state anchor.** 0.3.6 and earlier refuse both after the upgrade. Read
 
 ## Who should upgrade
 
-Everyone who runs `encompute-control`, and everyone who reads its audit trail
-with `encompute audit list`. If you use the CLI, the Python package or an
+Everyone who runs `encompute-control`, most urgently with a key broker, and
+everyone who reads its audit trail with `encompute audit list`. If you use the CLI, the Python package or an
 evaluator without a control plane, 0.3.7 fixes nothing for you.
 
-## The problem
+## Forged audit events (ENC-SF-2026-416)
 
 Audit events form a hash chain, and signed checkpoints anchor it outside the
 database. Between checkpoints (every 100 events by default) the newest events
@@ -54,6 +56,28 @@ earlier versions were not tested:
   printed control characters as they were, so a line break in a field could
   look like another event.
 
+## Lost key revocations (ENC-SF-2026-417)
+
+When an owner revokes an asset, the control plane tells its key broker to
+destroy the key. If the broker was down, the control plane gave up after 100
+attempts, about 200 seconds, and raised no alarm. Revoking again or restarting
+did not send the message. The control plane itself refused the asset at once,
+but the broker kept the key and still released it to a workload that met the
+asset's release policy.
+
+- Affected: 0.3.0-rc.1 to 0.3.6. This was run against 0.3.6; the others have
+  the same limit in their code.
+- To see whether it happened to you, run this on the control plane's database
+  before the upgrade. Each row is a message that its recipient has not
+  received:
+
+  ```sql
+  SELECT message_id, recipient, attempts, last_error
+    FROM outbox WHERE delivered_at IS NULL;
+  ```
+
+- 0.3.7 also delivers the messages an earlier version gave up on.
+
 ## What changed
 
 - **Every audit event is signed when it is written,** by the control plane's
@@ -75,19 +99,28 @@ earlier versions were not tested:
 - **One bad event no longer stops the other background work.** It counts as a
   changed event and raises the alarm. Jobs are still scheduled, revocations
   anchored and key brokers told; only the audit checkpoint waits, because the
-  control plane does not sign over a chain it could not verify. A key broker
-  that does not answer no longer holds up the messages to the others.
+  control plane does not sign over a chain it could not verify. The exception
+  is damage at the end of the chain; see "What still applies".
+- **A key broker gets a revocation however long it was away.** A message is
+  sent until the broker takes it, with pauses of up to a minute. A broker that
+  does not answer, or a message that cannot be read, no longer holds up the
+  others. After five minutes the control plane logs
+  `key_revocation_undelivered`.
 - **The chain is read under a time limit and without the lock that requests
   need.** With the same slow view, a request that writes waited at most five
-  seconds in our test.
+  seconds in our test. An operation that waits for a lock in the database
+  fails after ten seconds.
 - **`/ready` answers 503 and names the problem,** for example
   `{"ready": false, "problems": ["audit_chain"]}`: at once for a broken chain,
   and after five minutes for background work, checks or checkpoints that make
   no progress. **If a load balancer uses `/ready`, it stops sending requests in
   those states**; [deployment.md](deployment.md#operations) says what to do.
-  New metrics: `encompute_background_age_seconds`,
+- **`/ready` can also list `warnings`, with status 200:** an undelivered
+  revocation, or one background task that keeps failing. Alert on them too.
+- New metrics: `encompute_background_age_seconds`,
   `encompute_audit_check_age_seconds`,
-  `encompute_audit_checkpoint_overdue_seconds` and
+  `encompute_audit_checkpoint_overdue_seconds`,
+  `encompute_undelivered_revocation_seconds` and
   `encompute_background_errors_total`.
 - **The events from before the upgrade are fixed in the anchor,** by the
   position and hash of the last one. Recovery refuses a database in which they
@@ -131,10 +164,19 @@ step 1, together. Everything recorded since then is lost.
 - **A change to an event already checked is found late:** when the next pass
   over the chain reaches it, about a minute for a small trail and about seven
   for a million events.
+- **Damage at the end of the chain stops every operation that writes an
+  event:** a row planted right after the newest event, or the newest event
+  removed. Jobs are then not scheduled and a new revocation is refused, because
+  neither can be recorded. The alarm is raised, and earlier revocations are
+  still enforced and delivered.
 - **Someone who owns the database tables can always hide data or stop the
-  service.** They can also hide an event, or show one from before the upgrade changed, in the query that
-  serves auditors only, which raises no alarm. What they cannot do is add an event that passes
-  as genuine.
+  service.** They can also hide an event, or show one without a valid
+  signature changed, in the query that serves auditors only, which raises no
+  alarm. They cannot write an event that is shown as `valid`, but they can keep
+  the signed event of an operation that was rolled back.
+- **A key broker the control plane cannot reach keeps releasing the key** until
+  the message arrives. To be certain, revoke the key in the broker's own state
+  with `encompute keys broker revoke --asset ASSET`.
 - **A valid signature says that the control plane wrote the event,** not that
   its operation took effect.
 - The other limits are in [KNOWN_LIMITATIONS.md](../KNOWN_LIMITATIONS.md).
