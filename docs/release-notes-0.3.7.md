@@ -103,7 +103,8 @@ broker that takes it revokes every version of the key for good.
   revoke. If the audit trail has no `asset.revoked` event for one, ask its owner
   first.
 - 0.3.7 keeps such an asset unusable and names it, but tells no key broker. An
-  owner who did revoke it revokes it again.
+  owner who did revoke it revokes it again. The same holds when `recover` is the
+  first command of 0.3.7 that you run.
 
 ## What changed
 
@@ -146,7 +147,8 @@ broker that takes it revokes every version of the key for good.
   one in the broker itself.
 - **Revoking one of two active assets that use the same key no longer revokes
   the key.** A broker revokes every version of a key at once, so the message
-  waits until the other asset is revoked too, or an operator has dealt with it.
+  waits until the other asset is revoked too, or, if the two use different
+  versions, an operator has dealt with it. Messages that wait do not hold up others.
   The control plane refuses the revoked asset at once, and the warning is raised
   after five minutes. 0.3.6 sent the message.
 - **The chain is read under a time limit and without the lock that requests
@@ -163,6 +165,9 @@ broker that takes it revokes every version of the key for good.
   revocation, message deliveries that hang, audit events the database did not
   store, a slow audit check, or one background task that keeps failing. Alert
   on them too.
+- **Two control planes that share an anchor file no longer damage it.** This
+  could happen in 0.3.6 when an old process still ran while a new one started.
+  An anchor kept in OpenBao is not affected.
 - New metrics: `encompute_background_age_seconds`,
   `encompute_audit_check_age_seconds`,
   `encompute_audit_checkpoint_overdue_seconds`,
@@ -194,7 +199,8 @@ The full steps are in
    If they differ, someone changed the database in between: restore the backup.
    Nothing else shows this, so do not skip it. If the start also logs
    `revocations_without_record`, ask the owners of the assets it names whether
-   they revoked them: no audit event says so, and no key broker is told.
+   they revoked them: no audit event says so, and no key broker is told. The same
+   line can appear later, about a minute after a row was changed.
 6. Upgrade each compiled artifact with `encompute migrate ARTIFACT --out DIR`,
    or recompile it: 0.3.7 refuses one compiled by 0.3.6 (`ENC1401`). Do it on
    every party that shares the artifact.
@@ -238,7 +244,9 @@ step 1, together. Everything recorded since then is lost.
   registered before 0.3.7, neither does anything report that the name of its key
   was changed in the database. To be certain, revoke
   the key in the broker's own state with
-  `encompute keys broker revoke --asset ASSET`.
+  `encompute keys broker revoke --asset KEY --version N`. Always give the version:
+  without it the command revokes the current one, which may be a replacement.
+  [deployment.md](deployment.md) says where to find both values.
 - **A valid signature says that the control plane wrote the event,** not that
   its operation took effect.
 - The other limits are in [KNOWN_LIMITATIONS.md](../KNOWN_LIMITATIONS.md).
