@@ -91,7 +91,8 @@ internally with AI assistance. No external review has been done.
   minutes while a revocation, another withdrawal or a new privacy ledger waits
   for it, also when no checkpoint is due (`state_anchor`). An error of the
   anchor's store was taken for a rollback that had raised its own alarm. A ledger
-  that cannot be anchored no longer keeps the others from it.
+  that cannot be anchored, or takes long to read, no longer keeps the others
+  from it.
 - **A lock held in the database fails an operation after ten seconds,** and a
   slow statement after 30, instead of blocking it for as long as they last.
 - **`encompute audit list` escapes control characters** and prints the

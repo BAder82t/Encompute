@@ -69,6 +69,8 @@ pub struct Control {
     /// loses it, and the operator then anchors the ledger deliberately
     /// (`anchor_unanchored`).
     pub pending_genesis: std::sync::Mutex<std::collections::BTreeMap<String, Checkpoint>>,
+    /// The one of them that was tried last.
+    pending_last: std::sync::Mutex<String>,
     /// Set when [`Control::enforce`] found the database undoing a
     /// transition the anchor holds: the first alarm's message. While set,
     /// every request (but `/live`, `/metrics`, `/v1/info`) is refused
@@ -378,6 +380,7 @@ impl Control {
             audit_every: audit_every.max(1),
             metrics_access: MetricsAccess::default_for(env),
             pending_genesis: Default::default(),
+            pending_last: Default::default(),
             latch: Default::default(),
             refused_negatives: Default::default(),
             audit_seen: Default::default(),
@@ -551,6 +554,7 @@ impl Control {
             audit_every: cfg.audit_checkpoint_every.max(1),
             metrics_access: MetricsAccess::Closed,
             pending_genesis: Default::default(),
+            pending_last: Default::default(),
             latch: Default::default(),
             refused_negatives: Default::default(),
             audit_seen: Default::default(),
@@ -1915,36 +1919,60 @@ impl Control {
     /// that this process still remembers: what was committed, verified
     /// against the database as in [`Control::anchor_committed`].
     pub fn anchor_pending_genesis(&self) -> Result<()> {
-        let pending: Vec<(String, Checkpoint)> = self
+        self.anchor_pending_within(PENDING_ROUND)
+    }
+
+    /// The same with another time limit. At least one is tried, and the next
+    /// pass begins after the last one tried: slow ones never keep another
+    /// from its turn. Fails while any of them waits.
+    #[doc(hidden)]
+    pub fn anchor_pending_within(&self, limit: std::time::Duration) -> Result<()> {
+        let mut pending: Vec<(String, Checkpoint)> = self
             .pending_genesis
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .iter()
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
+        let mut last = self.pending_last.lock().unwrap_or_else(|p| p.into_inner());
+        let done = pending.partition_point(|(asset, _)| *asset <= *last);
+        pending.rotate_left(done);
         // One that cannot be anchored does not keep the others from it.
         let began = std::time::Instant::now();
         let mut problem = None;
-        for (asset, cp) in pending {
-            if began.elapsed() > PENDING_ROUND {
+        let count = pending.len();
+        for (n, (asset, cp)) in pending.into_iter().enumerate() {
+            if n > 0 && began.elapsed() > limit {
+                let left = count - n;
+                problem = problem.or_else(|| {
+                    Some(Error::new(
+                        Code::Remote,
+                        format!("{left} new privacy ledgers still wait for the state anchor"),
+                    ))
+                });
                 break;
             }
-            let held = self.anchor.with_state(|a| a.ledgers.contains_key(&asset));
-            if !held {
-                // A failed store keeps it pending; a refusal (the database
-                // no longer holds what was committed) anchors the committed
-                // genesis and raises the alarm, as at creation.
-                match self.anchor_committed(&asset, &cp, true) {
-                    Ok(()) => {}
-                    Err(e) if is_rollback(&e) => {}
-                    Err(e) => problem = problem.or(Some(e)),
-                }
-            }
-            if self.anchor.with_state(|a| a.ledgers.contains_key(&asset)) {
+            last.clone_from(&asset);
+            let held = || self.anchor.with_state(|a| a.ledgers.contains_key(&asset));
+            let tried = if held() {
+                Ok(())
+            } else {
+                self.anchor_committed(&asset, &cp, true)
+            };
+            if held() {
                 self.pending_genesis
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .remove(&asset);
+            }
+            match tried {
+                // The database no longer holds what was committed: the
+                // committed genesis is anchored, and the alarm raised, as at
+                // creation.
+                Err(e) if is_rollback(&e) && held() => {}
+                // It still waits.
+                Err(e) => problem = problem.or(Some(e)),
+                Ok(()) => {}
             }
         }
         problem.map_or(Ok(()), Err)
@@ -2023,6 +2051,7 @@ impl Control {
                 load_ledger(&mut *c, asset)?
             }
             .ok_or_else(|| {
+                self.rollback_alarm("privacy", asset);
                 runtime_rollback(
                     "PRIVACY",
                     format!("the privacy ledger of {asset} is missing"),
@@ -2844,7 +2873,8 @@ pub fn load_ledger(c: &mut impl GenericClient, asset: &str) -> Result<Option<Led
     else {
         return Ok(None);
     };
-    let genesis: Genesis = serde_json::from_value(g.get(0)).map_err(db_err)?;
+    let value = |r: &postgres::Row| r.try_get::<_, serde_json::Value>(0).map_err(db_err);
+    let genesis: Genesis = serde_json::from_value(value(&g)?).map_err(db_err)?;
     let entries: Vec<Entry> = c
         .query(
             "SELECT entry FROM privacy_entries WHERE asset_id = $1 ORDER BY seq",
@@ -2852,7 +2882,7 @@ pub fn load_ledger(c: &mut impl GenericClient, asset: &str) -> Result<Option<Led
         )
         .map_err(db_err)?
         .iter()
-        .map(|r| serde_json::from_value(r.get(0)).map_err(db_err))
+        .map(|r| serde_json::from_value(value(r)?).map_err(db_err))
         .collect::<Result<_>>()?;
     Ok(Some(LedgerView { genesis, entries }))
 }

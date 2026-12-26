@@ -38,6 +38,9 @@ const PER_ROUND: i64 = 2_000;
 /// The largest message read, in bytes. One the control plane wrote has a few
 /// thousand.
 const LARGEST: i32 = 64 * 1024;
+/// The same as stored: a row can be stored compressed, to a hundredth of what
+/// it takes to read it.
+const LARGEST_STORED: i32 = 8 * 1024;
 
 /// What failed lately. Process memory.
 #[derive(Default)]
@@ -52,6 +55,9 @@ pub struct Deliveries {
     unrecorded: BTreeMap<String, Taken>,
     /// The messages that were looked at, but did not get through.
     looked: BTreeMap<String, Looked>,
+    /// Why the log last said that a waiting message is held back in a row
+    /// under another ID, and when; by the message's own ID.
+    moved: BTreeMap<String, (String, Instant)>,
     /// Whether there are more rows that no event mentions than are
     /// remembered: the log said so once, and names no more of them.
     crowded: bool,
@@ -164,16 +170,23 @@ impl Deliveries {
     /// `known`: a signed event mentions it.
     fn passed_over(&mut self, message: &str, why: &str, known: bool) -> bool {
         let quiet = self.crowded && !known;
-        self.say(message, why) && !quiet
-    }
-
-    /// Whether the log has not said `why` of `message` within the hour.
-    fn say(&mut self, message: &str, why: &str) -> bool {
         let l = self.looked_at(message);
         let say = l.why != why || l.at.duration_since(l.said) > SAY_AGAIN;
         if say {
             l.why = why.to_owned();
             l.said = l.at;
+        }
+        say && !quiet
+    }
+
+    /// Notes that the waiting message `message` is held back in a row under
+    /// another ID; whether the log is to say so.
+    fn held_in_another_row(&mut self, message: &str, why: &str) -> bool {
+        let said = self.moved.get(message);
+        let say = said.is_none_or(|(w, at)| w != why || at.elapsed() > SAY_AGAIN);
+        if say {
+            self.moved
+                .insert(message.to_owned(), (why.to_owned(), Instant::now()));
         }
         say
     }
@@ -183,6 +196,7 @@ impl Deliveries {
     /// at lately: of too many, those looked at last.
     fn looked_in_order(&mut self, waiting: &[String]) -> Vec<String> {
         let waits = |id: &String| waiting.binary_search(id).is_ok();
+        self.moved.retain(|id, _| waits(id));
         self.looked
             .retain(|id, l| waits(id) || l.at.elapsed() < SAY_AGAIN);
         let mut strangers: Vec<Instant> = self
@@ -523,7 +537,7 @@ impl Control {
                 // large is not read (its size as stored is looked at first,
                 // which needs no reading).
                 "SELECT message_id, url,
-                        CASE WHEN pg_column_size(envelope) <= $6
+                        CASE WHEN pg_column_size(envelope) <= $7
                              THEN CASE WHEN octet_length(envelope::text) <= $6
                                        THEN envelope END END
                    FROM (
@@ -556,6 +570,7 @@ impl Control {
                     &PER_ROUND,
                     &known,
                     &LARGEST,
+                    &LARGEST_STORED,
                 ],
             )
             .map_err(db_err)?;
@@ -651,13 +666,14 @@ impl Control {
             let say = if moved {
                 let mut d = self.deliveries();
                 d.looked_at(id);
-                d.say(&format!("{} in another row", m.message_id), why)
+                d.held_in_another_row(&m.message_id, why)
             } else {
                 self.deliveries().passed_over(id, why, known)
             };
             if say {
                 let mut l = LogLine::new(&self.service_id, "key_revocation_held")
-                    .id("message", Some(id))
+                    // The ID it was signed with: `resolve-revocation` takes it.
+                    .id("message", Some(&m.message_id))
                     .field("asset", asset)
                     .field("key", m.payload["key_ref"].as_str().unwrap_or(""))
                     .field(
@@ -666,6 +682,9 @@ impl Control {
                     );
                 if let Some(o) = other {
                     l = l.field("other_asset", o);
+                }
+                if id != m.message_id {
+                    l = l.field("outbox_row", id);
                 }
                 l.field("action", why).emit();
             }
@@ -846,8 +865,12 @@ impl Control {
     pub(crate) fn note_waiting(&self, t: &mut impl GenericClient) -> Result<()> {
         let rows = t
             .query(
-                "SELECT envelope, url FROM outbox WHERE delivered_at IS NULL ORDER BY created_at",
-                &[],
+                // None that is too large, as in a round.
+                "SELECT CASE WHEN pg_column_size(envelope) <= $2
+                             THEN CASE WHEN octet_length(envelope::text) <= $1
+                                       THEN envelope END END, url
+                   FROM outbox WHERE delivered_at IS NULL ORDER BY created_at",
+                &[&LARGEST, &LARGEST_STORED],
             )
             .map_err(db_err)?;
         for r in &rows {
@@ -1055,6 +1078,27 @@ mod tests {
         let s: Vec<u64> = (1..12).map(|n| pause(n).as_secs()).collect();
         assert_eq!(s, [0, 0, 0, 2, 4, 8, 16, 32, 60, 60, 60]);
         assert_eq!(pause(u32::MAX), LONGEST_PAUSE);
+    }
+
+    /// However many unknown rows there are, the log says once an hour why a
+    /// message in a row under another ID is held back.
+    #[test]
+    fn a_message_in_another_row_is_named_once_an_hour() {
+        let mut d = Deliveries::default();
+        let waiting = ["known".to_owned()];
+        assert!(d.held_in_another_row("known", "why"));
+        for _ in 0..3 {
+            for i in 0..STRANGERS + 500 {
+                d.passed_over(&format!("x-{i}"), "why", false);
+            }
+            d.looked_in_order(&waiting);
+            assert!(!d.held_in_another_row("known", "why"));
+        }
+        assert!(d.held_in_another_row("known", "another"));
+        d.moved.get_mut("known").unwrap().1 -= SAY_AGAIN + Duration::from_secs(1);
+        assert!(d.held_in_another_row("known", "another"));
+        d.looked_in_order(&[]);
+        assert!(d.moved.is_empty());
     }
 
     /// More rows that no event mentions than are remembered: the log names no

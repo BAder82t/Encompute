@@ -1359,8 +1359,8 @@ fn a_ledger_that_cannot_be_anchored_shows_in_ready() {
 #[test]
 fn a_damaged_ledger_does_not_keep_others_from_the_anchor() {
     use std::os::unix::fs::PermissionsExt;
-    // One whose check fails, and one that cannot be read.
-    for damage in ["jsonb_set(genesis, '{version}', '99')", "'{}'"] {
+    // One whose check fails, one that cannot be read, and one without a value.
+    for damage in ["jsonb_set(genesis, '{version}', '99')", "'{}'", "NULL"] {
         let Some(w) = world() else { return };
         w.t.control.checkpoint_audit().unwrap();
         w.t.control.tick();
@@ -1390,6 +1390,8 @@ fn a_damaged_ledger_does_not_keep_others_from_the_anchor() {
             .map(|r| r.get(0))
             .collect();
         ids.sort();
+        c.batch_execute("ALTER TABLE privacy_ledgers ALTER genesis DROP NOT NULL")
+            .unwrap();
         c.execute(
             &format!("UPDATE privacy_ledgers SET genesis = {damage} WHERE asset_id = $1"),
             &[&ids[0]],
@@ -1413,6 +1415,80 @@ fn a_damaged_ledger_does_not_keep_others_from_the_anchor() {
         assert_eq!(s, 503);
         assert_eq!(v["problems"], serde_json::json!(["state_anchor"]));
     }
+}
+
+/// A pass over the new privacy ledgers has a time limit. Those it did not
+/// reach come first in the next one, and one whose row is gone is reported,
+/// not passed over in silence.
+#[test]
+fn a_slow_or_missing_ledger_does_not_starve_the_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(w) = world() else { return };
+    let mode = |m| {
+        let dir = &w.t.env0.anchor_dir;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o555);
+    for i in 0..3 {
+        let (s, v) = w.t.call(
+            &w.a_owner,
+            "POST",
+            "/v1/assets",
+            Some(
+                serde_json::json!({"organization": "hospital-a", "kind": "dataset",
+                    "name": format!("waits-{i}"), "digest": i.to_string().repeat(64),
+                    "privacy_budget": budget(3.0)}),
+            ),
+        );
+        assert_eq!(s, 500, "{v}");
+    }
+    mode(0o755);
+    let ids: Vec<String> = {
+        let pending = w.t.control.pending_genesis.lock().unwrap();
+        pending.keys().cloned().collect()
+    };
+    let mut c = sql(&w.t.env0.url);
+    c.batch_execute("CREATE TABLE kept AS SELECT * FROM privacy_ledgers")
+        .unwrap();
+    c.execute(
+        "DELETE FROM privacy_ledgers WHERE asset_id = $1",
+        &[&ids[0]],
+    )
+    .unwrap();
+    let held = || {
+        let holds = |id| {
+            w.t.control
+                .anchor
+                .with_state(|a| a.ledgers.contains_key(id))
+        };
+        ids.iter().map(holds).collect::<Vec<bool>>()
+    };
+    // No time for more than one: each has its turn all the same.
+    let pass = || w.t.control.anchor_pending_within(std::time::Duration::ZERO);
+    for (n, after) in [
+        [false, false, false],
+        [false, true, false],
+        [false, true, true],
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert!(pass().is_err(), "pass {n}: one still waits");
+        assert_eq!(held(), after, "pass {n}");
+    }
+    w.t.control.tick();
+    let alarm = "encompute_state_rollback_total{label=\"privacy\"}";
+    assert!(w.t.control.metrics.render().contains(alarm));
+    for t in w.t.control.failing.lock().unwrap().values_mut() {
+        *t = long_ago();
+    }
+    let (s, v) = w.t.call(&As::Nobody, "GET", "/ready", None);
+    assert_eq!(s, 503, "{v}");
+    assert!(v["problems"].to_string().contains("state_anchor"), "{v}");
+    c.batch_execute("INSERT INTO privacy_ledgers SELECT * FROM kept WHERE asset_id NOT IN (SELECT asset_id FROM privacy_ledgers)")
+        .unwrap();
+    pass().unwrap();
+    assert_eq!(held(), [true, true, true]);
 }
 
 /// An event from before the upgrade that is served changed is marked: its

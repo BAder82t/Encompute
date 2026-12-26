@@ -1070,7 +1070,9 @@ Every refusal is ENC2605.
     an empty `url` was made while the key broker had no address or its service
     account was disabled; it is sent once an active account has one. The log line
     `key_revocation_held` says why a message is not sent, once an hour for
-    each: another asset uses the
+    each. Its `message` is the ID to give to `resolve-revocation`; with an
+    `outbox_row`, someone changed the row's ID to that one, and after
+    `resolve-revocation` you remove the row with SQL. The reasons: another asset uses the
     same key, which the message would destroy too, a recovery lost audit events,
     or the address in the outbox
     is not the one the broker had when the asset was revoked: someone changed
