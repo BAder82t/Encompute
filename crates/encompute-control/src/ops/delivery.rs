@@ -57,6 +57,8 @@ pub(crate) struct Waiting {
     broker: String,
     /// Since when (seconds).
     at: u64,
+    /// The position of the event that says so.
+    seq: i64,
     /// The hash of the address it is for, if one was known.
     address: Option<String>,
     /// Applied again by a recovery: the key may have been replaced since the
@@ -65,12 +67,14 @@ pub(crate) struct Waiting {
 }
 
 impl Waiting {
-    pub(crate) fn since_now(broker: &str, address: Option<String>, reapplied: bool) -> Self {
+    /// As the audit event `e` says.
+    pub(crate) fn of(e: &AuditEvent) -> Self {
         Self {
-            broker: broker.to_owned(),
-            at: now(),
-            address,
-            reapplied,
+            broker: e.refs.get("broker").cloned().unwrap_or_default(),
+            at: u64::try_from(e.at_us / 1_000_000).unwrap_or(0),
+            seq: e.seq,
+            address: e.refs.get("address_sha256").cloned(),
+            reapplied: e.refs.contains_key("reapplied"),
         }
     }
 }
@@ -123,8 +127,21 @@ pub(crate) fn key_hash(organization: &str, broker: &str, key_ref: &str) -> Strin
 
 /// What the event of an asset's registration says of its key.
 struct Registered {
+    /// Whether it was registered with a key at all.
+    has_key: bool,
     key: Option<String>,
-    at: u64,
+    /// The position of the event.
+    seq: i64,
+}
+
+impl Registered {
+    fn of(e: &AuditEvent) -> Self {
+        Self {
+            has_key: e.refs.contains_key("key_provider"),
+            key: e.refs.get("key_sha256").cloned(),
+            seq: e.seq,
+        }
+    }
 }
 
 const REGISTERED: &str = "asset.registered";
@@ -137,10 +154,16 @@ const REVOKED: &str = "asset.revoked";
 pub struct Revocations {
     waiting: BTreeMap<String, Waiting>,
     done: BTreeSet<String>,
-    /// The assets registered with a key.
+    /// The assets registered, with a key or without.
     keys: BTreeMap<String, Registered>,
-    /// The assets revoked.
+    /// The assets revoked, by a signed event.
     revoked: BTreeSet<String>,
+    /// The assets revoked by an event from before events were signed. It
+    /// counts only with the state anchor, which holds every revocation: anyone
+    /// who could write to the database could have added such an event.
+    revoked_before: BTreeSet<String>,
+    /// The assets a signed event names a revocation's message for.
+    told: BTreeSet<String>,
 }
 
 impl Revocations {
@@ -149,44 +172,41 @@ impl Revocations {
         [SENT, WAITING, DELIVERED, RESOLVED, REGISTERED, REVOKED].contains(&e.action.as_str())
     }
 
+    /// Whether `e` is part of a revocation: what an anchored checkpoint is
+    /// owed for.
+    pub(crate) fn revokes(e: &AuditEvent) -> bool {
+        Self::concerns(e) && e.action != REGISTERED
+    }
+
     /// Takes in an event from before events were signed: what it says of an
     /// asset's key and revocation. Which revocations waited then is said by
     /// signed events.
     pub fn see_unsigned(&mut self, e: &AuditEvent) {
-        let at = u64::try_from(e.at_us / 1_000_000).unwrap_or(0);
-        if e.action == REGISTERED && e.refs.contains_key("key_provider") {
-            self.keys.insert(
-                e.resource_id.clone(),
-                Registered {
-                    key: e.refs.get("key_sha256").cloned(),
-                    at,
-                },
-            );
+        if e.action == REGISTERED {
+            self.keys.insert(e.resource_id.clone(), Registered::of(e));
         } else if e.action == REVOKED {
-            self.revoked.insert(e.resource_id.clone());
+            self.revoked_before.insert(e.resource_id.clone());
         }
     }
 
     /// Takes in an event of the checked chain; oldest first, again and again
     /// if need be.
     pub fn see(&mut self, e: &AuditEvent) {
-        self.see_unsigned(e);
-        let at = u64::try_from(e.at_us / 1_000_000).unwrap_or(0);
+        if e.action == REVOKED {
+            self.revoked.insert(e.resource_id.clone());
+        } else {
+            self.see_unsigned(e);
+        }
         let Some(id) = e.refs.get("message").filter(|_| Self::concerns(e)) else {
             return;
         };
+        if e.resource_type == "asset" {
+            self.told.insert(e.resource_id.clone());
+        }
         if e.action == DELIVERED || e.action == RESOLVED {
             self.finished(id);
         } else if !self.done.contains(id) {
-            self.waiting.insert(
-                id.clone(),
-                Waiting {
-                    broker: e.refs.get("broker").cloned().unwrap_or_default(),
-                    at,
-                    address: e.refs.get("address_sha256").cloned(),
-                    reapplied: e.refs.contains_key("reapplied"),
-                },
-            );
+            self.waiting.insert(id.clone(), Waiting::of(e));
         }
     }
 
@@ -213,14 +233,7 @@ impl Revocations {
     }
 
     /// Takes in what this process just wrote, before the event is read back:
-    /// `asset` was registered with `key`.
-    pub(crate) fn registered(&mut self, asset: &str, key: String) {
-        let key = Some(key);
-        self.keys
-            .insert(asset.to_owned(), Registered { key, at: now() });
-    }
-
-    /// Likewise: a revocation of `asset`, and the message that waits for it.
+    /// a revocation of `asset`, and the message that waits for it.
     pub(crate) fn wrote(&mut self, asset: &str, waits: Option<Message>) {
         self.revoked.insert(asset.to_owned());
         if let Some((id, w)) = waits.filter(|(id, _)| !self.done.contains(id)) {
@@ -228,31 +241,65 @@ impl Revocations {
         }
     }
 
-    pub(crate) fn is_revoked(&self, asset: &str) -> bool {
+    /// Whether an event says that `asset` was revoked; one that is not signed
+    /// counts if the state anchor holds the revocation (`anchored`) too.
+    pub(crate) fn is_revoked(&self, asset: &str, anchored: &BTreeSet<String>) -> bool {
         self.revoked.contains(asset)
+            || (self.revoked_before.contains(asset) && anchored.contains(asset))
+    }
+
+    /// Whether the events lack what became of the anchored revocation of
+    /// `asset`: neither a message for its key broker, nor that it was revoked
+    /// before 0.3.7 (which left no such event).
+    pub(crate) fn lost_message(&self, asset: &str) -> bool {
+        !self.told.contains(asset)
+            && !self.revoked_before.contains(asset)
+            && self.keys.get(asset).is_none_or(|r| r.has_key)
+    }
+
+    /// Whether `asset` was revoked before 0.3.7, and no event says whether its
+    /// key broker still waited for that.
+    pub(crate) fn unsure(&self, asset: &str) -> bool {
+        self.revoked_before.contains(asset)
+            && !self.told.contains(asset)
+            && self.keys.get(asset).is_none_or(|r| r.has_key)
     }
 
     /// Whether `asset` was registered with a key other than the one its row
-    /// shows (`None`: no key that can be read). Registered before 0.3.7, only
-    /// that it had one is known.
+    /// shows (`None`: no key that can be read), or without one, or no event
+    /// says that it was registered. Registered before 0.3.7, only whether it
+    /// had a key is known.
     pub(crate) fn key_changed(&self, asset: &str, shown: Option<&str>) -> bool {
         match (self.keys.get(asset), shown) {
-            (Some(r), Some(k)) => r.key.as_deref().is_some_and(|x| x != k),
-            (Some(_), None) => true,
-            (None, _) => false,
+            (Some(r), Some(k)) => !r.has_key || r.key.as_deref().is_some_and(|x| x != k),
+            (Some(r), None) => r.has_key,
+            (None, shown) => shown.is_some(),
         }
     }
 
+    /// Whether the events say which key `asset` was registered with.
+    fn knows_key(&self, asset: &str) -> bool {
+        self.keys
+            .get(asset)
+            .is_some_and(|r| !r.has_key || r.key.is_some())
+    }
+
     /// An asset other than `asset`, not revoked, that was registered with
-    /// `key`: after the time `after`, or at any time.
-    fn other_with_key(&self, asset: &str, key: &str, after: Option<u64>) -> Option<String> {
+    /// `key`: after the event at `after`, or at any time.
+    fn other_with_key(
+        &self,
+        asset: &str,
+        key: &str,
+        after: Option<i64>,
+        anchored: &BTreeSet<String>,
+    ) -> Option<String> {
         self.keys
             .iter()
             .find(|(id, r)| {
                 r.key.as_deref() == Some(key)
                     && *id != asset
-                    && !self.revoked.contains(*id)
-                    && after.is_none_or(|t| r.at > t + 1)
+                    && !self.is_revoked(id, anchored)
+                    && after.is_none_or(|n| r.seq > n)
             })
             .map(|(id, _)| id.clone())
     }
@@ -438,7 +485,7 @@ impl Control {
                     .emit();
                 return Ok(None);
             }
-            if let Some(newer) = self.newer_asset(&m, known.is_some_and(|w| w.reapplied))? {
+            if let Some(newer) = self.newer_asset(&m, known.as_ref(), anchored)? {
                 LogLine::new(&self.service_id, "key_revocation_held")
                     .id("message", Some(id))
                     .field("asset", asset)
@@ -540,27 +587,36 @@ impl Control {
     /// one too. For a revocation a recovery applied again (`reapplied`), any
     /// other active asset with the key: the message is younger than the
     /// revocation.
-    fn newer_asset(&self, m: &MessageEnvelope, reapplied: bool) -> Result<Option<String>> {
+    fn newer_asset(
+        &self,
+        m: &MessageEnvelope,
+        known: Option<&Waiting>,
+        anchored: &BTreeSet<String>,
+    ) -> Result<Option<String>> {
+        let reapplied = known.is_none_or(|w| w.reapplied);
         let key = m.payload["key_ref"].as_str().unwrap_or("");
         let asset = m.payload["asset"].as_str().unwrap_or("");
         // What the audit events say, then the database: an asset registered
         // before 0.3.7 is known from there only.
         let hash = key_hash(m.organization.as_deref().unwrap_or(""), &m.recipient, key);
-        let since = (!reapplied).then_some(m.created_at);
-        if let Some(id) = self.revocations().other_with_key(asset, &hash, since) {
-            return Ok(Some(id));
+        let since = known.filter(|_| !reapplied).map(|w| w.seq);
+        let other = self
+            .revocations()
+            .other_with_key(asset, &hash, since, anchored);
+        if other.is_some() {
+            return Ok(other);
         }
+        // Times are in whole seconds: one of the same second counts as newer.
         let after = i64::try_from(m.created_at).unwrap_or(i64::MAX);
-        Ok(self
+        let rows = self
             .db
             .conn()?
-            .query_opt(
+            .query(
                 "SELECT id FROM assets
                   WHERE status = 'active' AND organization_id = $1 AND key_ref->>'broker' = $2
-                    AND key_ref->>'key_ref' = $3
-                    AND (EXTRACT(EPOCH FROM created_at)::bigint > $4::bigint + 1
-                         OR ($5 AND id <> $6))
-                  ORDER BY id LIMIT 1",
+                    AND key_ref->>'key_ref' = $3 AND id <> $6
+                    AND (floor(EXTRACT(EPOCH FROM created_at))::bigint >= $4::bigint OR $5)
+                  ORDER BY id",
                 &[
                     &m.organization,
                     &m.recipient,
@@ -570,8 +626,12 @@ impl Control {
                     &asset,
                 ],
             )
-            .map_err(db_err)?
-            .map(|r| r.get(0)))
+            .map_err(db_err)?;
+        let known = self.revocations();
+        Ok(rows
+            .iter()
+            .filter_map(|r| r.try_get::<_, String>(0).ok())
+            .find(|id| !known.knows_key(id)))
     }
 
     /// The first start of 0.3.7: names the revocations of an earlier release

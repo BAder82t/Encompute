@@ -611,6 +611,9 @@ impl Control {
         let old_end = a.audit_unsigned_to.zip(a.audit_unsigned_root.clone());
         let want = std::iter::once(anchored).chain(old_end.clone()).collect();
         let mut revocations = crate::ops::Revocations::default();
+        // An event of a revocation that no checkpoint covers yet: owed again
+        // after a restart.
+        let mut owed = false;
         let ((seq, root), missing) = audit::verify_holding(
             &mut *c,
             0,
@@ -622,6 +625,7 @@ impl Control {
             &want,
             None,
             &mut |e| {
+                owed |= e.seq > a.audit_seq && crate::ops::Revocations::revokes(e);
                 if e.seq > unsigned_to {
                     revocations.see(e);
                 } else {
@@ -713,6 +717,7 @@ impl Control {
         check_negatives(&mut *c, &a, &|_| false, &rollback, None)?;
         self.note_audit_seen(seq, root);
         *self.revocations() = revocations;
+        self.checkpoint_owed.fetch_or(owed, Relaxed);
         Ok(())
     }
 
@@ -1181,30 +1186,66 @@ impl Control {
                 Some(&key),
                 &Default::default(),
                 None,
-                &mut |e| known.see_unsigned(e),
+                &mut |e| {
+                    if e.seq > terms.unsigned_to {
+                        known.see(e);
+                    } else {
+                        known.see_unsigned(e);
+                    }
+                },
             )?;
             *self.revocations() = known;
             Ok(terms)
         })?;
         // Revocations the restored database forgot are applied again: the
         // asset is revoked, jobs not yet running fail, the broker is told.
+        // So is one the database still shows, but whose events were lost: no
+        // event says any more that its key broker is to be told.
         for asset in &a.revoked {
             self.db.tx(|t| {
                 let Some(row) = crate::authz::asset_row(t, asset)? else {
                     return Ok(());
                 };
-                if row.status != "revoked" {
-                    self.revoke_in(
-                        t,
-                        operator,
-                        "recovery",
-                        &row,
-                        Some("anchored_revocation_reapplied"),
-                    )?;
-                    notes.push(format!("asset {asset}: revocation re-applied"));
+                let lost = self.revocations().lost_message(asset);
+                if row.status == "revoked" && !lost {
+                    return Ok(());
                 }
+                if lost {
+                    // The message of before, if it is still there: replaced.
+                    t.execute(
+                        "UPDATE outbox SET delivered_at = now(), last_error = 'replaced by a recovery'
+                          WHERE delivered_at IS NULL AND envelope->'payload'->>'asset' = $1",
+                        &[asset],
+                    )
+                    .map_err(db_err)?;
+                }
+                self.revoke_in(
+                    t,
+                    operator,
+                    "recovery",
+                    &row,
+                    Some("anchored_revocation_reapplied"),
+                )?;
+                notes.push(format!("asset {asset}: revocation re-applied"));
                 Ok(())
             })?;
+        }
+        // Events were lost, and with them perhaps the one that says that a
+        // revocation from before 0.3.7 still waited. Nobody can tell any more.
+        if terms.rewound {
+            let known = self.revocations();
+            let unsure: Vec<&str> = a
+                .revoked
+                .iter()
+                .filter(|x| known.unsure(x))
+                .map(String::as_str)
+                .collect();
+            if !unsure.is_empty() {
+                notes.push(format!(
+                    "revoked before 0.3.7, and no audit event says whether the key broker was told; check these keys in the key broker itself: {}",
+                    unsure.join(", ")
+                ));
+            }
         }
         // Disabled service accounts and users are disabled again.
         for (table, action, rtype, ids) in [

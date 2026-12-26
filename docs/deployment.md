@@ -790,7 +790,10 @@ It **freezes** every rolled-back ledger: the ledger is treated as exhausted,
 so budget the database forgot is never spent again. Ledgers the anchor had
 frozen are frozen again. It re-applies every anchored revocation the
 database forgot: the asset is revoked again, jobs that had not started
-fail, and its key broker is told again. Disabled service accounts and users
+fail, and its key broker is told again. The same happens when the asset is
+still shown as revoked but the audit events that say its key broker waits were
+lost. For an asset revoked before 0.3.7 nobody can tell: the command names it,
+and you check its key in the key broker. Disabled service accounts and users
 are disabled again, and cancelled or failed jobs end again (never run
 twice). Withdrawn asset approvals are withdrawn again, organizations
 that left a project are removed from it again, and removed roles are

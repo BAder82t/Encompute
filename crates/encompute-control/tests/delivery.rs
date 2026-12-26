@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use common::*;
+use encompute_control::audit::{AuditEvent, Outcome};
 use encompute_control::control::STALLED_AFTER;
 use encompute_control::model::MessageEnvelope;
 use encompute_control::transport::{seal, MessageTransport};
@@ -1090,4 +1091,358 @@ fn unrecorded_deliveries_do_not_slow_a_revocation() {
         .unwrap()
         .get(0);
     assert_eq!(tried, 4, "one attempt for each request");
+}
+
+/// `w` with its control plane stopped, `f` done meanwhile, and started anew
+/// with network `n`.
+fn stopped(mut w: World, n: &'static Net, f: impl FnOnce(&Env0)) -> World {
+    let old = w.t;
+    let env0 = Env0 {
+        url: old.env0.url.clone(),
+        anchor_dir: old.env0.anchor_dir.clone(),
+        seed: old.env0.seed,
+        oidc: vec![],
+        env: old.env0.env,
+    };
+    drop(old.control);
+    f(&env0);
+    w.t = start_with(&env0, n);
+    w
+}
+
+/// The database as 0.3.6 leaves it.
+fn as_0_3_6(env0: &Env0) {
+    sql(&env0.url)
+        .batch_execute(
+            "ALTER TABLE audit_events DROP COLUMN signature CASCADE;
+             ALTER TABLE audit_events DROP CONSTRAINT IF EXISTS audit_events_signed;
+             DELETE FROM schema_migrations WHERE version = 5",
+        )
+        .unwrap();
+    let signer = ServiceSigner::from_seed("control-plane", &env0.seed).unwrap();
+    let store = encompute_control::anchor::DirAnchor::new(env0.anchor_dir.clone()).unwrap();
+    let (a, _) = encompute_control::anchor::Anchor::open(Box::new(store), &signer).unwrap();
+    a.update(&signer, |a| {
+        a.audit_unsigned_to = None;
+        a.audit_unsigned_root = None;
+    })
+    .unwrap();
+}
+
+/// The position of the first event of `action`.
+fn first(url: &str, action: &str) -> i64 {
+    sql(url)
+        .query_one(
+            "SELECT min(seq) FROM audit_events WHERE action = $1",
+            &[&action],
+        )
+        .unwrap()
+        .get(0)
+}
+
+/// The audit events from `seq` on and the outbox, gone.
+fn cut_from(url: &str, seq: i64) {
+    sql(url)
+        .batch_execute(&format!(
+            "DELETE FROM outbox; DELETE FROM audit_events WHERE seq >= {seq};
+             UPDATE audit_head SET seq = {0}, hash = (SELECT hash FROM audit_events WHERE seq = {0})",
+            seq - 1
+        ))
+        .unwrap();
+}
+
+/// An asset registered without a key, by this release or an earlier one, is
+/// given the key of another in the database: revoking it destroys no key, and
+/// an operator has to look.
+#[test]
+fn an_asset_without_a_key_is_not_given_that_of_another() {
+    for old in [false, true] {
+        let Some((w, n)) = with_the_broker_up() else {
+            return;
+        };
+        let plain = |name: &str, digest: &str| {
+            w.t.ok(
+                &w.b_owner,
+                "POST",
+                "/v1/assets",
+                Some(json!({"organization": "modelco", "kind": "model", "name": name, "digest": digest.repeat(64)})),
+            )["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        };
+        let (changed, honest) = (plain("plain", "d"), plain("plain-2", "e"));
+        let w = stopped(w, n, |env0| {
+            if old {
+                as_0_3_6(env0);
+            }
+        });
+        // One that never had a key has nobody to tell, and nothing to report.
+        w.t.ok(
+            &w.b_owner,
+            "POST",
+            &format!("/v1/assets/{honest}/revoke"),
+            None,
+        );
+        w.t.control.tick();
+        long_waiting(&w.t);
+        w.t.control.tick();
+        assert_eq!(ready(&w.t), (200, json!({"ready": true})));
+        sql(&w.t.env0.url)
+            .execute(
+                "UPDATE assets SET key_ref = (SELECT key_ref FROM assets WHERE id = $2) WHERE id = $1",
+                &[&changed, &w.model_b],
+            )
+            .unwrap();
+        w.t.ok(
+            &w.b_owner,
+            "POST",
+            &format!("/v1/assets/{changed}/revoke"),
+            None,
+        );
+        w.t.control.tick();
+        long_waiting(&w.t);
+        w.t.control.tick();
+        assert!(n.received().is_empty(), "old {old}: {:?}", n.received());
+        assert_eq!(warnings(&w.t), json!(["key_revocation_undelivered"]));
+    }
+}
+
+/// The newest events are lost, with the one that says a revocation waits; the
+/// asset is still shown as revoked. The recovery tells the broker, once.
+#[test]
+fn a_recovery_finds_a_revocation_whose_events_were_lost() {
+    for (from, outbox_left) in [
+        (REVOKED, false),
+        ("key.revocation.sent", false),
+        (REVOKED, true),
+    ] {
+        let Some((w, n)) = with_the_broker_up() else {
+            return;
+        };
+        n.up.store(false, SeqCst);
+        revoke(&w);
+        w.t.control.tick();
+        let mut notes = Vec::new();
+        let w = stopped(w, n, |env0| {
+            let mut c = sql(&env0.url);
+            if outbox_left {
+                c.batch_execute("CREATE TABLE kept AS SELECT * FROM outbox")
+                    .unwrap();
+            }
+            cut_from(&env0.url, first(&env0.url, from));
+            if outbox_left {
+                c.batch_execute("INSERT INTO outbox SELECT * FROM kept; DROP TABLE kept")
+                    .unwrap();
+            }
+            assert!(env0.start().is_err());
+            notes = run_recovery(env0);
+        });
+        let re_applied = format!("asset {}: revocation re-applied", w.model_b);
+        assert!(notes.contains(&re_applied), "{notes:?}");
+        n.up.store(true, SeqCst);
+        w.t.control.tick();
+        assert_eq!(n.received().len(), 1, "cut from {from}");
+        long_waiting(&w.t);
+        w.t.control.tick();
+        assert_eq!(ready(&w.t), (200, json!({"ready": true})));
+        assert_eq!(n.received().len(), 1);
+    }
+}
+
+/// The same for a revocation from before 0.3.7, whose only signed event says
+/// that it waited: whether it did is lost with that event, and the recovery
+/// tells the operator to look.
+#[test]
+fn a_recovery_names_old_revocations_it_cannot_judge() {
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    n.up.store(false, SeqCst);
+    revoke(&w);
+    let w = stopped(w, n, as_0_3_6);
+    w.t.control.checkpoint_audit().unwrap();
+    let model = w.model_b.clone();
+    let named = |notes: &[String]| {
+        notes
+            .iter()
+            .any(|x| x.contains("in the key broker itself") && x.contains(&model))
+    };
+    stopped(w, n, |env0| {
+        assert!(!named(&run_recovery(env0)));
+        let waiting: i64 = sql(&env0.url)
+            .query_one(
+                "SELECT max(seq) FROM audit_events WHERE action = 'key.revocation.waiting'",
+                &[],
+            )
+            .unwrap()
+            .get(0);
+        cut_from(&env0.url, waiting);
+        assert!(env0.start().is_err());
+        let notes = run_recovery(env0);
+        assert!(named(&notes), "{notes:?}");
+    });
+}
+
+/// A recovery does not send again what the signed events say was delivered.
+#[test]
+fn a_recovery_does_not_repeat_a_delivered_revocation() {
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    revoke(&w);
+    assert_eq!(n.received().len(), 1);
+    let w = stopped(w, n, |env0| {
+        let notes = run_recovery(env0);
+        assert!(!notes.iter().any(|x| x.contains("re-applied")), "{notes:?}");
+    });
+    w.t.control.tick();
+    assert_eq!(n.received().len(), 1);
+}
+
+/// An event from before the upgrade, which anyone who could write to the
+/// database could have added, does not say that an asset was revoked: the
+/// state anchor knows of no such revocation.
+#[test]
+fn a_planted_old_event_does_not_stand_for_a_revocation() {
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    let model = w.model_b.clone();
+    let w = stopped(w, n, |env0| {
+        as_0_3_6(env0);
+        let mut c = sql(&env0.url);
+        let r = c
+            .query_one("SELECT seq, hash FROM audit_head", &[])
+            .unwrap();
+        let (seq, prev_hash): (i64, String) = (r.get(0), r.get(1));
+        let mut e = AuditEvent {
+            seq: seq + 1,
+            event_id: "evt_planted".into(),
+            at_us: 1_700_000_000_000_000,
+            organization: Some("modelco".into()),
+            actor: "usr_x".into(),
+            action: REVOKED.into(),
+            resource_type: "asset".into(),
+            resource_id: model.clone(),
+            project: None,
+            result: Outcome::Succeeded,
+            request_id: "r".into(),
+            refs: Default::default(),
+            prev_hash,
+            hash: String::new(),
+        };
+        let mut hashed = b"encompute.audit-event.v1\0".to_vec();
+        hashed.extend(encompute_verification::canonical::canonical_json(&e).unwrap());
+        e.hash = encompute_verification::service::sha256_hex(&hashed);
+        c.execute(
+            "INSERT INTO audit_events (seq, event_id, at, organization_id, actor, action, resource_type, resource_id, result, request_id, refs, prev_hash, hash)
+             VALUES ($1, $2, 'epoch'::timestamptz + interval '1700000000 seconds', $3, $4, $5, 'asset', $6, 'succeeded', 'r', '{}', $7, $8)",
+            &[&e.seq, &e.event_id, &e.organization, &e.actor, &e.action, &e.resource_id, &e.prev_hash, &e.hash],
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE audit_head SET seq = $1, hash = $2",
+            &[&e.seq, &e.hash],
+        )
+        .unwrap();
+    });
+    sql(&w.t.env0.url)
+        .execute(
+            "UPDATE assets SET status = 'revoked' WHERE id = $1",
+            &[&model],
+        )
+        .unwrap();
+    revoke(&w);
+    w.t.control.tick();
+    assert_eq!(n.received().len(), 1);
+    assert_eq!(events(&w.t.env0.url, "key.revocation.sent").len(), 1);
+}
+
+/// The checkpoint owed for a revocation is still owed after a restart.
+#[test]
+fn a_restart_does_not_forget_an_owed_checkpoint() {
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    n.up.store(false, SeqCst);
+    w.t.control.checkpoint_audit().unwrap();
+    let mut c = sql(&w.t.env0.url);
+    c.batch_execute(
+        "CREATE FUNCTION c() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
+         CREATE TRIGGER c BEFORE INSERT ON audit_checkpoints FOR EACH ROW EXECUTE FUNCTION c()",
+    )
+    .unwrap();
+    revoke(&w);
+    let sent = first(&w.t.env0.url, "key.revocation.sent");
+    assert!(w.t.control.anchor.snapshot().audit_seq < sent);
+    let w = stopped(w, n, |_| ());
+    c.batch_execute("DROP TRIGGER c ON audit_checkpoints")
+        .unwrap();
+    w.t.control.tick();
+    assert!(w.t.control.anchor.snapshot().audit_seq >= sent);
+}
+
+/// The replacement is registered at once, under the same key name, while the
+/// broker is down: its key is not destroyed.
+#[test]
+fn a_replacement_registered_at_once_keeps_its_key() {
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    n.up.store(false, SeqCst);
+    revoke(&w);
+    w.t.ok(
+        &w.b_owner,
+        "POST",
+        "/v1/assets",
+        Some(
+            json!({"organization": "modelco", "kind": "model", "name": "model-8", "digest": "c".repeat(64),
+                   "key_ref": {"broker": "keybroker-modelco", "provider": "openbao-transit", "key_ref": "model-7", "key_version": 1}}),
+        ),
+    );
+    n.up.store(true, SeqCst);
+    let w = stopped(w, n, |_| ());
+    w.t.control.tick();
+    long_waiting(&w.t);
+    w.t.control.tick();
+    assert!(n.received().is_empty(), "{:?}", n.received());
+    assert_eq!(warnings(&w.t), json!(["key_revocation_undelivered"]));
+}
+
+/// The state anchor fails at a revocation, and the owner tries again: one
+/// message, and nobody is said to have changed the database.
+#[test]
+fn a_revocation_tried_again_accuses_nobody() {
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    let dir = w.t.env0.anchor_dir.clone();
+    let aside = dir.with_extension("aside");
+    std::fs::rename(&dir, &aside).unwrap();
+    std::fs::write(&dir, b"").unwrap();
+    let path = format!("/v1/assets/{}/revoke", w.model_b);
+    let (status, _) = w.t.call(&w.b_owner, "POST", &path, None);
+    assert_ne!(status, 200);
+    std::fs::rename(&dir, dir.with_extension("failed")).unwrap();
+    std::fs::rename(&aside, &dir).unwrap();
+    assert_eq!(w.t.ok(&w.b_owner, "POST", &path, None)["already"], true);
+    w.t.control.tick();
+    w.t.control.tick();
+    assert_eq!(events_of(&w.t.env0.url, REVOKED), 1);
+    assert_eq!(n.received().len(), 1);
+    assert_eq!(ready(&w.t), (200, json!({"ready": true})));
+    // The anchor holds it, so a restore from before it is found out.
+    assert!(w.t.control.anchor.snapshot().revoked.contains(&w.model_b));
+}
+
+/// How many audit events of `action` there are.
+fn events_of(url: &str, action: &str) -> i64 {
+    sql(url)
+        .query_one(
+            "SELECT count(*) FROM audit_events WHERE action = $1",
+            &[&action],
+        )
+        .unwrap()
+        .get(0)
 }

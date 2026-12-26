@@ -138,8 +138,10 @@ every form of database-administrator compromise:
   revoked, and any answer that is not an error counts as delivered. A broker
   does not sign its answer, and its public key is a database row too. Someone
   who can write to the database and changes that address before the revocation
-  receives the message instead of the broker, and nothing is reported. The
-  control plane refuses the asset all the same. To be certain, check the key
+  receives the message instead of the broker, and nothing is reported. When the
+  account has no address at the revocation, the message goes to the first one it
+  is given later, so the same holds for a change made after it. The control plane
+  refuses the asset all the same. To be certain, check the key
   in the broker's own state.
 - **For an asset registered before 0.3.7, the control plane knows its key from
   the database only.** The audit events of such an asset do not name the key.
@@ -147,7 +149,12 @@ every form of database-administrator compromise:
   revokes it has the broker told about another key, and one who hides such an
   asset can have its key destroyed by a late revocation of an older asset with
   the same key. Nothing is reported. The control plane does notice when the key
-  is missing from the row altogether.
+  is missing from the row altogether, and when an asset registered without a key
+  shows one.
+- **A recovery that lost audit events cannot tell whether a revocation from
+  before 0.3.7 was still waiting.** Only one signed event says so. When it is
+  among the lost ones, `recover` names the asset, and an operator checks the key
+  in the broker. It applies a revocation made from 0.3.7 on again.
 - **A key broker can get a revocation twice when the service stops within
   seconds of the delivery** and someone cuts the newest event off and marks the
   message as undelivered. This does harm only if the key was replaced in the

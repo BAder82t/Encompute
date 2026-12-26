@@ -271,7 +271,7 @@ impl Control {
                         super::delivery::key_hash(&r.organization, &k.broker, &k.key_ref),
                     );
             }
-            audit::append(t, &self.signer, d)?;
+            let registered = audit::append(t, &self.signer, d)?;
             let mut ledger = None;
             if let Some(budget) = &r.privacy_budget {
                 budget.validate()?;
@@ -297,12 +297,10 @@ impl Control {
                 // genesis, budget included.
                 ledger = Some(LedgerView { genesis, entries: vec![] }.checkpoint()?);
             }
-            Ok((json!({"id": id, "organization": r.organization, "lineage_root": lineage_root}), ledger))
+            let view = json!({"id": id, "organization": r.organization, "lineage_root": lineage_root});
+            Ok((view, ledger, registered))
         })?;
-        if let Some(k) = &r.key_ref {
-            let key = super::delivery::key_hash(&r.organization, &k.broker, &k.key_ref);
-            self.revocations().registered(&id, key);
-        }
+        self.revocations().see(&out.2);
         if let Some(genesis) = &out.1 {
             // Not acknowledged until the anchor holds the genesis: no spend
             // is accepted on a ledger the anchor does not hold. If the
@@ -553,7 +551,8 @@ impl Control {
             };
             // Shown as revoked, but no audit event says so: someone changed
             // the row, and its key broker was never told.
-            let recorded = self.revocations().is_revoked(id);
+            let anchored = self.anchor.snapshot().revoked;
+            let recorded = self.revocations().is_revoked(id, &anchored);
             if a.status == "revoked" && recorded {
                 return Ok((json!({"id": id, "status": "revoked", "already": true}), neg));
             }
@@ -571,9 +570,11 @@ impl Control {
         // with the jobs it failed, from what this transaction wrote or read
         // as revoked; the broker's revocation message is sent only once the
         // revocation is anchored (see `deliver_outbox`).
+        // What was written is known before that: a caller who tries again
+        // because the anchor store failed finds it recorded.
+        self.revocations().wrote(id, waits);
         self.anchor_negatives(&r.1)?;
         let r = r.0;
-        self.revocations().wrote(id, waits);
         if again {
             crate::log::LogLine::new(&self.service_id, "revocation_without_record")
                 .field("asset", id)
@@ -680,7 +681,7 @@ impl Control {
                      action,
                      message: &str,
                      address: Option<&String>|
-         -> Result<()> {
+         -> Result<super::delivery::Waiting> {
             let mut d = draft(action, "asset", id, Outcome::Succeeded)
                 .org(&a.organization)
                 .r#ref("broker", broker.to_owned())
@@ -694,14 +695,15 @@ impl Control {
             if changed {
                 d = d.r#ref("key_changed", "true");
             }
-            audit::append(t, &self.signer, d).map(|_| ())
+            let e = audit::append(t, &self.signer, d)?;
+            Ok(super::delivery::Waiting::of(&e))
         };
         // The row does not show the key the asset was registered with: which
         // one to revoke, only an operator can find out. The revocation waits,
         // and is reported, until then.
         let Some(k) = key.as_ref().filter(|_| !changed) else {
             let message = crate::model::new_id("msg");
-            event(t, "key.revocation.waiting", &message, None)?;
+            let w = event(t, "key.revocation.waiting", &message, None)?;
             crate::log::LogLine::new(&self.service_id, "key_revocation_held")
                 .id("message", Some(&message))
                 .field("asset", id)
@@ -710,7 +712,6 @@ impl Control {
                     "the database does not show the key this asset was registered with, so no key broker is told: revoke the asset's key in the broker itself, then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
                 )
                 .emit();
-            let w = super::delivery::Waiting::since_now(broker, None, reason.is_some());
             return Ok((jobs, Some((message, w))));
         };
         // Without an address (none registered, or the account disabled) the
@@ -752,8 +753,7 @@ impl Control {
         } else {
             "key.revocation.waiting"
         };
-        event(t, action, &m.message_id, address.as_ref())?;
-        let w = super::delivery::Waiting::since_now(&k.broker, address, reason.is_some());
+        let w = event(t, action, &m.message_id, address.as_ref())?;
         Ok((jobs, Some((m.message_id, w))))
     }
 

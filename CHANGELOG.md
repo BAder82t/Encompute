@@ -55,9 +55,11 @@ internally with AI assistance. No external review has been done.
   a message deleted from the database is reported too, and a delivered one is
   not sent again. A revocation is held back, with the same warning, when a
   newer active asset uses the same key, when its address in the database was
-  changed, or when the asset no longer shows the key it was registered with
-  (for assets registered from 0.3.7 on; `asset.registered` now carries
-  `key_sha256`). One made while the broker has no address waits for one, with
+  changed, or when the asset no longer shows the key it was registered with.
+  That includes an asset registered without a key that now shows one. For an
+  asset registered before 0.3.7 only the presence of a key is compared, not its
+  name; `asset.registered` now carries `key_sha256`. A recovery that lost the
+  event of a waiting revocation applies the revocation again. One made while the broker has no address waits for one, with
   the same warning. Disabling the broker's service account does not end the
   warning. `encompute-control resolve-revocation`
   records that an operator dealt with one in the key broker itself. All 0.3
