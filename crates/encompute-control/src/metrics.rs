@@ -98,6 +98,11 @@ const HELP: &[(&str, &str, &str)] = &[
         "Seconds since no audit checkpoint was overdue; /ready answers 503 above 300",
     ),
     (
+        "encompute_undelivered_revocation_seconds",
+        "gauge",
+        "Age of the oldest key revocation its key broker has not received (above 300, /ready names it)",
+    ),
+    (
         "encompute_audit_check_age_seconds",
         "gauge",
         "Seconds since the audit chain was last checked with a result (should stay near 0; above 300 the service is not ready)",

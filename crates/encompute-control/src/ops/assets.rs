@@ -643,7 +643,7 @@ impl Control {
                         ..Scope::default()
                     },
                     &json!({"asset": id, "key_ref": k.key_ref, "key_version": k.key_version}),
-                    7 * 24 * 3600,
+                    super::delivery::VALID_FOR,
                 )?;
                 t.execute(
                     "INSERT INTO outbox (message_id, recipient, url, envelope) VALUES ($1, $2, $3, $4)",

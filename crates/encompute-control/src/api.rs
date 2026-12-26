@@ -189,11 +189,16 @@ fn dispatch(control: &Control, r: &Request, path: &str, rid: &str) -> (Response,
             if !control.db.ping() {
                 problems.push("database");
             }
-            if problems.is_empty() {
-                return (json_response(200, &json!({"ready": true})), None);
+            let mut body = json!({"ready": problems.is_empty()});
+            if !problems.is_empty() {
+                body["problems"] = json!(problems);
             }
-            let body = json!({"ready": false, "problems": problems});
-            return (json_response(503, &body), None);
+            let warnings = control.warnings();
+            if !warnings.is_empty() {
+                body["warnings"] = json!(warnings);
+            }
+            let status = if problems.is_empty() { 200 } else { 503 };
+            return (json_response(status, &body), None);
         }
         ("GET", "/metrics") => {
             use crate::config::MetricsAccess;

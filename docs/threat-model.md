@@ -496,7 +496,8 @@ rollback.
   service is stopped.
 - Someone who owns the database tables can always hide data or stop the
   service: for example, show auditors fewer events than the control plane
-  checks, or events from before 0.3.7 changed. What they cannot do undetected is forge an audit event, or undo a
+  checks, or events without a valid signature changed, or plant a row after the
+  newest audit event so that nothing more can be recorded. What they cannot do undetected is forge an audit event, or undo a
   confirmed revocation or spend, apart from the cases listed here.
 - Audit events written before 0.3.7: they are not individually signed, and a
   checkpoint over them does not prove who wrote them.

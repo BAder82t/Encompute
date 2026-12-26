@@ -809,6 +809,7 @@ It is not an independent audit.
 | ID | Title | Severity | Component | Status | Owner | Reported | Confirmed | Target | Fix | Test | Invariant | Docs |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
 | ENC-SF-2026-416 | A correctly chained audit event planted by a database writer was signed and anchored by the next checkpoint or start. Confirmed in 0.3.6; earlier 0.3 releases use the same code path (not tested) | Medium | encompute-control (`audit.rs`, `control.rs`) | fixed | @BAder82t | 2026-12-25 | 2026-12-25 | 0.3.7 | see CHANGELOG | `crates/encompute-control/tests/audit_forgery.rs` | INV-162 (extended) | deployment.md, threat-model.md §4.6, compatibility.md, api.md, KNOWN_LIMITATIONS.md, CHANGELOG.md |
+| ENC-SF-2026-417 | A key broker that was down for about 200 seconds never received a key revocation: the control plane gave up after 100 attempts, without an alarm. Confirmed in 0.3.6; every 0.3 release has the same limit (by reading) | Medium | encompute-control (`ops/delivery.rs`) | fixed | @BAder82t | 2026-12-26 | 2026-12-26 | 0.3.7 | see CHANGELOG | `crates/encompute-control/tests/delivery.rs` | INV-193 (extended) | deployment.md, CHANGELOG.md |
 
 ### ENC-SF-2026-416: the control plane signed audit events it did not write
 
@@ -829,7 +830,10 @@ It is not an independent audit.
   event silenced the running check (also in 0.3.6), that destroyed signatures
   went unnoticed and blocked recovery, that recovery did not always compare
   the operator's `--audit-head`, and that `encompute audit list` printed
-  database text unescaped (also in 0.3.6). These are fixed too.
+  database text unescaped (also in 0.3.6). A third one found that start-up and
+  recovery looked for the anchored event with a query of their own, which a
+  view could answer falsely, and that a view could lift the checks' time
+  limit. These are fixed too.
 - Residual: events from before the upgrade cannot be authenticated and are
   marked. A table owner can hide an event from the query that serves auditors
   only, and can plant one unsigned event after an interrupted first start,
@@ -837,3 +841,22 @@ It is not an independent audit.
   changed event that was already checked is served until the next pass
   reaches it. A valid signature does not say that the operation took effect.
 - Invariant: INV-162 (extended).
+
+### ENC-SF-2026-417: a revocation was given up after 100 attempts
+
+- Cause: the outbox was read with `attempts < 100`, and a round runs every two
+  seconds. A broker that refused connections used that up in about 200
+  seconds. No attacker is needed.
+- Impact: the broker kept a key whose owner had been told that it was revoked,
+  and goes on releasing it to a workload that meets the asset's release
+  policy. The control plane itself refuses the asset at once. Revoking again
+  and restarting sent nothing, and `/ready` answered 200.
+- Fix: a message is sent until its recipient takes it, with pauses of up to a
+  minute for one that keeps failing. One that has waited longer than its
+  validity is signed again with the same ID and content, if this control
+  plane signed it. A message that cannot be read is passed over. After five
+  minutes the control plane logs an alarm, and `/ready` and a metric show it.
+- Found by an AI-assisted internal review of the 0.3.7 candidate.
+- Residual: a broker is still not told while it is down. Its owner can revoke
+  the key in the broker's own state.
+- Invariant: INV-193 (extended).

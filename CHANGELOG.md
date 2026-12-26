@@ -41,13 +41,27 @@ internally with AI assistance. No external review has been done.
   others, the checks have time limits, and `/ready` answers 503 when they
   make no progress for five minutes. The same holds for a due checkpoint that
   cannot be made. 0.3.6 has this problem.
+- **A key broker that was away for a few minutes never received a revocation
+  (ENC-SF-2026-417).** The control plane gave up on a message after 100
+  attempts, which is about 200 seconds while a broker is down. Nothing said
+  so, and neither revoking again nor a restart helped. A message is now sent
+  until its broker takes it, with pauses of up to a minute, and signed again
+  when it has waited longer than its seven days. The first start of 0.3.7 also
+  delivers the ones an earlier version gave up on. When a revocation has
+  waited for five minutes, the control plane logs
+  `key_revocation_undelivered`, `/ready` lists it under `warnings`, and
+  `encompute_undelivered_revocation_seconds` shows for how long. All 0.3
+  releases before 0.3.7 have this problem.
 - **A slow query on the audit events no longer blocks requests.** The check
   that signs a checkpoint used to hold the state anchor's lock while it read
   the chain, and every request waits for that lock. It now reads first, with a
   time limit, and takes the lock only to write. 0.3.6 has this problem.
 - **A key broker that does not answer no longer holds up the background
   work.** Each of its messages used to cost a timeout of 30 seconds, one after
-  another.
+  another. A message in the outbox that cannot be read no longer stops the
+  others either.
+- **A lock held in the database fails an operation after ten seconds** instead
+  of blocking it for as long as it is held.
 - **`encompute audit list` escapes control characters** and prints the
   signature's status in the first column. A line break or terminal code in a
   database field could otherwise look like another event. 0.3.6 has this
@@ -67,13 +81,16 @@ internally with AI assistance. No external review has been done.
   split its lines by column have to be adapted.
 - Start-up verifies the signature of every audit event since the upgrade
   (about 40 seconds for a million events).
+- `/ready` can answer 200 with `warnings`: something needs an operator, but
+  the control plane can still be used.
 - `/ready` answers 503 while the audit chain is broken, and its body names the
   problems (`{"ready": false, "problems": ["audit_chain"]}`). A load balancer
   that uses `/ready` stops sending requests in that state; see "Operations" in
   docs/deployment.md.
 - New metrics: `encompute_background_age_seconds`,
   `encompute_audit_check_age_seconds`,
-  `encompute_audit_checkpoint_overdue_seconds` and
+  `encompute_audit_checkpoint_overdue_seconds`,
+  `encompute_undelivered_revocation_seconds` and
   `encompute_background_errors_total`.
 - A regression test covers multiplying an OpenFHE ciphertext by itself
   (openfhe-development#1339). Encompute does not call the affected function;

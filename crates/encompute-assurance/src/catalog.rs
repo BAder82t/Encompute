@@ -707,6 +707,10 @@ pub const INVARIANTS: &[Invariant] = &[
         (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::a_hanging_key_broker_does_not_hold_up_the_others"),
         (Adversarial, "test:crates/encompute-cli/src/control.rs::database_text_cannot_leave_its_place_in_an_audit_line"),
         (EndToEnd, "script:scripts/enterprise-e2e.sh"),
+        (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::a_replaced_anchored_event_stops_the_start"),
+        (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::a_gap_hidden_from_the_recovery_is_recorded"),
+        (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::a_lifted_time_limit_is_set_again"),
+        (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::an_event_is_served_once"),
     ]),
     inv!("INV-163", "deployment", "An evaluator executes only jobs compatible with its registered backend and parameter profile, only with an unexpired grant from the pinned control plane naming it and the job's program, and only after the control plane consents to the start.", [
         (Positive, "test:crates/encompute-control/tests/jobs.rs::jobs_run_only_on_compatible_ready_evaluators"),
@@ -997,8 +1001,12 @@ pub const INVARIANTS: &[Invariant] = &[
         (Negative, "test:crates/encompute-control/tests/anchor_rollback.rs::a_frozen_ledger_stays_frozen_whatever_the_database_says"),
         (Adversarial, "test:crates/encompute-control/tests/anchor_rollback.rs::a_frozen_ledger_stays_frozen_whatever_the_database_says"),
     ]),
-    inv!("INV-193", "deployment", "A key broker receives an asset's revocation only after the state anchor records it: a revocation committed to the database but not yet anchored stays in the outbox until anchoring catches up (ENC-SF-2026-084).", [
+    inv!("INV-193", "deployment", "A key broker receives an asset's revocation only after the state anchor records it: a revocation committed to the database but not yet anchored stays in the outbox until anchoring catches up (ENC-SF-2026-084). It stays there until the broker takes it, however long the broker is away and whatever else is in the outbox, signed again when its validity runs out; after five minutes the control plane raises an alarm (ENC-SF-2026-417).", [
         (Positive, "test:crates/encompute-control/tests/anchor_rollback.rs::broker_revocation_is_delivered_only_once_anchored"),
+        (Positive, "test:crates/encompute-control/tests/delivery.rs::a_revocation_waits_for_its_broker_however_long_it_is_away"),
+        (Positive, "test:crates/encompute-control/tests/delivery.rs::a_revocation_older_than_its_validity_is_signed_again"),
+        (Negative, "test:crates/encompute-control/tests/delivery.rs::a_damaged_message_does_not_stop_the_others"),
+        (Negative, "test:crates/encompute-control/tests/delivery.rs::a_broker_that_fails_slowly_does_not_hold_up_the_others"),
         (Negative, "test:crates/encompute-control/tests/anchor_rollback.rs::broker_revocation_is_delivered_only_once_anchored"),
         (Adversarial, "test:crates/encompute-control/tests/anchor_rollback.rs::broker_revocation_is_delivered_only_once_anchored"),
         (EndToEnd, "test:crates/encompute-control/tests/jobs.rs::revocation_stops_future_use"),

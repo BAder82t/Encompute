@@ -391,8 +391,8 @@ pub fn append(
 
 /// The longest field read, in characters. The control plane writes none
 /// near it, so a longer one is read cut off and its event does not verify.
-/// The functions that cut are named with their schema, so that another one
-/// earlier in the search path is not called instead.
+/// The functions and the operator that cut are named with their schema, so
+/// that another one earlier in the search path is not used instead.
 const MAX_FIELD: usize = 65_536;
 
 /// The columns of an event, each at most [`MAX_FIELD`] long.
@@ -413,7 +413,9 @@ fn columns() -> String {
     ]
     .map(|c| format!("pg_catalog.left({c}, {MAX_FIELD}) AS {c}"))
     .join(", ");
-    format!("seq, at, {text}, CASE WHEN pg_catalog.length(refs::text) <= {MAX_FIELD} THEN refs END AS refs")
+    format!(
+        "seq, at, {text}, CASE WHEN pg_catalog.length(refs::pg_catalog.text) OPERATOR(pg_catalog.<=) {MAX_FIELD} THEN refs END AS refs"
+    )
 }
 
 /// A column by position. Nothing read from the database may panic: a NULL
@@ -483,10 +485,20 @@ pub fn list_served(
     limit: i64,
     key: &EventKey,
 ) -> Result<Vec<ServedEvent>> {
+    let mut last = after;
     list_rows(c, organization, after, limit)?
         .iter()
         .map(|r| {
             let event = row_to_event(r)?;
+            // One event for one position: a second one is not served beside
+            // the first.
+            if event.seq <= last {
+                return Err(chain_err(format!(
+                    "the database returned audit event {} twice or out of order",
+                    event.seq
+                )));
+            }
+            last = event.seq;
             Ok(ServedEvent {
                 signature_status: key.status(&event, signature_of(r).as_deref()),
                 event,
@@ -525,7 +537,7 @@ fn chain_err(m: impl Into<String>) -> Error {
 /// Recomputes the whole chain: every hash, link and sequence number, but no
 /// signature. Returns (last seq, root).
 pub fn verify_chain(c: &mut impl GenericClient) -> Result<(i64, String)> {
-    verify_from(c, 0, GENESIS, None, &Written::new())
+    verify_from(c, 0, GENESIS, None, &Written::new(), None)
 }
 
 /// The last event without a signature (0 for none). Events were signed from
@@ -546,6 +558,41 @@ pub fn last_unsigned(c: &mut impl GenericClient) -> Result<i64> {
         )));
     }
     Ok(unsigned)
+}
+
+/// What bounds a check's waits on the database while the service runs, so
+/// that a lock held or a query slowed down there cannot hold up the
+/// background work, or for long the operations that wait for the chain's
+/// head. Set again before each range of events is read (code in the database
+/// can lift it for the statements after its own), and the time that passed
+/// is measured here.
+pub struct Limits {
+    began: std::time::Instant,
+    within: Duration,
+}
+
+/// The longest one statement of a bounded check takes.
+const STATEMENT_LIMITS: &str = "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '5s'";
+
+impl Limits {
+    /// For a check of about `events` events: far more than it needs.
+    pub fn for_events(events: i64) -> Self {
+        let events = u64::try_from(events).unwrap_or(0);
+        Self {
+            began: std::time::Instant::now(),
+            within: Duration::from_secs(20).saturating_add(Duration::from_millis(events)),
+        }
+    }
+
+    pub fn apply(&self, c: &mut impl GenericClient) -> Result<()> {
+        if self.began.elapsed() > self.within {
+            return Err(Error::new(
+                Code::Remote,
+                "the check of the audit chain takes far longer than it should",
+            ));
+        }
+        c.batch_execute(STATEMENT_LIMITS).map_err(db_err)
+    }
 }
 
 /// Rows read at once. The ranges are by position, so that no two rows at
@@ -654,10 +701,12 @@ impl Recheck {
         key: &EventKey,
         seen: (i64, String),
         chunks: usize,
+        limits: &Limits,
     ) -> Result<bool> {
         let (to, root) = self.until.get_or_insert(seen).clone();
         let r = (0..chunks).try_for_each(|_| {
             if self.at < to {
+                limits.apply(c)?;
                 let (seq, hash) =
                     verify_chunk(c, self.at, self.hash.clone(), to, &mut |e, signature| {
                         key.accepts(e, signature)
@@ -739,7 +788,7 @@ pub fn survey(
     let mut found: Written = want.get(&genesis).cloned().into_iter().collect();
     let mut not_signed = Ranges::new();
     let mut unsigned_end = None;
-    let head = walk(c, 0, GENESIS, &mut |e, signature| {
+    let head = walk(c, 0, GENESIS, None, &mut |e, signature| {
         let at = (e.seq, e.hash.clone());
         if want.contains(&at) {
             found.insert(at);
@@ -774,14 +823,10 @@ pub fn verify_from(
     root: &str,
     key: Option<&EventKey>,
     must: &Written,
+    limits: Option<&Limits>,
 ) -> Result<(i64, String)> {
-    let mut must = must.clone();
-    must.remove(&(from, root.to_owned()));
-    let end = walk(c, from, root, &mut |e, signature| {
-        must.remove(&(e.seq, e.hash.clone()));
-        key.map_or(Ok(()), |k| k.accepts(e, signature))
-    })?;
-    match must.first() {
+    let (end, missing) = verify_holding(c, from, root, key, must, limits)?;
+    match missing.first() {
         None => Ok(end),
         Some((seq, _)) => Err(chain_err(format!(
             "audit event {seq}, which this control plane wrote or checked before, is missing or differs"
@@ -789,13 +834,34 @@ pub fn verify_from(
     }
 }
 
+/// [`verify_from`], returning the events of `want` the chain does not hold.
+pub fn verify_holding(
+    c: &mut impl GenericClient,
+    from: i64,
+    root: &str,
+    key: Option<&EventKey>,
+    want: &Written,
+    limits: Option<&Limits>,
+) -> Result<((i64, String), Written)> {
+    let mut missing = want.clone();
+    missing.remove(&(from, root.to_owned()));
+    let end = walk(c, from, root, limits, &mut |e, signature| {
+        missing.remove(&(e.seq, e.hash.clone()));
+        key.map_or(Ok(()), |k| k.accepts(e, signature))
+    })?;
+    Ok((end, missing))
+}
+
 /// Every event after `from` to the head, `each` seeing it once it is checked.
 fn walk(
     c: &mut impl GenericClient,
     from: i64,
     root: &str,
+    limits: Option<&Limits>,
     each: &mut dyn FnMut(&AuditEvent, Option<&str>) -> Result<()>,
 ) -> Result<(i64, String)> {
+    let bounded = |c: &mut _| limits.map_or(Ok(()), |l| l.apply(c));
+    bounded(c)?;
     if hash_at(c, from)?.as_deref() != Some(root) {
         return Err(chain_err(format!(
             "audit event {from} is missing or differs from the one seen before (deleted or rewritten events)"
@@ -803,6 +869,7 @@ fn walk(
     }
     let (mut seq, mut prev) = (from, root.to_owned());
     loop {
+        bounded(c)?;
         let (to, hash) = verify_chunk(c, seq, prev, i64::MAX, each)?;
         prev = hash;
         if to == seq {
@@ -810,7 +877,9 @@ fn walk(
         }
         seq = to;
     }
+    bounded(c)?;
     none_outside(c, seq)?;
+    bounded(c)?;
     let head = c
         .query_one("SELECT seq, hash FROM audit_head WHERE id", &[])
         .map_err(db_err)?;
@@ -882,10 +951,14 @@ pub fn checkpoint_extending(
     root: &str,
     key: &EventKey,
     must: &Written,
+    limits: Option<&Limits>,
 ) -> Result<AuditCheckpoint> {
+    if let Some(l) = limits {
+        l.apply(c)?;
+    }
     c.query_one("SELECT seq FROM audit_head WHERE id FOR UPDATE", &[])
         .map_err(db_err)?;
-    let (seq, root) = verify_from(c, from, root, Some(key), must)?;
+    let (seq, root) = verify_from(c, from, root, Some(key), must, limits)?;
     let mut cp = AuditCheckpoint {
         seq,
         root,

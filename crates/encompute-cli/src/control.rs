@@ -610,24 +610,37 @@ fn shown(v: &Value) -> String {
     out
 }
 
-/// One event, on one line: the signature's status first, in a column no text
-/// from the database can reach.
+/// The longest text from the database shown in one column.
+const SHOWN: usize = 80;
+
+/// [`shown`], cut off, and with its spaces made visible: a value has none,
+/// and a line that wraps on a narrow terminal cannot look like two.
+fn column(v: &Value) -> String {
+    let s = shown(v).replace(' ', "\\u{20}");
+    match s.char_indices().nth(SHOWN) {
+        None => s,
+        Some((at, _)) => format!("{}...", &s[..at]),
+    }
+}
+
+/// One event, on one line: the signature's status first, never blank, and
+/// each text from the database cut off.
 fn audit_line(e: &Value) -> String {
     format!(
         "{:<17} {:>6}  {:<28} {:<10} {:<10} {} {}",
         match e["signature_status"].as_str() {
-            Some("valid") => "",
+            Some("valid") => "valid",
             Some("invalid") => "INVALID SIGNATURE",
             Some("signature_lost") => "SIGNATURE LOST",
             // Also what a control plane older than 0.3.7 answers.
             _ => "not signed",
         },
         e["seq"].as_i64().unwrap_or(0),
-        shown(&e["action"]),
-        shown(&e["result"]),
-        shown(&e["resource_type"]),
-        shown(&e["resource_id"]),
-        shown(&e["actor"]),
+        column(&e["action"]),
+        column(&e["result"]),
+        column(&e["resource_type"]),
+        column(&e["resource_id"]),
+        column(&e["actor"]),
     )
 }
 
@@ -728,10 +741,19 @@ mod tests {
             e[field] = json!(fake);
             let line = audit_line(&e);
             assert!(line.starts_with("INVALID SIGNATURE "), "{line}");
-            assert!(line.contains("usr_dr_smith"));
+            assert!(line.contains("asset.approved"));
             assert!(!line.chars().any(|c| c.is_control() || c == '\u{202e}'));
         }
+        // Nor does it look like a second line where the terminal wraps it.
+        let wrapped = format!("{}valid                 8  asset.approved", " ".repeat(60));
+        for field in ["action", "resource_id", "actor"] {
+            let mut e = json!({"seq": 7, "signature_status": "not_individually_signed"});
+            e[field] = json!(wrapped);
+            let line = audit_line(&e);
+            assert!(!line.contains("valid  "), "{line}");
+            assert!(line.len() < 200, "{line}");
+        }
         let ok = audit_line(&json!({"seq": 7, "signature_status": "valid", "actor": "usr_1"}));
-        assert!(ok.starts_with(&" ".repeat(18)), "{ok}");
+        assert!(ok.starts_with("valid             "), "{ok}");
     }
 }

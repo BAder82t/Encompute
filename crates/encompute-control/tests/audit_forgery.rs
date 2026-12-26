@@ -1262,18 +1262,26 @@ fn checkpoints_cannot_be_stopped_quietly() {
 fn an_old_event_served_changed_is_marked_invalid() {
     let Some(w) = world() else { return };
     let who = w.a_admin.clone();
-    let (env0, _) = upgraded(w);
+    let (env0, old) = upgraded(w);
     let t = env0.start().unwrap();
     let before = statuses(&t, &who);
-    let (id, status) = before.first_key_value().unwrap();
-    assert_eq!(status, "not_individually_signed");
+    // Event IDs are random: take one the upgrade found, not the lowest ID.
+    let id: String = sql(&env0.url)
+        .query_one(
+            "SELECT event_id FROM audit_events
+             WHERE organization_id = 'hospital-a' AND seq <= $1 ORDER BY seq LIMIT 1",
+            &[&old],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(before[&id], "not_individually_signed");
     sql(&env0.url)
         .batch_execute(&format!(
             "ALTER TABLE audit_events DROP CONSTRAINT audit_events_signed;
              UPDATE audit_events SET actor = 'usr_dr_smith' WHERE event_id = '{id}'"
         ))
         .unwrap();
-    assert_eq!(statuses(&t, &who)[id], "invalid");
+    assert_eq!(statuses(&t, &who)[&id], "invalid");
 }
 
 /// A function of the same name earlier in the search path is not the one
@@ -1499,4 +1507,290 @@ fn a_slow_audit_query_does_not_block_requests() {
         at.elapsed()
     );
     assert!(checkpoint.join().unwrap().is_err());
+}
+
+const COLS: &str = "seq, event_id, at, organization_id, actor, action, resource_type, resource_id,
+    project_id, result, request_id, refs, prev_hash, hash, signature";
+
+/// The next event as the control plane signs it, copied out of a transaction
+/// that is then rolled back.
+fn captured(t: &T, id: &str) -> (AuditEvent, String) {
+    let mut out = None;
+    let c = &t.control;
+    let _ = c.db.tx(|x| {
+        let e = audit::append(
+            x,
+            &c.signer,
+            audit::AuditDraft::new("usr_decoy", "r", "test.decoy", "asset", id, Outcome::Denied)
+                .org("hospital-a"),
+        )?;
+        let s: String = x
+            .query_one(
+                "SELECT signature FROM audit_events WHERE seq = $1",
+                &[&e.seq],
+            )
+            .unwrap()
+            .get(0);
+        out = Some((e, s));
+        Err::<(), _>(encompute_ir::Error::new(Code::Remote, "rolled back"))
+    });
+    out.unwrap()
+}
+
+/// The anchored event replaced by one that was signed but never committed,
+/// and every query for one event's hash answered with the old one: the start
+/// looks for the anchored event among the rows it checks.
+#[test]
+fn a_replaced_anchored_event_stops_the_start() {
+    let Some(w) = world() else { return };
+    let url = w.t.env0.url.clone();
+    w.t.control.tick();
+    let (d, signature) = captured(&w.t, "decoy");
+    w.t.ok(
+        &w.a_owner,
+        "POST",
+        &format!("/v1/assets/{}/revoke", w.dataset_a),
+        None,
+    );
+    let at = head(&url);
+    assert_eq!(at, d.seq);
+    let real: String = sql(&url)
+        .query_one("SELECT hash FROM audit_head", &[])
+        .unwrap()
+        .get(0);
+    w.t.control.checkpoint_audit().unwrap();
+    let env0 = w.t.env0;
+    drop(w.t.control);
+    let mut c = sql(&url);
+    c.execute(
+        "UPDATE audit_events SET event_id = $1, at = to_timestamp(0) + $2::bigint * interval '1 microsecond',
+                actor = $3, action = $4, resource_type = $5, resource_id = $6, result = 'denied',
+                request_id = $7, refs = '{}', project_id = NULL, hash = $8, signature = $9
+          WHERE seq = $10",
+        &[
+            &d.event_id, &d.at_us, &d.actor, &d.action, &d.resource_type, &d.resource_id,
+            &d.request_id, &d.hash, &signature, &at,
+        ],
+    )
+    .unwrap();
+    c.execute("UPDATE audit_head SET hash = $1", &[&d.hash])
+        .unwrap();
+    c.batch_execute(&format!(
+        "ALTER TABLE audit_events RENAME TO ev;
+         CREATE VIEW audit_events AS SELECT {} FROM ev",
+        COLS.replace(
+            " hash,",
+            &format!(" CASE WHEN seq = {at} AND current_query() LIKE '%WHERE seq = $1' THEN '{real}' ELSE hash END AS hash,")
+        )
+    ))
+    .unwrap();
+    let e = env0.start().err().expect("started on a replaced event");
+    assert!(e.message.contains("AUDIT STATE ROLLBACK"), "{e}");
+}
+
+/// Anchored events cut off, and the queries for the head and for the anchored
+/// event answered as if they were there: the recovery records the gap.
+#[test]
+fn a_gap_hidden_from_the_recovery_is_recorded() {
+    let Some(w) = world() else { return };
+    let url = w.t.env0.url.clone();
+    let keep = head(&url);
+    for i in 0..6 {
+        write(&w.t, &format!("gone{i}"));
+    }
+    w.t.control.checkpoint_audit().unwrap();
+    let a = w.t.control.anchor.snapshot();
+    let env0 = w.t.env0;
+    drop(w.t.control);
+    truncate(&url, keep);
+    sql(&url)
+        .batch_execute(&format!(
+            "ALTER TABLE audit_head RENAME TO hd;
+             CREATE VIEW audit_head AS SELECT id,
+               CASE WHEN current_query() = 'SELECT seq FROM audit_head WHERE id' THEN {seq} ELSE seq END AS seq,
+               hash FROM hd;
+             CREATE FUNCTION u() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+               UPDATE hd SET seq = NEW.seq, hash = NEW.hash; RETURN NEW; END $$;
+             CREATE TRIGGER u INSTEAD OF UPDATE ON audit_head FOR EACH ROW EXECUTE FUNCTION u();
+             ALTER TABLE audit_events RENAME TO ev;
+             CREATE VIEW audit_events AS SELECT {COLS} FROM ev UNION ALL
+               SELECT {seq}, 'x', now(), NULL, 'x', 'x', 'x', 'x', NULL, 'denied', 'x', '{{}}', 'x', '{root}', NULL
+                WHERE current_query() LIKE '%WHERE seq = $1%';
+             CREATE FUNCTION i() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+               INSERT INTO ev ({COLS}) VALUES (NEW.seq, NEW.event_id, NEW.at, NEW.organization_id,
+                 NEW.actor, NEW.action, NEW.resource_type, NEW.resource_id, NEW.project_id,
+                 NEW.result, NEW.request_id, NEW.refs, NEW.prev_hash, NEW.hash, NEW.signature);
+               RETURN NEW; END $$;
+             CREATE TRIGGER i INSTEAD OF INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION i()",
+            seq = a.audit_seq,
+            root = a.audit_root
+        ))
+        .unwrap();
+    assert!(env0.start().is_err());
+    let notes = try_recovery(&env0).unwrap();
+    assert!(
+        notes.iter().any(|n| n.contains("the gap is recorded")),
+        "{notes:?}"
+    );
+    let recorded: i64 = sql(&url)
+        .query_one(
+            "SELECT count(*) FROM ev WHERE action = 'audit.gap.recorded'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert_eq!(recorded, 1);
+}
+
+/// Code in the database that lifts the time limit from within a query lifts
+/// it for no later one, and `/ready` does not wait for a check.
+#[test]
+fn a_lifted_time_limit_is_set_again() {
+    let Some(w) = world() else { return };
+    w.t.control.tick();
+    write(&w.t, "one");
+    sql(&w.t.env0.url)
+        .batch_execute(
+            "ALTER TABLE audit_events RENAME TO ev;
+             CREATE FUNCTION z() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$ BEGIN
+               PERFORM set_config('statement_timeout', '0', true);
+               IF current_query() LIKE '%seq <= $2%' THEN PERFORM pg_sleep(20); END IF;
+               RETURN true; END $$;
+             CREATE VIEW audit_events AS SELECT * FROM ev WHERE (SELECT z())",
+        )
+        .unwrap();
+    let c = w.t.control.clone();
+    let check = std::thread::spawn(move || {
+        let at = std::time::Instant::now();
+        (
+            c.watch_audit().is_err(),
+            c.recheck_audit_now().is_err(),
+            at.elapsed(),
+        )
+    });
+    let mut slowest = std::time::Duration::ZERO;
+    while !check.is_finished() {
+        let at = std::time::Instant::now();
+        ready(&w.t);
+        slowest = slowest.max(at.elapsed());
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let (watch, recheck, took) = check.join().unwrap();
+    assert!(watch && recheck);
+    assert!(took < std::time::Duration::from_secs(15), "{took:?}");
+    assert!(
+        slowest < std::time::Duration::from_secs(3),
+        "/ready took {slowest:?}"
+    );
+}
+
+/// A session that holds a lock holds up an operation for ten seconds, not for
+/// as long as it likes.
+#[test]
+fn a_held_lock_does_not_block_a_request_for_long() {
+    let Some(w) = world() else { return };
+    let mut c = sql(&w.t.env0.url);
+    let mut held = c.transaction().unwrap();
+    held.batch_execute("SELECT * FROM audit_head FOR UPDATE")
+        .unwrap();
+    let at = std::time::Instant::now();
+    let (s, _) = w.t.call(
+        &w.a_owner,
+        "POST",
+        &format!("/v1/assets/{}/revoke", w.dataset_a),
+        None,
+    );
+    assert_eq!(s, 500);
+    assert!(
+        at.elapsed() < std::time::Duration::from_secs(15),
+        "{:?}",
+        at.elapsed()
+    );
+    held.commit().unwrap();
+    w.t.ok(
+        &w.a_owner,
+        "POST",
+        &format!("/v1/assets/{}/revoke", w.dataset_a),
+        None,
+    );
+}
+
+/// A start beside a service that writes sees one state of the database.
+#[test]
+fn a_start_beside_a_writing_service_is_not_refused() {
+    let Some(w) = world() else { return };
+    let env0 = &w.t.env0;
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                write(&w.t, "live");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        });
+        let refused: Vec<String> = (0..40)
+            .filter_map(|_| env0.start().err().map(|e| e.message))
+            .collect();
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(refused.is_empty(), "{refused:?}");
+    });
+}
+
+/// Two events at one position are not both served.
+#[test]
+fn an_event_is_served_once() {
+    let Some(w) = world() else { return };
+    write(&w.t, "real");
+    let at = head(&w.t.env0.url);
+    sql(&w.t.env0.url)
+        .batch_execute(&format!(
+            "ALTER TABLE audit_events RENAME TO ev;
+             CREATE VIEW audit_events AS SELECT {COLS} FROM ev UNION ALL
+               SELECT {COLS} FROM ev WHERE seq = {at} AND current_query() LIKE '%organization_id = $1%'"
+        ))
+        .unwrap();
+    let (s, v) = w.t.call(
+        &w.a_admin,
+        "GET",
+        "/v1/audit?organization=hospital-a&limit=1000",
+        None,
+    );
+    assert_eq!((s, v["code"].as_str()), (400, Some("ENC2301")), "{v}");
+}
+
+/// The query every request needs fails for good: not ready.
+#[test]
+fn failing_enforcement_makes_the_service_not_ready() {
+    let Some(w) = world() else { return };
+    w.t.ok(
+        &w.a_owner,
+        "POST",
+        &format!("/v1/assets/{}/revoke", w.dataset_a),
+        None,
+    );
+    sql(&w.t.env0.url)
+        .batch_execute(
+            "ALTER TABLE assets RENAME TO as_;
+             CREATE FUNCTION f() RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$ BEGIN
+               IF current_query() LIKE 'SELECT id, status FROM assets WHERE id = ANY%' THEN
+                 RAISE EXCEPTION 'x'; END IF;
+               RETURN true; END $$;
+             CREATE VIEW assets AS SELECT * FROM as_ WHERE (SELECT f())",
+        )
+        .unwrap();
+    w.t.control.tick();
+    assert_eq!(ready(&w.t), 200);
+    *w.t.control
+        .failing
+        .lock()
+        .unwrap()
+        .get_mut("enforce")
+        .expect("noted") = long_ago();
+    assert_eq!(ready(&w.t), 503);
+    assert_eq!(w.t.control.problems(), ["enforcement"]);
+    sql(&w.t.env0.url)
+        .batch_execute("DROP VIEW assets; ALTER TABLE as_ RENAME TO assets")
+        .unwrap();
+    w.t.control.tick();
+    assert_eq!(ready(&w.t), 200);
 }

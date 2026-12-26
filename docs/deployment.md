@@ -256,9 +256,15 @@ encrypted assets
 - **Revocation.** Revoking an asset on the control plane is immediate: no
   new job may use it, jobs not yet running fail, and its key broker is told
   (a signed message, delivered at least once) to destroy every version of
-  its key. The broker is told only once the revocation is in the state
-  anchor. Revocations for an asset go only to a key broker of the platform
-  or of the asset's organization.
+  its key. A broker that is down gets the message when it is back, however
+  long that takes. If it is up but the control plane cannot reach it, it still
+  releases the key to a workload that meets the asset's release policy. Look
+  at the alarm that names it (see "Operations") and, if the message cannot be
+  delivered, stop the broker, revoke the key in its own state with
+  `encompute keys broker revoke --asset ASSET`, and start it again. The broker
+  is told only once the revocation is in the state anchor. Revocations for an
+  asset go only to a key broker of the platform or of the asset's
+  organization.
 - **Failures.** A provider that is unavailable, disabled, refuses the
   organization's context, or no longer decrypts a key version releases
   nothing. There is no fallback to local or plaintext keys. Production
@@ -854,16 +860,19 @@ not be made (which includes a state anchor that cannot be written). The
 metrics `encompute_background_age_seconds`, `encompute_audit_check_age_seconds`
 and `encompute_audit_checkpoint_overdue_seconds` show the three ages. A key
 broker that does not answer delays a round by its timeout, 30 seconds, not by
-one for each message.
+one for each message, and is then asked less often, at least once a minute.
 
 `/ready` also answers 503 as soon as a check has found the audit chain broken
 or behind the anchor (`audit_chain`), and until a complete pass finds it whole
-again. The other background work goes on in that state: jobs are scheduled,
-revocations are anchored and key brokers get their messages. What stops is the
-audit checkpoint, because the control plane does not sign over a chain it
-could not verify. Events written
-before 0.3.7 are not individually signed: a checkpoint over them does not
-prove who wrote them.
+again. When an older event is damaged, the other background work goes on: jobs
+are scheduled, revocations are anchored and key brokers get their messages.
+What stops is the audit checkpoint, because the control plane does not sign
+over a chain it could not verify. When the end of the chain is damaged (the
+newest event removed, or a row planted after it), nothing more can be
+recorded, so no job is scheduled and every operation that writes an audit
+event is refused. Revocations made before are still enforced and delivered.
+Events written before 0.3.7 are not individually signed: a checkpoint over
+them does not prove who wrote them.
 Auditors read their own organization's events
 (`GET /v1/audit`, `encompute audit list`).
 
@@ -979,7 +988,21 @@ Every refusal is ENC2605.
     minutes;
   - `audit_checkpoint`: a checkpoint has been due for five minutes and could
     not be made;
-  - `audit_chain`: the audit chain is broken or behind the anchor.
+  - `audit_chain`: the audit chain is broken or behind the anchor;
+  - `enforcement`: the check that every request needs has failed for five
+    minutes.
+
+  It can also list `warnings`, with 200 when there is no problem: something
+  needs an operator, but taking the control plane out of service would not
+  help. Alert on them too.
+  - `key_revocation_undelivered`: a key broker has not received a revocation
+    for five minutes (`encompute_undelivered_revocation_seconds` is its age,
+    the log line `outbox_retry` gives the reason, and
+    `SELECT recipient, url, attempts, last_error FROM outbox WHERE delivered_at
+    IS NULL` lists them). A broker you retired for good stays in this list
+    until you disable its service account;
+  - `background_TASK`: this background task has failed for five minutes (the
+    log line `background_error` gives the reason).
 
   Requests are still answered in every state except `latched` and `database`.
   A load balancer that stops sending requests to a service that is not ready

@@ -86,8 +86,16 @@ every form of database-administrator compromise:
   every event, so no alarm is raised. Positions are shared by all
   organizations, so a gap in them tells an auditor nothing. An auditor who
   needs certainty compares the trail with a record kept outside the database.
-  An event from before 0.3.7 can be shown changed in the same way: it has no
-  signature, and anyone can compute a hash that fits. A later event cannot.
+  An event without a valid signature (one from before 0.3.7, or one marked
+  `signature_lost`) can be shown changed in the same way, because anyone can
+  compute a hash that fits. An event shown as `valid` cannot be changed, but
+  it can be the signed event of an operation that was rolled back (see below).
+- **Damage at the end of the audit chain stops every operation that writes an
+  event.** That is a planted row right after the newest event, or the newest
+  event removed. New jobs are not scheduled and a revocation is refused,
+  because neither can be recorded. The alarm is raised, and revocations made
+  before are still enforced and delivered. Damage to an older event stops only
+  the checkpoints.
 - **Audit events from before 0.3.7 are not individually signed.** A signed
   checkpoint over them does not prove that the control plane wrote them:
   before 0.3.7 it signed any correctly chained event it found in the database

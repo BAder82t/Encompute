@@ -98,6 +98,22 @@ pub struct Db {
 /// of them is gone from the chain then).
 pub type Written = BTreeSet<(i64, String)>;
 
+/// How long a statement waits for a lock: a session that holds one cannot
+/// stop the operations that need it for longer, or use up the pool.
+const LOCK_LIMIT: &str = "SET lock_timeout = '10s'";
+
+#[derive(Debug)]
+struct LockLimit;
+
+impl<E> r2d2::CustomizeConnection<postgres::Client, E> for LockLimit
+where
+    E: From<postgres::Error>,
+{
+    fn on_acquire(&self, c: &mut postgres::Client) -> std::result::Result<(), E> {
+        c.batch_execute(LOCK_LIMIT).map_err(E::from)
+    }
+}
+
 #[derive(Default)]
 struct AuditMemory {
     /// Committed, and not yet found in the chain again.
@@ -164,6 +180,7 @@ impl Db {
         let manager = PostgresConnectionManager::new(config, connector);
         let pool = r2d2::Pool::builder()
             .max_size(16)
+            .connection_customizer(Box::new(LockLimit))
             // Open connections on demand (r2d2 otherwise opens all of them).
             .min_idle(Some(1))
             .connection_timeout(std::time::Duration::from_secs(10))
@@ -268,10 +285,13 @@ impl Db {
     /// build an older schema with it); returns the schema version.
     pub fn migrate_to(&self, target: i32) -> Result<i32> {
         let mut c = self.conn()?;
+        // Another process's migration may take longer than a lock's limit.
+        c.batch_execute("SET lock_timeout = 0").map_err(db_err)?;
         c.execute("SELECT pg_advisory_lock($1)", &[&MIGRATION_LOCK])
             .map_err(db_err)?;
         let r = migrate_locked(&mut c, target);
         let _ = c.execute("SELECT pg_advisory_unlock($1)", &[&MIGRATION_LOCK]);
+        c.batch_execute(LOCK_LIMIT).map_err(db_err)?;
         r
     }
 

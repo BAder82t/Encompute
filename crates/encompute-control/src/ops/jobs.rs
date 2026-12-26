@@ -31,7 +31,6 @@ use crate::authz::{
 };
 use crate::control::{Control, Ctx, Negatives};
 use crate::db::db_err;
-use crate::log::LogLine;
 use crate::model::{
     bad, check_name, new_id, CompleteJob, CreatePlan, EvaluatorStatus, JobGrant, JobState, JobView,
     MessageEnvelope, RegisterEvaluator, Role, ServiceKind, SubmitJob, JOB_GRANT_TTL_SECS,
@@ -364,14 +363,6 @@ fn actor_label(c: &mut impl GenericClient, ctx: &Ctx, actor: &str) -> Result<Str
         _ => actor.to_owned(),
     })
 }
-
-/// How long one round of deliveries may take before it leaves the rest to
-/// the next one (a send under way is finished, 30 s at most): the other
-/// background work waits meanwhile.
-const DELIVERY_ROUND: std::time::Duration = std::time::Duration::from_secs(30);
-/// A recipient whose failure took this long hangs, and gets no further
-/// message in the round.
-const SILENT_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
 
 impl Control {
     fn catalog(&self, c: &mut impl GenericClient) -> Result<BackendCatalog> {
@@ -2031,62 +2022,6 @@ impl Control {
             }
         }
         Ok(outcome)
-    }
-
-    /// Delivers pending outbox messages (at least once).
-    pub fn deliver_outbox(&self) -> Result<()> {
-        let pending: Vec<(String, String, Value)> = self
-            .db
-            .conn()?
-            .query(
-                "SELECT message_id, url, envelope FROM outbox WHERE delivered_at IS NULL AND attempts < 100
-                  ORDER BY attempts, created_at LIMIT 200",
-                &[],
-            )
-            .map_err(db_err)?
-            .iter()
-            .map(|r| (r.get(0), r.get(1), r.get(2)))
-            .collect();
-        let anchored = self.anchor.snapshot();
-        let began = std::time::Instant::now();
-        let mut silent = std::collections::BTreeSet::new();
-        for (id, url, env) in pending {
-            if began.elapsed() > DELIVERY_ROUND {
-                break;
-            }
-            if silent.contains(&url) {
-                continue;
-            }
-            let m: MessageEnvelope = serde_json::from_value(env).map_err(db_err)?;
-            // A key broker learns of a revocation only once the anchor holds
-            // it: a restored database cannot then un-revoke an asset whose
-            // key the broker already destroyed without it being noticed.
-            if m.kind == "asset.revoked"
-                && !m.payload["asset"]
-                    .as_str()
-                    .is_some_and(|a| anchored.revoked.contains(a))
-            {
-                continue;
-            }
-            let at = std::time::Instant::now();
-            let r = self.transport.send(&url, &m);
-            if r.is_err() && at.elapsed() > SILENT_AFTER {
-                silent.insert(url.clone());
-            }
-            let mut c = self.db.conn()?;
-            match r {
-                Ok(()) => c.execute("UPDATE outbox SET delivered_at = now(), attempts = attempts + 1 WHERE message_id = $1", &[&id]),
-                Err(e) => {
-                    LogLine::new(&self.service_id, "outbox_retry").id("message", Some(&id)).field("error", &e.message).emit();
-                    c.execute(
-                        "UPDATE outbox SET attempts = attempts + 1, last_error = $2 WHERE message_id = $1",
-                        &[&id, &e.message],
-                    )
-                }
-            }
-            .map_err(db_err)?;
-        }
-        Ok(())
     }
 }
 

@@ -61,7 +61,7 @@ service messages by their message ID.
 
 | | |
 |---|---|
-| `GET /live`, `GET /ready` | health (no authentication). `/ready` answers 503 with `{"ready": false, "problems": [...]}`; [deployment.md](deployment.md#operations) lists the names |
+| `GET /live`, `GET /ready` | health (no authentication). `/ready` answers 503 with `{"ready": false, "problems": [...]}`, and can list `warnings` with either status; [deployment.md](deployment.md#operations) lists the names |
 | `GET /metrics` | Prometheus text format. With a metrics token configured (`ENCOMPUTE_METRICS_TOKEN_FILE`), only with `Authorization: Bearer <metrics token>`. Without one: open in development; in production refused (401, ENC2601) unless `ENCOMPUTE_METRICS_PUBLIC=true`. Expose it internally either way |
 | `GET /v1/info` | `{service, api: "v1", public_key, production}`: pin `public_key` in evaluators and brokers |
 | `GET /v1/whoami` | the caller, its organization and roles |
