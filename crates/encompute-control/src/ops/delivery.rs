@@ -36,6 +36,38 @@ pub struct Deliveries {
     recipients: BTreeMap<String, (u32, Instant)>,
     /// How often each waiting message failed.
     messages: BTreeMap<String, u32>,
+    /// What a recipient took, by outbox row, until the database has stored
+    /// that it did.
+    unrecorded: BTreeMap<String, Taken>,
+}
+
+/// A message its recipient took.
+#[derive(Clone)]
+struct Taken {
+    message: String,
+    recipient: String,
+    organization: Option<String>,
+    /// The revoked asset, for a revocation.
+    asset: Option<String>,
+}
+
+/// One revocation that waits, as the signed event that says so has it.
+#[derive(Clone)]
+struct Waiting {
+    broker: String,
+    /// Since when (seconds).
+    at: u64,
+    /// The hash of the address it is for, if one was known.
+    address: Option<String>,
+    /// Applied again by a recovery: the key may have been replaced since the
+    /// first time.
+    reapplied: bool,
+}
+
+/// What a signed event says of a broker's address: enough to notice another
+/// one, without showing it to those who read the audit trail.
+pub(crate) fn address_hash(url: &str) -> String {
+    encompute_verification::service::sha256_hex(url.as_bytes())
 }
 
 impl Deliveries {
@@ -73,8 +105,7 @@ const SIGNING: &str = "audit.signing.started";
 /// deleted, or an old one marked as never delivered.
 #[derive(Default)]
 pub struct Revocations {
-    /// The broker and the time (seconds) of each one that waits.
-    waiting: BTreeMap<String, (String, u64)>,
+    waiting: BTreeMap<String, Waiting>,
     done: BTreeSet<String>,
     /// When events began to be signed, on a deployment that did not always:
     /// a message from before is sent only if it waited then.
@@ -100,16 +131,23 @@ impl Revocations {
         if e.action == DELIVERED || e.action == RESOLVED {
             self.finished(id);
         } else if !self.done.contains(id) {
-            let broker = e.refs.get("broker").cloned().unwrap_or_default();
-            self.waiting.insert(id.clone(), (broker, at));
+            self.waiting.insert(
+                id.clone(),
+                Waiting {
+                    broker: e.refs.get("broker").cloned().unwrap_or_default(),
+                    at,
+                    address: e.refs.get("address_sha256").cloned(),
+                    reapplied: e.refs.contains_key("reapplied"),
+                },
+            );
         }
     }
 
     /// Those that wait have waited `seconds` longer (tests).
     #[doc(hidden)]
     pub fn waited(&mut self, seconds: u64) {
-        for (_, at) in self.waiting.values_mut() {
-            *at = at.saturating_sub(seconds);
+        for w in self.waiting.values_mut() {
+            w.at = w.at.saturating_sub(seconds);
         }
     }
 
@@ -152,23 +190,40 @@ impl Control {
     /// cannot be read, that this control plane did not sign, that was
     /// delivered before, or that would destroy a newer key, is passed over.
     pub fn deliver_outbox(&self) -> Result<()> {
+        let mut problem = None;
+        // What was taken before and could not be recorded, first.
+        let unrecorded = self.deliveries().unrecorded.clone();
+        for (id, taken) in unrecorded {
+            if let Err(e) = self.record_delivery(&id, &taken) {
+                problem = Some(e);
+            }
+        }
+        // A broker whose address was not known when the asset was revoked: the
+        // one it has now.
         let waiting: Vec<String> = self.revocations().waiting.keys().cloned().collect();
         let rows = self
             .db
             .conn()?
             .query(
                 "SELECT message_id, url, envelope FROM (
-                     SELECT message_id, url, envelope, attempts, created_at,
-                            row_number() OVER (PARTITION BY url
+                     SELECT message_id, to_url AS url, envelope, attempts, created_at,
+                            row_number() OVER (PARTITION BY to_url
                                 ORDER BY message_id = ANY($2) DESC, attempts, created_at) AS n
-                       FROM outbox WHERE delivered_at IS NULL) o
+                       FROM (SELECT x.*, CASE WHEN x.url <> '' THEN x.url ELSE
+                                 (SELECT s.url FROM service_accounts s
+                                   WHERE s.id = x.recipient AND s.kind = 'keybroker'
+                                     AND s.status = 'active'
+                                     AND (s.organization_id IS NULL
+                                          OR s.organization_id = x.envelope->>'organization'))
+                                 END AS to_url
+                               FROM outbox x WHERE x.delivered_at IS NULL) y
+                      WHERE to_url IS NOT NULL) o
                   WHERE n <= $1 ORDER BY attempts, created_at",
                 &[&PER_RECIPIENT, &waiting],
             )
             .map_err(db_err)?;
         // By recipient, the one with the least tried and oldest message first.
         let mut order: Vec<(String, Vec<(String, MessageEnvelope)>)> = vec![];
-        let mut problem = None;
         for r in &rows {
             let (Ok(id), Ok(url), Ok(envelope)) = (
                 r.try_get::<_, String>(0),
@@ -230,6 +285,9 @@ impl Control {
         m: MessageEnvelope,
         anchored: &BTreeSet<String>,
     ) -> Result<Option<bool>> {
+        if self.deliveries().unrecorded.contains_key(id) {
+            return Ok(None);
+        }
         let passed = |why: &str| {
             LogLine::new(&self.service_id, "outbox_passed_over")
                 .id("message", Some(id))
@@ -258,7 +316,20 @@ impl Control {
             if !anchored.contains(asset) {
                 return Ok(None);
             }
-            if let Some(newer) = self.newer_asset(&m)? {
+            let known = self.revocations().waiting.get(&m.message_id).cloned();
+            let address = known.as_ref().and_then(|w| w.address.as_deref());
+            if address.is_some_and(|a| a != address_hash(url)) {
+                LogLine::new(&self.service_id, "key_revocation_held")
+                    .id("message", Some(id))
+                    .field("asset", asset)
+                    .field(
+                        "action",
+                        "its address in the outbox is not the one the key broker had when the asset was revoked: nothing is sent there. Put the address back, or revoke the key in the broker itself and run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                    )
+                    .emit();
+                return Ok(None);
+            }
+            if let Some(newer) = self.newer_asset(&m, known.is_some_and(|w| w.reapplied))? {
                 LogLine::new(&self.service_id, "key_revocation_held")
                     .id("message", Some(id))
                     .field("asset", asset)
@@ -271,9 +342,13 @@ impl Control {
                 return Ok(None);
             }
         }
-        let (recipient, org) = (m.recipient.clone(), m.organization.clone());
-        // The ID it was signed with, whatever the row says.
-        let message = m.message_id.clone();
+        let taken = Taken {
+            // The ID it was signed with, whatever the row says.
+            message: m.message_id.clone(),
+            recipient: m.recipient.clone(),
+            organization: m.organization.clone(),
+            asset,
+        };
         if let Err(e) = self.renewed(m).and_then(|m| self.transport.send(url, &m)) {
             LogLine::new(&self.service_id, "outbox_retry")
                 .id("message", Some(id))
@@ -290,15 +365,26 @@ impl Control {
                 .map_err(db_err)?;
             return Ok(Some(false));
         }
-        self.deliveries().sent(url, id);
-        self.revocations().finished(&message);
+        {
+            let mut d = self.deliveries();
+            d.sent(url, id);
+            d.unrecorded.insert(id.to_owned(), taken.clone());
+        }
+        self.revocations().finished(&taken.message);
+        self.record_delivery(id, &taken)?;
+        Ok(Some(true))
+    }
+
+    /// Stores that the message of row `id` was taken. Kept in mind until that
+    /// succeeds: it is not sent again meanwhile.
+    fn record_delivery(&self, id: &str, taken: &Taken) -> Result<()> {
         self.db.tx(|t| {
             t.execute(
                 "UPDATE outbox SET delivered_at = now(), attempts = LEAST(attempts, 1000000) + 1 WHERE message_id = $1",
                 &[&id],
             )
             .map_err(db_err)?;
-            if let Some(asset) = &asset {
+            if let Some(asset) = &taken.asset {
                 let mut d = AuditDraft::new(
                     &self.service_id,
                     "background",
@@ -307,23 +393,27 @@ impl Control {
                     asset,
                     Outcome::Succeeded,
                 )
-                .r#ref("broker", recipient.clone())
-                .r#ref("message", message.clone());
-                if let Some(o) = &org {
+                .r#ref("broker", taken.recipient.clone())
+                .r#ref("message", taken.message.clone());
+                if let Some(o) = &taken.organization {
                     d = d.org(o);
                 }
                 audit::append(t, &self.signer, d)?;
             }
             Ok(())
         })?;
-        Ok(Some(true))
+        self.deliveries().unrecorded.remove(id);
+        Ok(())
     }
 
     /// An active asset registered after the revocation `m` with the same
     /// key: the key was replaced since, and the broker would destroy the new
-    /// one too.
-    fn newer_asset(&self, m: &MessageEnvelope) -> Result<Option<String>> {
+    /// one too. For a revocation a recovery applied again (`reapplied`), any
+    /// other active asset with the key: the message is younger than the
+    /// revocation.
+    fn newer_asset(&self, m: &MessageEnvelope, reapplied: bool) -> Result<Option<String>> {
         let key = m.payload["key_ref"].as_str().unwrap_or("");
+        let asset = m.payload["asset"].as_str().unwrap_or("");
         let after = i64::try_from(m.created_at).unwrap_or(i64::MAX);
         Ok(self
             .db
@@ -332,9 +422,17 @@ impl Control {
                 "SELECT id FROM assets
                   WHERE status = 'active' AND organization_id = $1 AND key_ref->>'broker' = $2
                     AND key_ref->>'key_ref' = $3
-                    AND EXTRACT(EPOCH FROM created_at)::bigint > $4::bigint + 1
+                    AND (EXTRACT(EPOCH FROM created_at)::bigint > $4::bigint + 1
+                         OR ($5 AND id <> $6))
                   ORDER BY id LIMIT 1",
-                &[&m.organization, &m.recipient, &key, &after],
+                &[
+                    &m.organization,
+                    &m.recipient,
+                    &key,
+                    &after,
+                    &reapplied,
+                    &asset,
+                ],
             )
             .map_err(db_err)?
             .map(|r| r.get(0)))
@@ -346,7 +444,7 @@ impl Control {
     pub(crate) fn note_waiting(&self, t: &mut impl GenericClient) -> Result<()> {
         let rows = t
             .query(
-                "SELECT envelope FROM outbox WHERE delivered_at IS NULL ORDER BY created_at",
+                "SELECT envelope, url FROM outbox WHERE delivered_at IS NULL ORDER BY created_at",
                 &[],
             )
             .map_err(db_err)?;
@@ -378,6 +476,10 @@ impl Control {
             )
             .r#ref("broker", m.recipient.clone())
             .r#ref("message", m.message_id.clone());
+            let url = r.try_get::<_, String>(1).unwrap_or_default();
+            if !url.is_empty() {
+                d = d.r#ref("address_sha256", address_hash(&url));
+            }
             if let Some(o) = &m.organization {
                 d = d.org(o);
             }
@@ -391,7 +493,7 @@ impl Control {
     /// state, or the broker is gone. Recorded, and no longer reported.
     pub fn resolve_revocation(&self, operator: &str, message: &str) -> Result<()> {
         let known = self.revocations().waiting.get(message).cloned();
-        let Some((broker, _)) = known else {
+        let Some(Waiting { broker, .. }) = known else {
             return Err(Error::new(
                 Code::NotFound,
                 format!("no revocation waits under message {message}"),
@@ -456,20 +558,19 @@ impl Control {
     /// Measures how long the oldest revocation has waited for its key
     /// broker, by the signed audit events and by the outbox, and raises the
     /// alarm when that is too long: also for one that is no longer in the
-    /// outbox. A broker whose service account was disabled is still sent the
-    /// message, but nobody is asked to look after it.
+    /// outbox. Disabling the broker's service account does not end the wait (it
+    /// destroys no key, and the account is a row of the database): an operator
+    /// does, with `resolve-revocation`.
     pub(crate) fn measure_undelivered(&self) -> Result<()> {
-        let retired = self.anchor.with_state(|a| a.disabled_services.clone());
-        let oldest = self
-            .revocations()
-            .waiting
-            .values()
-            .filter(|(broker, _)| !retired.contains(broker))
-            .map(|(_, at)| *at)
-            .min();
+        let oldest = self.revocations().waiting.values().map(|w| w.at).min();
         let known = oldest.map_or(0, |at| {
             i64::try_from(now().saturating_sub(at)).unwrap_or(i64::MAX)
         });
+        // Said before the database is asked, which may take its time. Not
+        // cleared yet: the outbox may say otherwise.
+        if u64::try_from(known).unwrap_or(0) > STALLED_AFTER.as_secs() {
+            self.note_undelivered(known);
+        }
         let listed = self.db.conn().and_then(|mut c| {
             c.query_one(
                 "SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(o.created_at)), 0)::bigint
@@ -480,7 +581,11 @@ impl Control {
             .and_then(|r| r.try_get::<_, i64>(0))
             .map_err(db_err)
         });
-        let age = known.max(*listed.as_ref().unwrap_or(&0));
+        self.note_undelivered(known.max(*listed.as_ref().unwrap_or(&0)));
+        listed.map(|_| ())
+    }
+
+    fn note_undelivered(&self, age: i64) {
         self.metrics
             .set("encompute_undelivered_revocation_seconds", "all", age);
         let late = u64::try_from(age).unwrap_or(0) > STALLED_AFTER.as_secs();
@@ -490,7 +595,6 @@ impl Control {
                 .emit();
         }
         self.undelivered.store(late, Relaxed);
-        listed.map(|_| ())
     }
 }
 

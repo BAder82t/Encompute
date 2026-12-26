@@ -554,6 +554,15 @@ impl Control {
         // revocation is anchored (see `deliver_outbox`).
         self.anchor_negatives(&r.1)?;
         let r = r.0;
+        // And the events that say so, with the one that says its key broker
+        // is to be told: cut off the end of the chain while the service is
+        // stopped, they would be forgotten. One that fails raised its alarm;
+        // the revocation itself stands.
+        if let Err(e) = self.checkpoint_audit() {
+            crate::log::LogLine::new(&self.service_id, "audit_checkpoint_failed")
+                .field("error", &e.message)
+                .emit();
+        }
         self.metrics
             .inc("encompute_key_release_denied_total", "revoked");
         let _ = self.deliver_outbox();
@@ -633,7 +642,11 @@ impl Control {
                 )
                 .map_err(db_err)?
                 .map(|r| r.get(0));
-            if let Some(Some(url)) = url {
+            // Without an address (none registered, or the account disabled) the
+            // message waits, and is reported, like one the broker does not
+            // take: the broker still holds the key.
+            let url = url.flatten().filter(|u| !u.is_empty());
+            {
                 let m = seal(
                     &self.signer,
                     "asset.revoked",
@@ -647,17 +660,25 @@ impl Control {
                 )?;
                 t.execute(
                     "INSERT INTO outbox (message_id, recipient, url, envelope) VALUES ($1, $2, $3, $4)",
-                    &[&m.message_id, &k.broker, &url, &serde_json::to_value(&m).expect("serializable")],
+                    &[&m.message_id, &k.broker, &url.as_deref().unwrap_or(""), &serde_json::to_value(&m).expect("serializable")],
                 )
                 .map_err(db_err)?;
-                audit::append(
-                    t,
-                    &self.signer,
-                    draft("key.revocation.sent", "asset", id, Outcome::Succeeded)
-                        .org(&a.organization)
-                        .r#ref("broker", k.broker.clone())
-                        .r#ref("message", m.message_id.clone()),
-                )?;
+                let action = if url.is_some() {
+                    "key.revocation.sent"
+                } else {
+                    "key.revocation.waiting"
+                };
+                let mut d = draft(action, "asset", id, Outcome::Succeeded)
+                    .org(&a.organization)
+                    .r#ref("broker", k.broker.clone())
+                    .r#ref("message", m.message_id.clone());
+                if let Some(u) = &url {
+                    d = d.r#ref("address_sha256", super::delivery::address_hash(u));
+                }
+                if reason.is_some() {
+                    d = d.r#ref("reapplied", "true");
+                }
+                audit::append(t, &self.signer, d)?;
             }
         }
         Ok(jobs.into_iter().map(|j| j.0).collect())

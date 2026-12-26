@@ -297,6 +297,21 @@ refuse both, so there is no way back except restoring the backup of step 2.
    newer active asset uses the same key, but it cannot see a key that was only
    replaced in the broker. For each such message run `UPDATE outbox SET
    delivered_at = now() WHERE message_id = '...'` before the upgrade.
+   Do the same for a broker you no longer run, or use `encompute-control
+   resolve-revocation` after the upgrade: until then `/ready` lists the warning
+   `key_revocation_undelivered`.
+
+   0.3.6 made no message at all when the broker had no address, or its service
+   account was disabled, at the moment of the revocation. 0.3.7 cannot send
+   those either. List them, and revoke each key in the broker's own state:
+
+   ```sql
+   SELECT a.id, a.key_ref->>'broker' AS broker, a.key_ref->>'key_ref' AS key
+     FROM assets a
+    WHERE a.status = 'revoked' AND a.key_ref->>'broker' IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM outbox o
+                       WHERE o.envelope->'payload'->>'asset' = a.id);
+   ```
 4. Start 0.3.7. The first start applies the migration, anchors the audit chain
    as it stands, and records in the anchor the last event without a signature
    and its hash. It logs `audit_signing_started` and writes the audit event
@@ -1016,14 +1031,22 @@ Every refusal is ENC2605.
     `SELECT message_id, recipient, url, attempts, last_error FROM outbox WHERE
     delivered_at IS NULL` lists them). What waits is known from the signed audit
     events: each `key.revocation.sent` or `key.revocation.waiting` without a
-    `key.revocation.delivered` for the same message. If the list does not show
-    one, someone deleted it from the database. The log line
-    `key_revocation_held` means that a newer asset uses the same key, which the
-    message would destroy too. When the message cannot or must not be
+    `key.revocation.delivered` or `key.revocation.resolved` for the same message.
+    If the list does not show one, someone deleted it from the database. One with
+    an empty `url` was made while the key broker had no address or its service
+    account was disabled; it is sent once an active account has one. The log line
+    `key_revocation_held` says why a message is not sent: another asset uses the
+    same key, which the message would destroy too, or the address in the outbox
+    is not the one the broker had when the asset was revoked, so someone changed
+    it. When the message cannot or must not be
     delivered, revoke the old key in the broker's own state, then run
     `encompute-control resolve-revocation --operator NAME --message ID`. The
-    decision is recorded in the audit trail. A broker you retired for good stays
-    in this list until you disable its service account;
+    decision is recorded in the audit trail. Do the same for a broker you retired
+    for good: disabling its service account does not end the warning. A message
+    the command does not know was put into the table by someone else: look at
+    the row and remove it with SQL;
+  - `background_deliveries`: the thread that sends messages to key brokers has
+    not completed a round for five minutes;
   - `audit_events_suppressed`: the database did not store an audit event, and
     its operation was refused. Someone or something suppresses them. The
     warning stays until the next start, because nothing shows that the cause is
@@ -1033,7 +1056,8 @@ Every refusal is ENC2605.
   - `background_TASK`: this background task has failed for five minutes (the
     log line `background_error` gives the reason).
 
-  Requests are still answered in every state except `latched` and `database`.
+  Requests are still answered in every state except `latched`, `database` and
+  `enforcement`: without that check they fail.
   A load balancer that stops sending requests to a service that is not ready
   makes these alarms an outage: use `/live` there and alert on `/ready`, or
   accept that. Key brokers serve the same two paths, without `problems`.

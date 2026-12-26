@@ -136,6 +136,8 @@ pub struct Background {
     /// When no audit checkpoint was overdue last (or one was refused with an
     /// alarm).
     pub checkpoint: std::time::Instant,
+    /// The last whole round of message deliveries.
+    pub deliveries: std::time::Instant,
 }
 
 /// The background work is stuck when it has not got through for this long:
@@ -645,10 +647,21 @@ impl Control {
             ));
         }
         if !missing.is_empty() {
+            // An older database can also have undone a revocation: name it.
+            let plain = |what: &str, detail: String| {
+                Error::new(
+                    Code::PrivacyLedger,
+                    format!("; {what} STATE ROLLBACK: {detail}"),
+                )
+            };
+            let undone = check_negatives(&mut *c, &a, &|_| false, &plain, None)
+                .err()
+                .filter(|e| e.code == Code::PrivacyLedger)
+                .map_or_else(String::new, |e| e.message);
             return Err(rollback(
                 "AUDIT",
                 format!(
-                    "the anchor recorded audit event {} but the database's chain ends at {seq} or differs",
+                    "the anchor recorded audit event {} but the database's chain ends at {seq} or differs{undone}",
                     a.audit_seq
                 ),
             ));
@@ -733,30 +746,7 @@ impl Control {
                         format!("audit event {bad} is not signed by this control plane, but an earlier one is"),
                     ));
                 }
-                let said = t
-                    .query_opt(
-                        "SELECT 1 FROM audit_events WHERE seq > $1 AND action = 'audit.signing.started' LIMIT 1",
-                        &[&n],
-                    )
-                    .map_err(db_err)?;
-                if said.is_none() {
-                    audit::append(
-                        t,
-                        &self.signer,
-                        AuditDraft::new(
-                            &self.service_id,
-                            "startup",
-                            "audit.signing.started",
-                            "audit",
-                            "chain",
-                            Outcome::Succeeded,
-                        )
-                        .r#ref("unsigned_to", n.to_string())
-                        .r#ref("unsigned_root", root.clone())
-                        .r#ref("previously_anchored", anchored.to_string()),
-                    )?;
-                    self.note_waiting(t)?;
-                }
+                self.say_signing_started(t, n, &root, anchored)?;
                 // From the end of the chain just checked, whatever the
                 // database shows of it now.
                 let cp = audit::checkpoint_extending(
@@ -787,6 +777,42 @@ impl Control {
             .emit();
         // Looks at the events just written.
         self.watch_audit()
+    }
+
+    /// The first signed event after unsigned ones, unless it is there: it says
+    /// where they end, and the revocations that wait are named after it.
+    fn say_signing_started(
+        &self,
+        t: &mut postgres::Transaction<'_>,
+        unsigned_to: i64,
+        root: &str,
+        anchored: i64,
+    ) -> Result<()> {
+        let said = t
+            .query_opt(
+                "SELECT 1 FROM audit_events WHERE seq > $1 AND action = 'audit.signing.started' LIMIT 1",
+                &[&unsigned_to],
+            )
+            .map_err(db_err)?;
+        if said.is_some() {
+            return Ok(());
+        }
+        audit::append(
+            t,
+            &self.signer,
+            AuditDraft::new(
+                &self.service_id,
+                "startup",
+                "audit.signing.started",
+                "audit",
+                "chain",
+                Outcome::Succeeded,
+            )
+            .r#ref("unsigned_to", unsigned_to.to_string())
+            .r#ref("unsigned_root", root.to_owned())
+            .r#ref("previously_anchored", anchored.to_string()),
+        )?;
+        self.note_waiting(t)
     }
 
     /// What checks the audit events' signatures. An anchor without the
@@ -1024,6 +1050,15 @@ impl Control {
                     "audit chain: events up to {} carry no signature and stay marked as not individually signed",
                     terms.unsigned_to
                 ));
+            }
+            // A backup from before events were signed: signing begins anew.
+            if terms.unsigned_to > 0 {
+                self.say_signing_started(
+                    t,
+                    terms.unsigned_to,
+                    &terms.unsigned_root,
+                    a.audit_seq,
+                )?;
             }
             for (asset, cp, why) in &frozen {
                 let reason = format!("{why} {} (root {}); frozen by {operator}", cp.seq, cp.root);
@@ -2109,6 +2144,7 @@ impl Control {
             round: now,
             audit: now,
             checkpoint: now,
+            deliveries: now,
         });
         // Messages in a thread of their own: a key broker that does not
         // answer holds up no other work.
@@ -2172,6 +2208,13 @@ impl Control {
         let mut out = vec![];
         if self.undelivered.load(Relaxed) {
             out.push("key_revocation_undelivered".to_owned());
+        }
+        // They have a thread of their own; one that hangs fails nothing.
+        if self
+            .background()
+            .is_some_and(|b| b.deliveries.elapsed() > STALLED_AFTER)
+        {
+            out.push("background_deliveries".to_owned());
         }
         if self.suppressed.load(Relaxed) {
             out.push("audit_events_suppressed".to_owned());
@@ -2238,6 +2281,9 @@ impl Control {
     fn tick_deliveries(&self) {
         self.report("outbox", &|| self.deliver_outbox());
         self.report("undelivered", &|| self.measure_undelivered());
+        if let Some(b) = &mut *self.lock_background() {
+            b.deliveries = std::time::Instant::now();
+        }
     }
 
     /// One round of the other periodic work. A task that fails does not keep
@@ -2285,6 +2331,8 @@ impl Control {
             }
             r
         });
+        // Here too: deliveries that hang cannot say so themselves.
+        report("undelivered", &|| self.measure_undelivered());
         report("metrics", &|| self.measure());
         if let Some(b) = &mut *self.lock_background() {
             b.round = std::time::Instant::now();

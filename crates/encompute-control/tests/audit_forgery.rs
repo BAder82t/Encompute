@@ -887,6 +887,7 @@ fn a_stuck_background_check_makes_the_service_not_ready() {
             round,
             audit,
             checkpoint: std::time::Instant::now(),
+            deliveries: std::time::Instant::now(),
         });
     };
     set(long_ago, long_ago);
@@ -1142,6 +1143,7 @@ fn age_all(t: &T) -> std::time::Instant {
         round: at,
         audit: at,
         checkpoint: at,
+        deliveries: at,
     });
     at
 }

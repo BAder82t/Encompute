@@ -54,7 +54,10 @@ internally with AI assistance. No external review has been done.
   events (`key.revocation.sent`, `key.revocation.delivered`) say what waits, so
   a message deleted from the database is reported too, and a delivered one is
   not sent again. A revocation is held back, with the same warning, when a
-  newer active asset uses the same key. `encompute-control resolve-revocation`
+  newer active asset uses the same key, or when its address in the database
+  was changed. One made while the broker has no address waits for one, with
+  the same warning. Disabling the broker's service account does not end the
+  warning. `encompute-control resolve-revocation`
   records that an operator dealt with one in the key broker itself. All 0.3
   releases before 0.3.7 have this problem.
 - **A slow query on the audit events no longer blocks requests.** The check

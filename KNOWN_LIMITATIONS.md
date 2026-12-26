@@ -125,11 +125,29 @@ every form of database-administrator compromise:
   to the database can delete the message. The control plane then still knows,
   from its signed audit events, that the broker has not confirmed it, and
   warns after five minutes; it does not send the message again. It also holds
-  a revocation back, with the same warning, when a newer active asset uses the
-  same key, because a broker revokes every version of a key at once. In both
-  cases an operator revokes the key in the broker's own state
-  ([docs/deployment.md](docs/deployment.md)). At the first start of 0.3.7 the
-  list of waiting revocations comes from the database as it stands.
+  a revocation back, with the same warning, when its address in the outbox was
+  changed, or when a newer active asset uses the same key, because a broker
+  revokes every version of a key at once. In these cases an operator revokes
+  the key in the broker's own state
+  ([docs/deployment.md](docs/deployment.md)). At the first start of 0.3.7, and
+  after recovering a backup from before it, the list of waiting revocations
+  comes from the database as it stands.
+- **The control plane cannot tell who took a revocation.** It sends the message
+  to the address the key broker's service account has when the asset is
+  revoked, and any answer that is not an error counts as delivered. A broker
+  does not sign its answer, and its public key is a database row too. Someone
+  who can write to the database and changes that address before the revocation
+  receives the message instead of the broker, and nothing is reported. The
+  control plane refuses the asset all the same. To be certain, check the key
+  in the broker's own state.
+- **Someone who owns the database tables can lift the time limits within one
+  transaction.** Statements are limited to 30 seconds and waits for a lock to
+  10. A trigger can lift both for the transaction it runs in, so that one
+  operation takes as long as they choose, and others that need the same lock
+  fail after ten seconds. `/ready` names the background work that this holds
+  up after five minutes. They can also add a row to the outbox that raises
+  `key_revocation_undelivered`. `resolve-revocation` does not know such a
+  message; remove the row with SQL.
 - **A valid signature does not say that the operation took effect.** It says
   that the control plane wrote the event. An event is signed inside the
   transaction of its operation, so someone who can both write to the database

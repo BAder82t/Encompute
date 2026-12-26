@@ -554,3 +554,317 @@ fn a_message_whose_outcome_cannot_be_stored_does_not_stop_the_others() {
     let got: Vec<_> = n.received().into_iter().map(|(u, _)| u).collect();
     assert_eq!(got, ["http://good-a", "http://good-b"]);
 }
+
+/// The environment of `w`, its control plane stopped and started anew with
+/// network `n`.
+fn restarted(w: World0, n: &'static Net) -> World0 {
+    drop(w.t);
+    World0 {
+        t: start_with(&w.env0, n),
+        env0: w.env0,
+    }
+}
+
+/// Deliveries that hang fail nothing and cannot say so themselves: the other
+/// background work does, for them and for the revocation that waits.
+#[test]
+fn deliveries_that_hang_are_named() {
+    struct Hang(AtomicBool);
+    impl MessageTransport for &'static Hang {
+        fn send(&self, _: &str, _: &MessageEnvelope) -> encompute_ir::Result<()> {
+            self.0.store(true, SeqCst);
+            std::thread::sleep(Duration::from_secs(3600));
+            Ok(())
+        }
+    }
+    let Some((w, _)) = revoked_with_the_broker_down() else {
+        return;
+    };
+    let env0 = w.env0;
+    drop(w.t);
+    let hang: &'static Hang = Box::leak(Box::new(Hang(false.into())));
+    let mut t = env0.start().unwrap();
+    std::sync::Arc::get_mut(&mut t.control).unwrap().transport = Box::new(hang);
+    t.control.run_background();
+    let until = |what: &dyn Fn() -> bool| {
+        let began = Instant::now();
+        while !what() {
+            assert!(began.elapsed() < Duration::from_secs(60), "{:?}", ready(&t));
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    until(&|| hang.0.load(SeqCst));
+    assert_eq!(ready(&t), (200, json!({"ready": true})));
+    long_waiting(&t);
+    t.control
+        .background
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .deliveries = Instant::now()
+        .checked_sub(STALLED_AFTER + Duration::from_secs(1))
+        .unwrap();
+    until(&|| warnings(&t) == json!(["key_revocation_undelivered", "background_deliveries"]));
+}
+
+/// The address in the outbox changed: whoever answers there is not the key
+/// broker, so nothing is sent and the revocation still waits, until the
+/// address is the one the signed event says.
+#[test]
+fn a_revocation_is_not_sent_to_another_address() {
+    let Some((w, n)) = revoked_with_the_broker_down() else {
+        return;
+    };
+    n.up.store(true, SeqCst);
+    let w = restarted(w, n);
+    let moved = |to: &str| {
+        sql(&w.env0.url)
+            .execute("UPDATE outbox SET url = $1", &[&to])
+            .unwrap();
+    };
+    for other in ["http://good-other", ""] {
+        moved(other);
+        if other.is_empty() {
+            // Looked up instead, where another one is now.
+            sql(&w.env0.url)
+                .batch_execute("UPDATE service_accounts SET url = 'http://good-other' WHERE id = 'keybroker-modelco'")
+                .unwrap();
+        }
+        w.t.control.tick();
+        long_waiting(&w.t);
+        w.t.control.tick();
+        assert!(n.received().is_empty(), "{:?}", n.received());
+        assert_eq!(warnings(&w.t), json!(["key_revocation_undelivered"]));
+        assert!(events(&w.env0.url, "key.revocation.delivered").is_empty());
+    }
+    moved("http://kb.internal:8760");
+    w.t.control.tick();
+    assert_eq!(n.received().len(), 1);
+    assert_eq!(ready(&w.t), (200, json!({"ready": true})));
+}
+
+/// The broker has no address when its asset is revoked: the revocation is
+/// recorded as waiting and reported, and goes out once there is one.
+#[test]
+fn a_revocation_without_an_address_waits_for_one() {
+    for change in ["url = NULL", "status = 'disabled'"] {
+        let Some(w) = world() else { return };
+        let kb = ServiceSigner::from_seed("keybroker-modelco", &[21; 32]).unwrap();
+        w.t.ok(
+            &w.platform,
+            "POST",
+            "/v1/organizations/platform/service-accounts",
+            Some(json!({"id": "keybroker-modelco", "kind": "keybroker",
+                        "public_key": kb.public_key_hex(), "url": "http://kb.internal:8760"})),
+        );
+        let env0 = w.t.env0;
+        drop(w.t.control);
+        let n = Net::new(Duration::ZERO);
+        n.up.store(true, SeqCst);
+        let t = start_with(&env0, n);
+        let mut c = sql(&env0.url);
+        c.batch_execute(&format!(
+            "CREATE TABLE was AS SELECT * FROM service_accounts;
+             UPDATE service_accounts SET {change} WHERE id = 'keybroker-modelco'"
+        ))
+        .unwrap();
+        t.ok(
+            &w.b_owner,
+            "POST",
+            &format!("/v1/assets/{}/revoke", w.model_b),
+            None,
+        );
+        assert_eq!(events(&env0.url, "key.revocation.waiting").len(), 1);
+        t.control.tick();
+        long_waiting(&t);
+        t.control.tick();
+        assert!(n.received().is_empty());
+        assert_eq!(warnings(&t), json!(["key_revocation_undelivered"]));
+        if change.starts_with("status") {
+            // Disabled for good: it gets no message, but the key is still
+            // there until an operator says otherwise.
+            let id = events(&env0.url, "key.revocation.waiting").pop().unwrap();
+            t.control.resolve_revocation("op", &id).unwrap();
+            t.control.tick();
+        } else {
+            c.batch_execute(
+                "UPDATE service_accounts s SET url = was.url FROM was WHERE was.id = s.id",
+            )
+            .unwrap();
+            t.control.tick();
+            assert_eq!(n.received().len(), 1);
+            assert_eq!(n.received()[0].0, "http://kb.internal:8760");
+        }
+        assert_eq!(ready(&t), (200, json!({"ready": true})));
+    }
+}
+
+/// The event that says a revocation waits is anchored with the revocation:
+/// cut off the end of the chain while the service is stopped, it is missed.
+#[test]
+fn a_waiting_revocation_cut_off_while_stopped_stops_the_start() {
+    let Some((w, _)) = revoked_with_the_broker_down() else {
+        return;
+    };
+    let mut c = sql(&w.env0.url);
+    let sent: i64 = c
+        .query_one(
+            "SELECT seq FROM audit_events WHERE action = 'key.revocation.sent'",
+            &[],
+        )
+        .unwrap()
+        .get(0);
+    assert!(w.t.control.anchor.snapshot().audit_seq >= sent);
+    drop(w.t);
+    c.batch_execute(&format!(
+        "DELETE FROM outbox; DELETE FROM audit_events WHERE seq >= {sent};
+         UPDATE audit_head SET seq = {0}, hash = (SELECT hash FROM audit_events WHERE seq = {0})",
+        sent - 1
+    ))
+    .unwrap();
+    assert!(w.env0.start().is_err());
+}
+
+/// A recovery applies an old revocation again. The key was replaced long
+/// since, and another active asset uses the new one: it is not destroyed.
+#[test]
+fn a_recovery_does_not_destroy_the_key_of_a_newer_asset() {
+    let Some((w, n)) = revoked_with_the_broker_down() else {
+        return;
+    };
+    n.up.store(true, SeqCst);
+    let w = restarted(w, n);
+    w.t.control.tick();
+    assert_eq!(n.received().len(), 1);
+    let mut c = sql(&w.env0.url);
+    c.batch_execute(
+        "INSERT INTO assets (id, organization_id, kind, name, digest, policy, lineage_root, key_ref, status, created_by, created_at)
+           SELECT 'ast_newer', organization_id, kind, 'newer', digest, policy, 'ast_newer', key_ref, 'active', created_by, now() - interval '1 hour'
+             FROM assets WHERE status = 'revoked'",
+    )
+    .unwrap();
+    let env0 = w.env0;
+    drop(w.t);
+    c.batch_execute(
+        "UPDATE assets SET status = 'active', revoked_at = NULL WHERE status = 'revoked'",
+    )
+    .unwrap();
+    assert!(env0.start().is_err());
+    run_recovery(&env0);
+    let t = start_with(&env0, n);
+    t.control.tick();
+    long_waiting(&t);
+    t.control.tick();
+    assert_eq!(n.received().len(), 1, "the newer key was destroyed");
+    assert_eq!(warnings(&t), json!(["key_revocation_undelivered"]));
+}
+
+/// A backup from before events were signed, recovered: signing begins anew,
+/// and what the outbox says of the time before it is not believed later.
+#[test]
+fn a_recovery_of_an_old_backup_names_what_waits() {
+    for delivered in [true, false] {
+        let Some((w, n)) = revoked_with_the_broker_down() else {
+            return;
+        };
+        let w = if delivered {
+            n.up.store(true, SeqCst);
+            let w = restarted(w, n);
+            w.t.control.tick();
+            assert_eq!(n.received().len(), 1);
+            w
+        } else {
+            w
+        };
+        let env0 = w.env0;
+        drop(w.t);
+        // As 0.3.6 leaves it.
+        sql(&env0.url)
+            .batch_execute(
+                "ALTER TABLE audit_events DROP COLUMN signature CASCADE;
+                 ALTER TABLE audit_events DROP CONSTRAINT IF EXISTS audit_events_signed;
+                 DELETE FROM schema_migrations WHERE version = 5",
+            )
+            .unwrap();
+        let signer = ServiceSigner::from_seed("control-plane", &env0.seed).unwrap();
+        let store = encompute_control::anchor::DirAnchor::new(env0.anchor_dir.clone()).unwrap();
+        let (a, _) = encompute_control::anchor::Anchor::open(Box::new(store), &signer).unwrap();
+        a.update(&signer, |a| {
+            a.audit_unsigned_to = None;
+            a.audit_unsigned_root = None;
+        })
+        .unwrap();
+        let backup = format!("old_backup_{}_{delivered}", std::process::id());
+        backup_database(&env0.url, &backup);
+        let last = {
+            let r = sql(&env0.url)
+                .query_one("SELECT seq, hash FROM audit_head", &[])
+                .unwrap();
+            (r.get(0), r.get(1))
+        };
+        let t = env0.start().unwrap();
+        t.control.checkpoint_audit().unwrap();
+        drop(t);
+        restore_database(&backup, &env0.url);
+        encompute_control::db::Db::connect(&env0.url)
+            .unwrap()
+            .migrate()
+            .unwrap();
+        try_recovery_with(&env0, Some(&last)).unwrap();
+        assert_eq!(
+            events(&env0.url, "key.revocation.waiting").len(),
+            usize::from(!delivered)
+        );
+        let before = n.received().len();
+        sql(&env0.url)
+            .batch_execute(if delivered {
+                "UPDATE outbox SET delivered_at = NULL"
+            } else {
+                "DELETE FROM outbox"
+            })
+            .unwrap();
+        n.up.store(true, SeqCst);
+        let t = start_with(&env0, n);
+        t.control.tick();
+        long_waiting(&t);
+        t.control.tick();
+        assert_eq!(n.received().len(), before, "sent again");
+        let missing = !delivered;
+        assert_eq!(
+            ready(&t).1.get("warnings").is_some(),
+            missing,
+            "{:?}",
+            ready(&t)
+        );
+    }
+}
+
+/// The database cannot store that a broker took a revocation: stored as soon
+/// as it can be, and the message is not sent twice.
+#[test]
+fn a_delivery_is_recorded_once_the_database_can() {
+    let Some((w, n)) = revoked_with_the_broker_down() else {
+        return;
+    };
+    n.up.store(true, SeqCst);
+    let w = restarted(w, n);
+    let mut c = sql(&w.env0.url);
+    c.batch_execute(
+        "CREATE FUNCTION r() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no'; END $$;
+         CREATE TRIGGER r BEFORE UPDATE ON outbox FOR EACH ROW EXECUTE FUNCTION r()",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        assert!(w.t.control.deliver_outbox().is_err());
+    }
+    assert!(events(&w.env0.url, "key.revocation.delivered").is_empty());
+    c.batch_execute("DROP TRIGGER r ON outbox").unwrap();
+    w.t.control.tick();
+    assert_eq!(events(&w.env0.url, "key.revocation.delivered").len(), 1);
+    long_waiting(&w.t);
+    let w = restarted(w, n);
+    w.t.control.tick();
+    assert_eq!(ready(&w.t), (200, json!({"ready": true})));
+    assert_eq!(n.received().len(), 1);
+}
