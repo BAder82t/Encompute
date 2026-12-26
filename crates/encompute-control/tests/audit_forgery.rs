@@ -1258,6 +1258,31 @@ fn checkpoints_cannot_be_stopped_quietly() {
     assert_eq!(ready(&w.t), 200);
 }
 
+/// So does an anchor that cannot be written: that is no rollback that raised
+/// an alarm of its own.
+#[cfg(unix)]
+#[test]
+fn an_anchor_that_cannot_be_written_shows_in_ready() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(w) = world() else { return };
+    w.t.control.tick();
+    let mode = |m| {
+        let dir = &w.t.env0.anchor_dir;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o555);
+    for i in 0..8 {
+        write(&w.t, &format!("n{i}"));
+    }
+    let old = age_all(&w.t);
+    w.t.control.tick();
+    let (at, answer) = (w.t.control.background().unwrap().checkpoint, ready(&w.t));
+    mode(0o755);
+    assert_eq!((at, answer), (old, 503));
+    w.t.control.tick();
+    assert_eq!(ready(&w.t), 200);
+}
+
 /// An event from before the upgrade that is served changed is marked: its
 /// hash no longer fits.
 #[test]

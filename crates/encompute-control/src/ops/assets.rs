@@ -535,6 +535,10 @@ impl Control {
     pub fn revoke_asset(&self, ctx: &Ctx, id: &str) -> Result<Value> {
         let mut waits = None;
         let mut again = false;
+        // Another process may have registered it a moment ago.
+        if !self.revocations().registered(id) {
+            self.read_new_events(id)?;
+        }
         let r = self.db.tx(|t| {
             (waits, again) = (None, false);
             revalidate(t, &ctx.principal, &Authority::principal())?;

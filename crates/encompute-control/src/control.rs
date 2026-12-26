@@ -207,6 +207,12 @@ pub fn runtime_rollback(what: &str, detail: impl std::fmt::Display) -> Error {
     )
 }
 
+/// Whether `e` says that a rollback was found, and not that the anchor's store
+/// failed, which has the same code.
+fn is_rollback(e: &Error) -> bool {
+    e.code == Code::PrivacyLedger && e.message.contains("STATE ROLLBACK")
+}
+
 /// Which audit events a recovery keeps without a valid signature.
 struct AuditTerms {
     /// The last event written before events were signed, and its hash.
@@ -999,6 +1005,26 @@ impl Control {
             }
             None => Ok(()),
         }
+    }
+
+    /// Looks at the newest events now, for an asset in the database whose
+    /// registration none of those read so far mentions. What it finds wrong is
+    /// said like in the background, and does not stop the caller.
+    pub(crate) fn read_new_events(&self, asset: &str) -> Result<()> {
+        let known = self
+            .db
+            .conn()?
+            .query_opt("SELECT 1 FROM assets WHERE id = $1", &[&asset])
+            .map_err(db_err)?;
+        if known.is_none() {
+            return Ok(());
+        }
+        if let Err(e) = self.watch_audit() {
+            if e.code == Code::TrustEvidence {
+                self.rollback_alarm("audit", &e.message);
+            }
+        }
+        Ok(())
     }
 
     /// One step of the check that goes over the whole chain again while the
@@ -2559,11 +2585,9 @@ impl Control {
         });
         report("checkpoint", &|| {
             let r = self.maybe_checkpoint();
-            // A rollback found raised the alarm; any other failure leaves
-            // the newest events unanchored.
-            if r.as_ref()
-                .map_or_else(|e| e.code == Code::PrivacyLedger, |()| true)
-            {
+            // A rollback found raised the alarm; any other failure, also of
+            // the anchor's store, leaves the newest events unanchored.
+            if r.as_ref().map_or_else(is_rollback, |()| true) {
                 if let Some(b) = &mut *self.lock_background() {
                     b.checkpoint = std::time::Instant::now();
                 }

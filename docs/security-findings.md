@@ -865,8 +865,8 @@ It is not an independent audit.
   audit events, not from the outbox, so a message deleted there is still
   reported and a delivered one is not sent again. One whose key another active
   asset uses is held back, because a broker revokes every version of a key.
-  Messages that are held back are looked at after the others, so that no number
-  of them keeps one that can be sent from being sent.
+  Messages that did not get through take turns with the others, so that no
+  number of them keeps one that can be sent from being sent.
 - Found by an AI-assisted internal review of the 0.3.7 candidate.
 - Residual: a broker is still not told while it is down, and a message deleted
   from the database is reported but not sent again. The key can be revoked in

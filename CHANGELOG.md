@@ -81,11 +81,14 @@ internally with AI assistance. No external review has been done.
   work.** Each of its messages used to cost a timeout of 30 seconds, one after
   another. A message in the outbox that cannot be read no longer stops the
   others either.
-- **Two control planes that share an anchor file no longer damage it.** When an
-  old process still ran while a new one started, both could write the file at
-  once: it could become unreadable, which stops the control plane, or lose an
-  update. The file is now locked while it is written. An anchor kept in OpenBao
-  is not affected. 0.3.6 has this problem.
+- **Two control planes no longer write into the same temporary anchor file.**
+  When an old process still ran while a new one started, the anchor file could
+  become unreadable, which stops the control plane. Both have to be 0.3.7 for
+  this, and one at a time is still the only supported way to run them. An anchor
+  kept in OpenBao is not affected. 0.3.6 has this problem.
+- **A state anchor that cannot be written makes `/ready` answer 503** after five
+  minutes, as the documentation said. An error of the anchor's store was taken
+  for a rollback that had raised its own alarm.
 - **A lock held in the database fails an operation after ten seconds,** and a
   slow statement after 30, instead of blocking it for as long as they last.
 - **`encompute audit list` escapes control characters** and prints the

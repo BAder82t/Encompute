@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 const REVOKED: &str = "asset.revoked";
 
 /// Brokers that are down (after `delay`) until `up`; one whose URL says
-/// "good" never is.
+/// "good" never is. They refuse a key whose name begins with "bad".
 struct Net {
     delay: Duration,
     up: AtomicBool,
@@ -41,7 +41,8 @@ impl Net {
 
 impl MessageTransport for &'static Net {
     fn send(&self, url: &str, m: &MessageEnvelope) -> encompute_ir::Result<()> {
-        if self.up.load(SeqCst) || url.contains("good") {
+        let key = m.payload["key_ref"].as_str().unwrap_or("");
+        if (self.up.load(SeqCst) || url.contains("good")) && !key.starts_with("bad") {
             self.got.lock().unwrap().push((url.into(), m.clone()));
             return Ok(());
         }
@@ -1951,23 +1952,8 @@ fn held_messages_do_not_keep_others_from_the_broker() {
     let Some((w, n)) = with_the_broker_up() else {
         return;
     };
-    let ids: Vec<String> = (0..=100)
-        .map(|i| {
-            let v = w.t.ok(
-                &w.b_owner,
-                "POST",
-                "/v1/assets",
-                Some(json!({"organization": "modelco", "kind": "model", "name": format!("part-{i}"),
-                            "digest": format!("{i:064x}"),
-                            "key_ref": {"broker": "keybroker-modelco", "provider": "openbao-transit",
-                                        "key_ref": "shared", "key_version": 1}})),
-            );
-            v["id"].as_str().unwrap().to_owned()
-        })
-        .collect();
-    let revoke_one = |id: &str| {
-        w.t.ok(&w.b_owner, "POST", &format!("/v1/assets/{id}/revoke"), None);
-    };
+    let ids: Vec<String> = (0..=100).map(|i| with_key(&w, i, "shared")).collect();
+    let revoke_one = |id: &str| revoke_at(&w.t, &w, id);
     for id in &ids[1..] {
         revoke_one(id);
     }
@@ -2043,4 +2029,99 @@ fn an_asset_revoked_by_its_row_only_is_named() {
     w.t.control.unrecorded_waited();
     w.t.control.tick();
     assert_eq!(w.t.control.unrecorded_named(), [other]);
+}
+
+/// Model number `i`, registered with the key `key`.
+fn with_key(w: &World, i: usize, key: &str) -> String {
+    let v = w.t.ok(
+        &w.b_owner,
+        "POST",
+        "/v1/assets",
+        Some(
+            json!({"organization": "modelco", "kind": "model", "name": format!("part-{i}"),
+                    "digest": format!("{i:064x}"),
+                    "key_ref": {"broker": "keybroker-modelco", "provider": "openbao-transit",
+                                "key_ref": key, "key_version": 1}}),
+        ),
+    );
+    v["id"].as_str().unwrap().to_owned()
+}
+
+/// The owner revokes `id` through the control plane `t`.
+fn revoke_at(t: &T, w: &World, id: &str) {
+    t.ok(&w.b_owner, "POST", &format!("/v1/assets/{id}/revoke"), None);
+}
+
+/// However many messages were damaged in the database, a sound one arrives.
+#[test]
+fn damaged_messages_do_not_keep_others_from_the_broker() {
+    for what in ["{payload,key_version}", "{message_id}"] {
+        let Some((w, n)) = with_the_broker_up() else {
+            return;
+        };
+        n.up.store(false, SeqCst);
+        for i in 0..100 {
+            let id = with_key(&w, i, &format!("k-{i}"));
+            revoke_at(&w.t, &w, &id);
+        }
+        sql(&w.t.env0.url)
+            .execute(
+                "UPDATE outbox SET envelope = jsonb_set(envelope, $1::text::text[], '7'), attempts = -1",
+                &[&what],
+            )
+            .unwrap();
+        let w = stopped(w, n, |_| ());
+        n.up.store(true, SeqCst);
+        revoke(&w);
+        for _ in 0..3 {
+            w.t.control.tick();
+        }
+        assert_eq!(n.received().len(), 1, "{what}");
+    }
+}
+
+/// A message that was held back can be sent now. Messages that the broker
+/// refuses, however many another process queued meanwhile, do not keep it back.
+#[test]
+fn refused_messages_do_not_keep_others_from_the_broker() {
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    let p2 = start_with(&w.t.env0, Net::new(Duration::ZERO));
+    let keep = with_key(&w, 1000, "shared");
+    let old = with_key(&w, 1001, "shared");
+    revoke_at(&w.t, &w, &old);
+    w.t.control.tick();
+    assert_eq!(n.received().len(), 0);
+    let bad: Vec<String> = (0..150)
+        .map(|i| with_key(&w, i, &format!("bad-{i}")))
+        .collect();
+    p2.control.tick();
+    for id in &bad {
+        revoke_at(&p2, &w, id);
+    }
+    revoke_at(&p2, &w, &keep);
+    for _ in 0..3 {
+        w.t.control.tick();
+    }
+    assert!(n
+        .received()
+        .iter()
+        .any(|(_, m)| m.payload["asset"] == json!(old)));
+}
+
+/// Registered through one control plane, revoked at once through another (an
+/// old one that still runs while a new one starts): the broker is told.
+#[test]
+fn an_asset_registered_by_another_process_is_revoked_in_full() {
+    let Some((w, _)) = with_the_broker_up() else {
+        return;
+    };
+    let n = Net::new(Duration::ZERO);
+    n.up.store(true, SeqCst);
+    let p2 = start_with(&w.t.env0, n);
+    let id = with_key(&w, 1, "new");
+    revoke_at(&p2, &w, &id);
+    p2.control.tick();
+    assert_eq!(n.received().len(), 1);
 }

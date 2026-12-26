@@ -19,7 +19,8 @@ use crate::log::LogLine;
 /// the next one (a send under way is finished, 30 s at most): the other
 /// background work waits meanwhile.
 const ROUND: Duration = Duration::from_secs(30);
-/// The messages one round reads for each recipient.
+/// The messages one round reads for each recipient: as many of those not
+/// looked at yet, and of the others.
 const PER_RECIPIENT: i64 = 100;
 /// The longest pause before a recipient that keeps failing is tried again.
 const LONGEST_PAUSE: Duration = Duration::from_secs(60);
@@ -41,16 +42,16 @@ pub struct Deliveries {
     /// What a recipient took, by outbox row, until the database has stored
     /// that it did.
     unrecorded: BTreeMap<String, Taken>,
-    /// The revocations that wait and were passed over, not sent.
-    passed: BTreeMap<String, Passed>,
+    /// The revocations that wait and were looked at, but did not get through.
+    looked: BTreeMap<String, Looked>,
 }
 
-/// A message that was passed over.
-struct Passed {
+/// A message that did not get through.
+struct Looked {
     /// When it was last looked at: the next round looks at the others first,
     /// so that no number of them keeps one that can be sent from being read.
-    looked: Instant,
-    /// Why, and when the log last said so.
+    at: Instant,
+    /// Why it was passed over, if it was, and when the log last said so.
     why: String,
     said: Instant,
 }
@@ -124,42 +125,50 @@ impl Deliveries {
         self.recipients
             .insert(url.to_owned(), (n, Instant::now() + pause(n)));
         *self.messages.entry(message.to_owned()).or_default() += 1;
+        self.looked_at(message);
     }
 
     fn sent(&mut self, url: &str, message: &str) {
         self.recipients.remove(url);
         self.messages.remove(message);
-        self.passed.remove(message);
+        self.looked.remove(message);
+    }
+
+    /// Notes that a message was looked at and did not get through.
+    fn looked_at(&mut self, message: &str) -> &mut Looked {
+        let t = Instant::now();
+        let l = self
+            .looked
+            .entry(message.to_owned())
+            .or_insert_with(|| Looked {
+                at: t,
+                why: String::new(),
+                said: t,
+            });
+        l.at = t;
+        l
     }
 
     /// Notes that a message was passed over; whether the log is to say so.
     fn passed_over(&mut self, message: &str, why: &str) -> bool {
-        let t = Instant::now();
-        let p = self.passed.entry(message.to_owned());
-        let first = matches!(p, std::collections::btree_map::Entry::Vacant(_));
-        let p = p.or_insert_with(|| Passed {
-            looked: t,
-            why: why.to_owned(),
-            said: t,
-        });
-        p.looked = t;
-        let say = first || p.why != why || t.duration_since(p.said) > SAY_AGAIN;
+        let l = self.looked_at(message);
+        let say = l.why != why || l.at.duration_since(l.said) > SAY_AGAIN;
         if say {
-            p.why = why.to_owned();
-            p.said = t;
+            l.why = why.to_owned();
+            l.said = l.at;
         }
         say
     }
 
-    /// The messages passed over, the one looked at longest ago first; only
-    /// those that still wait are kept.
-    fn passed_in_order(&mut self, waiting: &[String]) -> Vec<String> {
-        self.passed
+    /// The messages looked at, the one longest ago first; only those that
+    /// still wait are kept.
+    fn looked_in_order(&mut self, waiting: &[String]) -> Vec<String> {
+        self.looked
             .retain(|id, _| waiting.binary_search(id).is_ok());
         let mut ids: Vec<(Instant, String)> = self
-            .passed
+            .looked
             .iter()
-            .map(|(id, p)| (p.looked, id.clone()))
+            .map(|(id, l)| (l.at, id.clone()))
             .collect();
         ids.sort();
         ids.into_iter().map(|(_, id)| id).collect()
@@ -306,6 +315,11 @@ impl Revocations {
         }
     }
 
+    /// Whether an event read so far says that `asset` was registered.
+    pub(crate) fn registered(&self, asset: &str) -> bool {
+        self.keys.contains_key(asset)
+    }
+
     /// Whether a recovery lost events, at any time.
     pub(crate) fn has_gap(&self) -> bool {
         self.gap
@@ -434,15 +448,16 @@ impl Control {
         // A broker whose address was not known when the asset was revoked: the
         // one it has now.
         let waiting: Vec<String> = self.revocations().waiting.keys().cloned().collect();
-        let passed = self.deliveries().passed_in_order(&waiting);
+        let looked = self.deliveries().looked_in_order(&waiting);
         let rows = self
             .db
             .conn()?
             .query(
                 "SELECT message_id, url, envelope FROM (
                      SELECT message_id, to_url AS url, envelope, attempts, created_at,
-                            row_number() OVER (PARTITION BY to_url
-                                ORDER BY message_id = ANY($2) DESC, p.at NULLS FIRST,
+                            p.at IS NULL AS new,
+                            row_number() OVER (PARTITION BY to_url, p.at IS NULL
+                                ORDER BY message_id = ANY($2) DESC, p.at,
                                          attempts, created_at) AS n
                        FROM (SELECT x.*, CASE WHEN x.url <> '' THEN x.url ELSE
                                  (SELECT s.url FROM service_accounts s
@@ -455,11 +470,15 @@ impl Control {
                        LEFT JOIN unnest($3::text[]) WITH ORDINALITY AS p (id, at)
                          ON p.id = y.message_id
                       WHERE to_url IS NOT NULL) o
-                  WHERE n <= $1 ORDER BY attempts, created_at",
-                &[&PER_RECIPIENT, &waiting, &passed],
+                  WHERE n <= $1
+                  ORDER BY min(attempts) OVER (PARTITION BY url),
+                           min(created_at) OVER (PARTITION BY url), url, new, n",
+                &[&PER_RECIPIENT, &waiting, &looked],
             )
             .map_err(db_err)?;
-        // By recipient, the one with the least tried and oldest message first.
+        // The recipient with the least tried and oldest message first. For
+        // each: those passed over before (which takes no time, or
+        // they can be sent now), then the new ones, then those that failed.
         let mut order: Vec<(String, Vec<(String, MessageEnvelope)>)> = vec![];
         for r in &rows {
             let (Ok(id), Ok(url), Ok(envelope)) = (
@@ -472,6 +491,7 @@ impl Control {
             };
             let Ok(m) = serde_json::from_value::<MessageEnvelope>(envelope) else {
                 problem = Some(unread(&format!("message {id}")));
+                self.deliveries().looked_at(&id);
                 continue;
             };
             match order.iter_mut().find(|(u, _)| *u == url) {
@@ -481,8 +501,7 @@ impl Control {
         }
         {
             let mut d = self.deliveries();
-            d.messages
-                .retain(|id, _| order.iter().any(|(_, ms)| ms.iter().any(|(x, _)| x == id)));
+            d.messages.retain(|id, _| waiting.binary_search(id).is_ok());
             order.sort_by_key(|(url, _)| d.failures(url));
             for (_, messages) in &mut order {
                 messages.sort_by_key(|(id, _)| d.messages.get(id).copied().unwrap_or(0));
@@ -528,10 +547,12 @@ impl Control {
             return Ok(None);
         }
         let passed = |why: &str| {
-            LogLine::new(&self.service_id, "outbox_passed_over")
-                .id("message", Some(id))
-                .field("error", why)
-                .emit();
+            if self.deliveries().passed_over(id, why) {
+                LogLine::new(&self.service_id, "outbox_passed_over")
+                    .id("message", Some(id))
+                    .field("error", why)
+                    .emit();
+            }
             Ok(None)
         };
         // Said once an hour: a held message may wait for long.
@@ -571,6 +592,7 @@ impl Control {
             // it: a restored database cannot then un-revoke an asset whose
             // key the broker already destroyed without it being noticed.
             if !anchored.contains(asset) {
+                self.deliveries().looked_at(id);
                 return Ok(None);
             }
             let known = self.revocations().waiting.get(&m.message_id).cloned();
