@@ -149,9 +149,8 @@ fn a_control_plane_coordinator_needs_every_budgeted_mapping_before_the_round() {
         ],
     ];
     for (i, mapping) in cases.iter().enumerate() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        // Not one that a test running in parallel listens on.
+        let port = free_port();
         let listen = format!("127.0.0.1:{port}");
         let (ledger, out, receipt) = (
             p(&format!("ledger-{i}")),
