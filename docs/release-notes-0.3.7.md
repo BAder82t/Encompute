@@ -1,9 +1,9 @@
 # Encompute 0.3.7: release notes
 
-A security patch for the control plane of the stable 0.3 line. It fixes one
-problem: someone who can write the control plane's database could add false
-events to the audit trail, and the control plane then signed them
-(ENC-SF-2026-416). The changes were reviewed by the maintainers with AI
+A security patch for the control plane of the stable 0.3 line. It fixes three
+ways in which someone who can write the control plane's database could
+mislead those who rely on the audit trail (ENC-SF-2026-416). The main one:
+they could add false events, and the control plane then signed them. The changes were reviewed by the maintainers with AI
 assistance. This is an internal review. No external review has been done.
 
 **Unlike earlier 0.3.x patches, this one changes the database schema and the
@@ -12,8 +12,9 @@ state anchor.** 0.3.6 and earlier refuse both after the upgrade. Read
 
 ## Who should upgrade
 
-Everyone who runs `encompute-control`. If you use only the CLI, the Python
-package or an evaluator without a control plane, 0.3.7 fixes nothing for you.
+Everyone who runs `encompute-control`, and everyone who reads its audit trail
+with `encompute audit list`. If you use the CLI, the Python package or an
+evaluator without a control plane, 0.3.7 fixes nothing for you.
 
 ## The problem
 
@@ -35,6 +36,17 @@ read it as a genuine event.
 - Affected: 0.3.0-rc.1 to 0.3.6. The attack was run against 0.3.6; the others
   were judged by reading their code.
 
+Two smaller problems need the same access. Both were run against 0.3.6;
+earlier versions were not tested:
+
+- **A damaged event silenced the background check.** An audit event that could
+  not be read stopped the check without an alarm. One with a missing value
+  ended the background thread, and with it the scheduling of jobs, messages to
+  key brokers and new checkpoints, while `/ready` still answered 200.
+- **Database text could fake a line of `encompute audit list`.** The command
+  printed control characters as they were, so a line break in a field could
+  look like another event.
+
 ## What changed
 
 - **Every audit event is signed when it is written,** by the control plane's
@@ -44,12 +56,21 @@ read it as a genuine event.
   start-up, at every checkpoint, by the background check (about every two
   seconds) and by `recover`. None of them signs an existing event to repair it.
 - **Audit answers show it.** Each event of `GET /v1/audit` has a
-  `signature_status`: `valid`, `not_individually_signed` or `invalid`.
-  `encompute audit list` marks the last two.
+  `signature_status`: `valid`, `not_individually_signed`, `signature_lost`
+  (destroyed, and kept by an operator's recovery because the anchor or a signed
+  checkpoint covers the event) or `invalid`. `encompute audit list` prints it
+  in the first column, for every status but `valid`, and escapes control
+  characters. Scripts that split its lines by column have to be adapted.
 - **Missing and changed events are noticed while the service runs.** The
   process remembers every event it wrote until it has found it in the chain,
   and goes over the whole chain again about once a minute (longer for a large
   trail). An operation whose event the database does not store is refused.
+- **The background checks cannot be stopped quietly.** An event that cannot be
+  read counts as a changed one and raises the alarm. The checks have time
+  limits, a failing task no longer stops the others, and `/ready` answers 503
+  when the background work or the audit checks have come to no result for five
+  minutes. Two new metrics show their age:
+  `encompute_background_age_seconds` and `encompute_audit_check_age_seconds`.
 - **The events from before the upgrade are fixed in the anchor,** by the
   position and hash of the last one. Recovery refuses a database in which they
   were changed.
@@ -87,6 +108,10 @@ step 1, together. Everything recorded since then is lost.
 - **A change to an event already checked is found late:** when the next pass
   over the chain reaches it, about a minute for a small trail and about seven
   for a million events.
+- **Someone who owns the database tables can always hide data or stop the
+  service.** They can also hide an event from the query that serves auditors
+  only, which raises no alarm. What they cannot do is add an event that passes
+  as genuine.
 - **A valid signature says that the control plane wrote the event,** not that
   its operation took effect.
 - The other limits are in [KNOWN_LIMITATIONS.md](../KNOWN_LIMITATIONS.md).
