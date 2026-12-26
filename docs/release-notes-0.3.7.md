@@ -112,9 +112,11 @@ asset's release policy.
   others. After five minutes the control plane logs
   `key_revocation_undelivered`, also when someone deleted the message from the
   database, when the broker has no address, and when its service account was
-  disabled. A message recorded as delivered is not sent again. One whose key a
-  newer active asset uses, or whose address in the database was changed, is
-  held back for an operator to look at.
+  disabled. A message recorded as delivered is not sent again. One is
+  held back for an operator to look at when a newer active asset uses its key,
+  when its address in the database was changed, or when the asset no longer
+  shows the key it was registered with. For assets registered from 0.3.7 on,
+  the key is compared with the signed event of the registration.
   `encompute-control resolve-revocation` records that an operator dealt with
   one in the broker itself.
 - **The chain is read under a time limit and without the lock that requests
@@ -199,7 +201,9 @@ step 1, together. Everything recorded since then is lost.
   the message arrives. Someone who can write the database can delete the
   message: that is reported, but it is not sent again. If they change the
   broker's registered address before the asset is revoked, the message goes
-  there and counts as delivered, and nothing reports it. To be certain, revoke
+  there and counts as delivered, and nothing reports it. For an asset
+  registered before 0.3.7, neither does anything report that the name of its key
+  was changed in the database. To be certain, revoke
   the key in the broker's own state with
   `encompute keys broker revoke --asset ASSET`.
 - **A valid signature says that the control plane wrote the event,** not that
