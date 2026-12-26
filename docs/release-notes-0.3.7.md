@@ -1,10 +1,11 @@
 # Encompute 0.3.7: release notes
 
 A security patch for the control plane of the stable 0.3 line
-(ENC-SF-2026-416 and ENC-SF-2026-417). Someone who can write the control
+(ENC-SF-2026-416, ENC-SF-2026-417 and ENC-SF-2026-418). Someone who can write the control
 plane's database could add false events to the audit trail, and the control
 plane then signed them. They could also stop its background work, or hold up
-requests, without an alarm. Separately, and without any attacker, a key broker
+requests, without an alarm, or trick an operator's recovery into having a key
+destroyed. Separately, and without any attacker, a key broker
 that was down for a few minutes never received a key revocation. The changes
 were reviewed by the maintainers with AI assistance. This is an internal
 review. No external review has been done.
@@ -84,6 +85,26 @@ asset's release policy.
   have already revoked such a key by hand and replaced it, read step 3 of the
   upgrade first:** a broker revokes every version of a key at once.
 
+## Key revocations nobody made (ENC-SF-2026-418)
+
+Someone who can write to the control plane's database could mark an asset as
+revoked and, a few seconds later, as active again. The state anchor had taken
+the revocation over by then, so the next start was refused and named
+`encompute-control recover`. When an operator ran it, the control plane sent the
+asset's key broker a signed revocation, although no owner had asked for one. A
+broker that takes it revokes every version of the key for good.
+
+- The attacker needs write access to the control plane's PostgreSQL database.
+  Nothing is sent unless an operator runs `recover`.
+- Affected: 0.3.0-rc.4 to 0.3.6. This was run against 0.3.6 up to the message
+  the broker is sent; the other versions, and what the broker does with it, were
+  judged by reading their code.
+- **Before you run `recover` on 0.3.6,** look at the assets it is about to
+  revoke. If the audit trail has no `asset.revoked` event for one, ask its owner
+  first.
+- 0.3.7 keeps such an asset unusable and names it, but tells no key broker. An
+  owner who did revoke it revokes it again.
+
 ## What changed
 
 - **Every audit event is signed when it is written,** by the control plane's
@@ -113,15 +134,21 @@ asset's release policy.
   `key_revocation_undelivered`, also when someone deleted the message from the
   database, when the broker has no address, and when its service account was
   disabled. A message recorded as delivered is not sent again. One is
-  held back for an operator to look at when a newer active asset uses its key,
+  held back for an operator to look at when another active asset uses its key,
   when its address in the database was changed, or when the asset no longer
   shows the key it was registered with. For assets registered from 0.3.7 on,
   the key is compared with the signed event of the registration; for older
   ones, only whether they had a key. A recovery that lost the event of a
   waiting revocation applies the revocation again, or names the asset if it was
-  revoked before 0.3.7.
+  revoked before 0.3.7 or is no longer in the database. The key is then left to
+  an operator, because the lost events may say that it was replaced.
   `encompute-control resolve-revocation` records that an operator dealt with
   one in the broker itself.
+- **Revoking one of two active assets that use the same key no longer revokes
+  the key.** A broker revokes every version of a key at once, so the message
+  waits until the other asset is revoked too, or an operator has dealt with it.
+  The control plane refuses the revoked asset at once, and the warning is raised
+  after five minutes. 0.3.6 sent the message.
 - **The chain is read under a time limit and without the lock that requests
   need.** With the same slow view, a request that writes waited at most five
   seconds in our test. An operation fails when it waits for a lock in the
@@ -165,7 +192,9 @@ The full steps are in
    one and names both. After that no unsigned event is accepted.
 5. Compare that position and hash with the last event of the backup of step 1.
    If they differ, someone changed the database in between: restore the backup.
-   Nothing else shows this, so do not skip it.
+   Nothing else shows this, so do not skip it. If the start also logs
+   `revocations_without_record`, ask the owners of the assets it names whether
+   they revoked them: no audit event says so, and no key broker is told.
 6. Upgrade each compiled artifact with `encompute migrate ARTIFACT --out DIR`,
    or recompile it: 0.3.7 refuses one compiled by 0.3.6 (`ENC1401`). Do it on
    every party that shares the artifact.
