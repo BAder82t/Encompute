@@ -1317,6 +1317,42 @@ fn a_revocation_that_cannot_be_anchored_shows_in_ready() {
     assert_eq!(ready(&w.t), 200);
 }
 
+/// The same for a new privacy ledger, which is the only thing that waits.
+#[cfg(unix)]
+#[test]
+fn a_ledger_that_cannot_be_anchored_shows_in_ready() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(w) = world() else { return };
+    w.t.control.checkpoint_audit().unwrap();
+    w.t.control.tick();
+    let mode = |m| {
+        let dir = &w.t.env0.anchor_dir;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(m)).unwrap();
+    };
+    mode(0o555);
+    let created = w.t.call(
+        &w.a_owner,
+        "POST",
+        "/v1/assets",
+        Some(
+            serde_json::json!({"organization": "hospital-a", "kind": "dataset", "name": "l",
+                    "digest": "7".repeat(64), "privacy_budget": budget(3.0)}),
+        ),
+    );
+    w.t.control.tick();
+    let at_once = ready(&w.t);
+    for t in w.t.control.failing.lock().unwrap().values_mut() {
+        *t = long_ago();
+    }
+    let later = w.t.call(&As::Nobody, "GET", "/ready", None);
+    mode(0o755);
+    assert_eq!((created.0, at_once), (500, 200), "{}", created.1);
+    assert_eq!(later.0, 503);
+    assert_eq!(later.1["problems"], serde_json::json!(["state_anchor"]));
+    w.t.control.tick();
+    assert_eq!(ready(&w.t), 200);
+}
+
 /// An event from before the upgrade that is served changed is marked: its
 /// hash no longer fits.
 #[test]

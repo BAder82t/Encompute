@@ -1047,10 +1047,11 @@ Every refusal is ENC2605.
     minutes;
   - `audit_checkpoint`: a checkpoint has been due for five minutes and could
     not be made;
-  - `state_anchor`: revocations and other withdrawals could not be written to
-    the state anchor for five minutes, so key brokers are not told of new
-    revocations (the log line `background_error` with the task `anchor` gives
-    the reason);
+  - `state_anchor`: revocations, other withdrawals or a new privacy ledger
+    could not be written to the state anchor for five minutes. Key brokers are
+    not told of new revocations meanwhile. The log line `background_error` with
+    the task `anchor` or `anchor_ledgers` gives the reason, which can also be
+    the database;
   - `audit_chain`: the audit chain is broken or behind the anchor;
   - `enforcement`: the check that every request needs has failed for five
     minutes.
@@ -1084,7 +1085,9 @@ Every refusal is ENC2605.
     decision is recorded in the audit trail. Do the same for a broker you retired
     for good: disabling its service account does not end the warning. A message
     the command does not know was put into the table by someone else: look at
-    the row and remove it with SQL;
+    the row and remove it with SQL. The log names such rows
+    (`outbox_passed_over`) until there are more than 10,000, and then says
+    `outbox_crowded` once;
   - `background_deliveries`: the thread that sends messages to key brokers has
     not completed a round for five minutes;
   - `audit_events_suppressed`: the database did not store an audit event, and

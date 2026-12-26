@@ -2033,6 +2033,10 @@ fn an_asset_revoked_by_its_row_only_is_named() {
 
 /// Model number `i`, registered with the key `key`.
 fn with_key(w: &World, i: usize, key: &str) -> String {
+    with_key_at(w, i, "keybroker-modelco", key)
+}
+
+fn with_key_at(w: &World, i: usize, broker: &str, key: &str) -> String {
     let v = w.t.ok(
         &w.b_owner,
         "POST",
@@ -2040,7 +2044,7 @@ fn with_key(w: &World, i: usize, key: &str) -> String {
         Some(
             json!({"organization": "modelco", "kind": "model", "name": format!("part-{i}"),
                     "digest": format!("{i:064x}"),
-                    "key_ref": {"broker": "keybroker-modelco", "provider": "openbao-transit",
+                    "key_ref": {"broker": broker, "provider": "openbao-transit",
                                 "key_ref": key, "key_version": 1}}),
         ),
     );
@@ -2129,4 +2133,85 @@ fn an_asset_registered_by_another_process_is_revoked_in_full() {
     revoke_at(&p2, &w, &id);
     p2.control.tick();
     assert_eq!(n.received().len(), 1);
+}
+
+/// The name of an asset's key broker is any text: one that cannot be a
+/// reference in an audit event (0.3.6 wrote none for it) stops neither the
+/// owner's revocation nor a recovery that applies it again, whoever put it
+/// there. The revocation is reported, as no such broker has an address.
+#[test]
+fn a_broker_name_that_is_no_identifier_does_not_stop_a_revocation() {
+    let names = ["Key Broker", "schlüssel", "kb,1", "https://kb/?a=1&b=%20"];
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    let mut ids: Vec<String> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| with_key_at(&w, i, name, &format!("k-{i}")))
+        .collect();
+    ids.push(with_key(&w, 9, "k-9"));
+    let url = w.t.env0.url.clone();
+    sql(&url)
+        .execute(
+            "UPDATE assets SET key_ref = jsonb_set(key_ref, '{broker}', '\"x y\"') WHERE id = $1",
+            &[&ids[4]],
+        )
+        .unwrap();
+    for id in &ids {
+        revoke_at(&w.t, &w, id);
+    }
+    w.t.control.tick();
+    assert!(n.received().is_empty());
+    let anchored = w.t.control.anchor.snapshot().revoked;
+    assert!(ids.iter().all(|id| anchored.contains(id)));
+    long_waiting(&w.t);
+    w.t.control.tick();
+    assert_eq!(warnings(&w.t), json!(["key_revocation_undelivered"]));
+    // A backup from before the revocations.
+    let before: i64 = first(&url, "asset.revoked") - 1;
+    let w = stopped(w, n, |env0| {
+        cut_from(&url, before + 1);
+        for id in &ids {
+            show_as(&url, id, "active");
+        }
+        assert!(env0.start().is_err());
+        try_recovery_with(env0, None).unwrap();
+    });
+    let status = |id: &String| -> String {
+        sql(&url)
+            .query_one("SELECT status FROM assets WHERE id = $1", &[id])
+            .unwrap()
+            .get(0)
+    };
+    assert!(ids.iter().all(|id| status(id) == "revoked"));
+    drop(w);
+}
+
+/// However many addresses the rows have that someone put into the outbox, a
+/// revocation is sent, and its owner does not wait for them.
+#[test]
+fn rows_with_an_address_each_do_not_hold_up_a_revocation() {
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    n.up.store(false, SeqCst);
+    let id = with_key(&w, 1, "k-1");
+    revoke_at(&w.t, &w, &id);
+    sql(&w.t.env0.url)
+        .batch_execute(
+            "INSERT INTO outbox (message_id, recipient, url, envelope, attempts, created_at)
+             SELECT 'msg_planted_' || i, m.recipient, 'http://10.0.0.1/' || i, m.envelope, -1,
+                    m.created_at - interval '1 day'
+               FROM (SELECT * FROM outbox LIMIT 1) m, generate_series(1, 50000) i",
+        )
+        .unwrap();
+    let w = stopped(w, n, |_| ());
+    n.up.store(true, SeqCst);
+    let began = std::time::Instant::now();
+    revoke(&w);
+    let took = began.elapsed();
+    println!("the owner waited {took:?}");
+    assert_eq!(n.received().len(), 2);
+    assert!(took < Duration::from_secs(30), "{took:?}");
 }

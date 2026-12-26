@@ -32,6 +32,8 @@ const RENEW_BEFORE: u64 = 3600;
 const SAY_AGAIN: Duration = Duration::from_secs(3600);
 /// How many outbox rows that no event mentions are remembered.
 const STRANGERS: usize = 10_000;
+/// The messages one round reads in all.
+const PER_ROUND: i64 = 2_000;
 
 /// What failed lately. Process memory.
 #[derive(Default)]
@@ -46,6 +48,9 @@ pub struct Deliveries {
     unrecorded: BTreeMap<String, Taken>,
     /// The messages that were looked at, but did not get through.
     looked: BTreeMap<String, Looked>,
+    /// Whether there are more rows that no event mentions than are
+    /// remembered: the log said so once, and names no more of them.
+    crowded: bool,
 }
 
 /// A message that did not get through.
@@ -152,25 +157,42 @@ impl Deliveries {
     }
 
     /// Notes that a message was passed over; whether the log is to say so.
-    fn passed_over(&mut self, message: &str, why: &str) -> bool {
+    /// `known`: a signed event mentions it.
+    fn passed_over(&mut self, message: &str, why: &str, known: bool) -> bool {
+        let quiet = self.crowded && !known;
         let l = self.looked_at(message);
         let say = l.why != why || l.at.duration_since(l.said) > SAY_AGAIN;
         if say {
             l.why = why.to_owned();
             l.said = l.at;
         }
-        say
+        say && !quiet
     }
 
     /// The messages looked at, the one longest ago first. Kept are those that
     /// still wait, and rows that no event mentions as long as they were looked
-    /// at lately and are not too many.
+    /// at lately: of too many, those looked at last.
     fn looked_in_order(&mut self, waiting: &[String]) -> Vec<String> {
         let waits = |id: &String| waiting.binary_search(id).is_ok();
         self.looked
             .retain(|id, l| waits(id) || l.at.elapsed() < SAY_AGAIN);
-        if self.looked.len() > waiting.len() + STRANGERS {
-            self.looked.retain(|id, _| waits(id));
+        let mut strangers: Vec<Instant> = self
+            .looked
+            .iter()
+            .filter(|(id, _)| !waits(id))
+            .map(|(_, l)| l.at)
+            .collect();
+        // Over again only once there are far fewer.
+        let limit = if self.crowded {
+            STRANGERS / 2
+        } else {
+            STRANGERS
+        };
+        self.crowded = strangers.len() > limit;
+        if strangers.len() > STRANGERS {
+            strangers.sort_unstable_by(|a, b| b.cmp(a));
+            let oldest = strangers[STRANGERS - 1];
+            self.looked.retain(|id, l| waits(id) || l.at >= oldest);
         }
         let mut ids: Vec<(Instant, String)> = self
             .looked
@@ -451,18 +473,37 @@ impl Control {
     /// [`Control::deliver_outbox`] without what could not be recorded before:
     /// for a request, which does not wait for that.
     pub(crate) fn deliver_waiting(&self) -> Result<()> {
+        let began = Instant::now();
         let mut problem = None;
         // A broker whose address was not known when the asset was revoked: the
         // one it has now.
         let waiting: Vec<String> = self.revocations().waiting.keys().cloned().collect();
-        let looked = self.deliveries().looked_in_order(&waiting);
+        let looked = {
+            let mut d = self.deliveries();
+            let was = d.crowded;
+            let looked = d.looked_in_order(&waiting);
+            if d.crowded && !was {
+                LogLine::new(&self.service_id, "outbox_crowded")
+                    .field(
+                        "action",
+                        "the outbox holds more than 10000 rows that no signed audit event mentions: none is sent, and the log does not name each any more; someone is writing to the database",
+                    )
+                    .emit();
+            }
+            looked
+        };
         let rows = self
             .db
             .conn()?
             .query(
+                // Of too many rows, those that a signed event mentions come
+                // first, then as many of each recipient.
                 "SELECT message_id, url, envelope FROM (
+                  SELECT * FROM (
+                   SELECT o.*, min(attempts) OVER r AS tried, min(created_at) OVER r AS since,
+                          bool_or(waits) OVER r AS due FROM (
                      SELECT message_id, to_url AS url, envelope, attempts, created_at,
-                            p.at IS NULL AS new,
+                            p.at IS NULL AS new, message_id = ANY($2) AS waits,
                             row_number() OVER (PARTITION BY to_url, p.at IS NULL
                                 ORDER BY message_id = ANY($2) DESC, p.at,
                                          attempts, created_at) AS n
@@ -477,16 +518,17 @@ impl Control {
                        LEFT JOIN unnest($3::text[]) WITH ORDINALITY AS p (id, at)
                          ON p.id = y.message_id
                       WHERE to_url IS NOT NULL) o
-                  WHERE n <= $1
-                  ORDER BY min(attempts) OVER (PARTITION BY url),
-                           min(created_at) OVER (PARTITION BY url), url, new, n",
-                &[&PER_RECIPIENT, &waiting, &looked],
+                    WHERE n <= $1 WINDOW r AS (PARTITION BY url)) a
+                   ORDER BY waits DESC, new DESC, n, tried, since LIMIT $4) l
+                  ORDER BY due DESC, tried, since, url, new, n",
+                &[&PER_RECIPIENT, &waiting, &looked, &PER_ROUND],
             )
             .map_err(db_err)?;
         // The recipient with the least tried and oldest message first. For
         // each: those passed over before (which takes no time, or
         // they can be sent now), then the new ones, then those that failed.
         let mut order: Vec<(String, Vec<(String, MessageEnvelope)>)> = vec![];
+        let mut places: BTreeMap<String, usize> = BTreeMap::new();
         for r in &rows {
             let Ok(id) = r.try_get::<_, String>(0) else {
                 problem = Some(unread("a message"));
@@ -503,10 +545,11 @@ impl Control {
                 self.deliveries().looked_at(&id);
                 continue;
             };
-            match order.iter_mut().find(|(u, _)| *u == url) {
-                Some((_, messages)) => messages.push((id, m)),
-                None => order.push((url, vec![(id, m)])),
-            }
+            let place = *places.entry(url).or_insert_with_key(|url| {
+                order.push((url.clone(), vec![]));
+                order.len() - 1
+            });
+            order[place].1.push((id, m));
         }
         {
             let mut d = self.deliveries();
@@ -519,7 +562,6 @@ impl Control {
         }
         let anchor = self.anchor.snapshot();
         let recorded = anchor.recorded_revocations();
-        let began = Instant::now();
         let mut queues: Vec<_> = order
             .into_iter()
             .map(|(url, messages)| (url, messages.into_iter()))
@@ -555,8 +597,9 @@ impl Control {
         if self.deliveries().unrecorded.contains_key(id) {
             return Ok(None);
         }
+        let known = self.revocations().waiting.contains_key(id);
         let passed = |why: &str| {
-            if self.deliveries().passed_over(id, why) {
+            if self.deliveries().passed_over(id, why, known) {
                 LogLine::new(&self.service_id, "outbox_passed_over")
                     .id("message", Some(id))
                     .field("error", why)
@@ -566,7 +609,7 @@ impl Control {
         };
         // Said once an hour: a held message may wait for long.
         let hold = |asset: &str, other: Option<String>, why: &str| {
-            if self.deliveries().passed_over(id, why) {
+            if self.deliveries().passed_over(id, why, known) {
                 let mut l = LogLine::new(&self.service_id, "key_revocation_held")
                     .id("message", Some(id))
                     .field("asset", asset)
@@ -684,7 +727,7 @@ impl Control {
                     asset,
                     Outcome::Succeeded,
                 )
-                .r#ref("broker", taken.recipient.clone())
+                .r#ref("broker", audit::name_reference(&taken.recipient))
                 .r#ref("message", taken.message.clone());
                 if let Some(o) = &taken.organization {
                     d = d.org(o);
@@ -787,7 +830,7 @@ impl Control {
                 asset,
                 Outcome::Succeeded,
             )
-            .r#ref("broker", m.recipient.clone())
+            .r#ref("broker", audit::name_reference(&m.recipient))
             .r#ref("message", m.message_id.clone());
             let url = r.try_get::<_, String>(1).unwrap_or_default();
             if !url.is_empty() {
@@ -966,5 +1009,33 @@ mod tests {
         let s: Vec<u64> = (1..12).map(|n| pause(n).as_secs()).collect();
         assert_eq!(s, [0, 0, 0, 2, 4, 8, 16, 32, 60, 60, 60]);
         assert_eq!(pause(u32::MAX), LONGEST_PAUSE);
+    }
+
+    /// More rows that no event mentions than are remembered: the log names no
+    /// more of them, and still says why a revocation is held back.
+    #[test]
+    fn too_many_unknown_rows_are_not_logged_each() {
+        let mut d = Deliveries::default();
+        let waiting = ["known".to_owned()];
+        assert!(d.passed_over("known", "why", true));
+        for i in 0..STRANGERS + 500 {
+            assert!(d.passed_over(&format!("x-{i}"), "why", false));
+        }
+        for round in 0..3 {
+            let looked = d.looked_in_order(&waiting);
+            assert!(d.crowded);
+            assert_eq!(looked.len(), STRANGERS + 1);
+            assert!(looked.contains(&"known".to_owned()));
+            for i in 0..600 {
+                assert!(!d.passed_over(&format!("x-{i}"), "why", false), "{round}");
+            }
+            assert!(!d.passed_over("known", "why", true));
+            assert!(d.passed_over("known", &format!("another {round}"), true));
+            assert!(d.passed_over("known", "why", true));
+        }
+        d.looked.retain(|id, _| id == "known");
+        d.looked_in_order(&waiting);
+        assert!(!d.crowded);
+        assert!(d.passed_over("x-new", "why", false));
     }
 }

@@ -269,12 +269,26 @@ pub struct ServedEvent {
     pub signature_status: SignatureStatus,
 }
 
+fn is_reference(v: &str) -> bool {
+    v.len() <= 256
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.:/@+".contains(&b))
+}
+
+/// A name someone chose, as an event refers to it: the name itself, or its
+/// digest when it is not an identifier. An operation that must be recorded
+/// does not fail because of a name.
+pub(crate) fn name_reference(name: &str) -> String {
+    if is_reference(name) {
+        return name.to_owned();
+    }
+    let digest = encompute_verification::service::sha256_hex(name.as_bytes());
+    format!("sha256:{digest}")
+}
+
 /// Identifiers and digests only: a value that could be a payload is refused.
 fn check_ref_value(k: &str, v: &str) -> Result<()> {
-    let ok = v.len() <= 256
-        && v.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.:/@+".contains(&b));
-    if !ok {
+    if !is_reference(v) {
         return Err(Error::new(
             Code::BadInput,
             format!("audit reference {k} must be an identifier or digest"),

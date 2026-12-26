@@ -207,6 +207,9 @@ pub fn runtime_rollback(what: &str, detail: impl std::fmt::Display) -> Error {
     )
 }
 
+/// The background tasks that write to the state anchor what waits for it.
+const ANCHOR_TASKS: [&str; 2] = ["anchor", "anchor_ledgers"];
+
 /// Whether `e` says that a rollback was found, and not that the anchor's store
 /// failed, which has the same code.
 fn is_rollback(e: &Error) -> bool {
@@ -1927,7 +1930,7 @@ impl Control {
                 // genesis and raises the alarm, as at creation.
                 match self.anchor_committed(&asset, &cp, true) {
                     Ok(()) => {}
-                    Err(e) if e.code == Code::PrivacyLedger => {}
+                    Err(e) if is_rollback(&e) => {}
                     Err(e) => return Err(e),
                 }
             }
@@ -2462,7 +2465,11 @@ impl Control {
         }
         // Without it no revocation is in force after a restore, and no key
         // broker is told, whether or not a checkpoint is due.
-        if self.failing_long().iter().any(|t| t == "anchor") {
+        if self
+            .failing_long()
+            .iter()
+            .any(|t| ANCHOR_TASKS.contains(&t.as_str()))
+        {
             out.push("state_anchor");
         }
         out

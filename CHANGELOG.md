@@ -87,7 +87,8 @@ internally with AI assistance. No external review has been done.
   this, and one at a time is still the only supported way to run them. An anchor
   kept in OpenBao is not affected. 0.3.6 has this problem.
 - **A state anchor that cannot be written makes `/ready` answer 503** after five
-  minutes, also while no checkpoint is due (`state_anchor`). An error of the
+  minutes while a revocation, another withdrawal or a new privacy ledger waits
+  for it, also when no checkpoint is due (`state_anchor`). An error of the
   anchor's store was taken for a rollback that had raised its own alarm.
 - **A lock held in the database fails an operation after ten seconds,** and a
   slow statement after 30, instead of blocking it for as long as they last.

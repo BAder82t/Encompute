@@ -696,7 +696,7 @@ impl Control {
          -> Result<super::delivery::Waiting> {
             let mut d = draft(action, "asset", id, Outcome::Succeeded)
                 .org(&a.organization)
-                .r#ref("broker", broker.to_owned())
+                .r#ref("broker", audit::name_reference(broker))
                 .r#ref("message", message.to_owned());
             if let Some(u) = address {
                 d = d.r#ref("address_sha256", u.clone());
