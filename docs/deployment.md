@@ -334,6 +334,16 @@ refuse both, so there is no way back except restoring the backup of step 2.
    but no audit event says that anyone revoked them. Ask their owners. The
    assets stay unusable; an owner who did revoke one revokes it again, and its
    key broker is told.
+
+   **How existing events are treated.** The upgrade refuses a chain that is
+   broken. Otherwise it keeps every event unchanged, and it never signs one as
+   its own. Signed events begin right after `unsigned_to`. The refs of
+   `audit.signing.started` also give `previously_anchored`, the last position
+   an earlier checkpoint had covered: the events between the two had no
+   checkpoint, so they are the ones to compare most carefully. The checkpoint
+   this start makes protects all of them from later changes. It does not show
+   that the control plane wrote them, and 0.3.7 cannot tell whether one was
+   forged before the upgrade.
 5. Older events now show as `not_individually_signed` in `GET /v1/audit` and
    `encompute audit list`. Later ones show as `valid`.
 

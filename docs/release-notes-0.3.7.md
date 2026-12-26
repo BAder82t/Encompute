@@ -1,10 +1,11 @@
 # Encompute 0.3.7: release notes
 
-A security patch for the control plane of the stable 0.3 line. It fixes three
-ways in which someone who can write the control plane's database could
-mislead those who rely on the audit trail (ENC-SF-2026-416). The main one:
-they could add false events, and the control plane then signed them. The changes were reviewed by the maintainers with AI
-assistance. This is an internal review. No external review has been done.
+A security patch for the control plane of the stable 0.3 line
+(ENC-SF-2026-416). Someone who can write the control plane's database could
+add false events to the audit trail, and the control plane then signed them.
+They could also stop its background work, or hold up requests, without an
+alarm. The changes were reviewed by the maintainers with AI assistance. This
+is an internal review. No external review has been done.
 
 **Unlike earlier 0.3.x patches, this one changes the database schema and the
 state anchor.** 0.3.6 and earlier refuse both after the upgrade. Read
@@ -27,22 +28,28 @@ read it as a genuine event.
 
 - The attacker needs write access to the control plane's PostgreSQL database.
   An API user cannot do this.
-- No approval, key release or privacy budget is decided from audit events, so
-  none could be obtained this way. The harm is a false record that carries the
-  control plane's signature.
+- No approval or key release is decided from audit events, so none could be
+  obtained this way. The harm is a false record that carries the control
+  plane's signature.
 - An event that a checkpoint already covered, changed or removed, was refused
   at the next start before, and still is. 0.3.7 also notices it while the
   service runs.
 - Affected: 0.3.0-rc.1 to 0.3.6. The attack was run against 0.3.6; the others
   were judged by reading their code.
 
-Two smaller problems need the same access. Both were run against 0.3.6;
+Three other problems need the same access. All were run against 0.3.6;
 earlier versions were not tested:
 
-- **A damaged event silenced the background check.** An audit event that could
-  not be read stopped the check without an alarm. One with a missing value
-  ended the background thread, and with it the scheduling of jobs, messages to
-  key brokers and new checkpoints, while `/ready` still answered 200.
+- **A damaged event stopped background work without an alarm.** With an audit
+  event that could not be read, no new checkpoint was made. One with a missing
+  value ended the background thread: no job was scheduled, and a message to a
+  key broker that was down when a key was revoked was not sent again. `/ready`
+  still answered 200. Requests were answered, revocations were still enforced
+  and recorded in the state anchor, and a key broker that was up still got its
+  message.
+- **A slow query on the audit events blocked requests.** Someone who replaced
+  the table with a slow view could make a request wait for as long as they
+  chose (47 seconds in our test), with no alarm.
 - **Database text could fake a line of `encompute audit list`.** The command
   printed control characters as they were, so a line break in a field could
   look like another event.
@@ -65,12 +72,23 @@ earlier versions were not tested:
   process remembers every event it wrote until it has found it in the chain,
   and goes over the whole chain again about once a minute (longer for a large
   trail). An operation whose event the database does not store is refused.
-- **The background checks cannot be stopped quietly.** An event that cannot be
-  read counts as a changed one and raises the alarm. The checks have time
-  limits, a failing task no longer stops the others, and `/ready` answers 503
-  when the background work or the audit checks have come to no result for five
-  minutes. Two new metrics show their age:
-  `encompute_background_age_seconds` and `encompute_audit_check_age_seconds`.
+- **One bad event no longer stops the other background work.** It counts as a
+  changed event and raises the alarm. Jobs are still scheduled, revocations
+  anchored and key brokers told; only the audit checkpoint waits, because the
+  control plane does not sign over a chain it could not verify. A key broker
+  that does not answer no longer holds up the messages to the others.
+- **The chain is read under a time limit and without the lock that requests
+  need.** With the same slow view, a request that writes waited at most five
+  seconds in our test.
+- **`/ready` answers 503 and names the problem,** for example
+  `{"ready": false, "problems": ["audit_chain"]}`: at once for a broken chain,
+  and after five minutes for background work, checks or checkpoints that make
+  no progress. **If a load balancer uses `/ready`, it stops sending requests in
+  those states**; [deployment.md](deployment.md#operations) says what to do.
+  New metrics: `encompute_background_age_seconds`,
+  `encompute_audit_check_age_seconds`,
+  `encompute_audit_checkpoint_overdue_seconds` and
+  `encompute_background_errors_total`.
 - **The events from before the upgrade are fixed in the anchor,** by the
   position and hash of the last one. Recovery refuses a database in which they
   were changed.
@@ -84,9 +102,13 @@ The full steps are in
    together.
 2. If you keep a copy of the audit trail outside the database, compare the
    newest events with it. The upgrade keeps every event it finds.
-3. Start 0.3.7. It migrates the database and records in the anchor where the
-   unsigned events end. After that no unsigned event is accepted.
-4. Upgrade each compiled artifact with `encompute migrate ARTIFACT --out DIR`,
+3. Start 0.3.7. It migrates the database, keeps every existing event as it
+   is, and records in the anchor the position and hash of the last one without
+   a signature. The next event, `audit.signing.started`, is the first signed
+   one and names both. After that no unsigned event is accepted.
+4. Compare that position and hash with the last event of the backup of step 1.
+   If they differ, someone changed the database in between: restore the backup.
+5. Upgrade each compiled artifact with `encompute migrate ARTIFACT --out DIR`,
    or recompile it: 0.3.7 refuses one compiled by 0.3.6 (`ENC1401`). Do it on
    every party that shares the artifact.
 
@@ -99,9 +121,10 @@ step 1, together. Everything recorded since then is lost.
 
 ## What still applies
 
-- **Events from before the upgrade cannot be authenticated.** Nothing in the
-  database or the anchor shows whether one was planted earlier, even if a
-  signed checkpoint covers it. They are marked `not_individually_signed`.
+- **0.3.7 cannot tell whether an event recorded before the upgrade was
+  forged,** even if a signed checkpoint covers it. This includes the events
+  after the last checkpoint. The upgrade does not sign them one by one. They
+  are marked `not_individually_signed`.
 - **The newest events can still be removed while the service is stopped,** if
   no checkpoint covers them yet. `ENCOMPUTE_AUDIT_CHECKPOINT_EVERY` sets how
   many events a checkpoint may wait for.
@@ -109,8 +132,8 @@ step 1, together. Everything recorded since then is lost.
   over the chain reaches it, about a minute for a small trail and about seven
   for a million events.
 - **Someone who owns the database tables can always hide data or stop the
-  service.** They can also hide an event from the query that serves auditors
-  only, which raises no alarm. What they cannot do is add an event that passes
+  service.** They can also hide an event, or show one from before the upgrade changed, in the query that
+  serves auditors only, which raises no alarm. What they cannot do is add an event that passes
   as genuine.
 - **A valid signature says that the control plane wrote the event,** not that
   its operation took effect.
