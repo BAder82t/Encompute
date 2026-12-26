@@ -213,6 +213,27 @@ pub trait AnchorStore: Send + Sync {
     fn store(&self, next: &StateAnchor, expected: u64) -> Result<()>;
 }
 
+/// How old a temporary anchor file is when nobody writes it any more.
+const LEFT_OVER: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Removes what a process that was killed while it wrote the anchor left. Best
+/// effort: such a file does no harm. (0.3.6 used one fixed name.)
+fn remove_left_over(dir: &std::path::Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let ours = name.to_str().is_some_and(|n| {
+            n == "state-anchor.json.tmp" || n.starts_with("state-anchor_") && n.ends_with(".tmp")
+        });
+        let old = || {
+            let age = e.metadata().ok()?.modified().ok()?.elapsed().ok()?;
+            Some(age > LEFT_OVER)
+        };
+        if ours && old() == Some(true) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// A file in a directory on a separate volume.
 pub struct DirAnchor {
     dir: PathBuf,
@@ -222,6 +243,7 @@ pub struct DirAnchor {
 impl DirAnchor {
     pub fn new(dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&dir).map_err(|e| anchor_err(format!("{}: {e}", dir.display())))?;
+        remove_left_over(&dir);
         Ok(Self {
             dir,
             lock: Mutex::new(()),
@@ -498,6 +520,29 @@ mod tests {
 
     fn signer() -> ServiceSigner {
         ServiceSigner::from_seed("control-plane", &[7; 32]).unwrap()
+    }
+
+    /// A process killed while it wrote the anchor leaves a temporary file: a
+    /// later start removes it once it is old, and nothing else.
+    #[test]
+    fn a_left_over_temporary_file_is_removed_once_it_is_old() {
+        let dir = std::env::temp_dir().join(format!("anchor-left-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, hours: u64| {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            let t = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+            f.set_modified(t).unwrap();
+        };
+        file("state-anchor_1.tmp", 2);
+        file("state-anchor.json.tmp", 2);
+        file("state-anchor_2.tmp", 0);
+        file("other.tmp", 2);
+        DirAnchor::new(dir.clone()).unwrap();
+        let left = std::fs::read_dir(&dir).unwrap();
+        let mut left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["other.tmp", "state-anchor_2.tmp"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Two control planes write to one anchor directory at once, for example

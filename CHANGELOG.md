@@ -87,8 +87,8 @@ internally with AI assistance. No external review has been done.
   this, and one at a time is still the only supported way to run them. An anchor
   kept in OpenBao is not affected. 0.3.6 has this problem.
 - **A state anchor that cannot be written makes `/ready` answer 503** after five
-  minutes, as the documentation said. An error of the anchor's store was taken
-  for a rollback that had raised its own alarm.
+  minutes, also while no checkpoint is due (`state_anchor`). An error of the
+  anchor's store was taken for a rollback that had raised its own alarm.
 - **A lock held in the database fails an operation after ten seconds,** and a
   slow statement after 30, instead of blocking it for as long as they last.
 - **`encompute audit list` escapes control characters** and prints the

@@ -2055,7 +2055,12 @@ fn revoke_at(t: &T, w: &World, id: &str) {
 /// However many messages were damaged in the database, a sound one arrives.
 #[test]
 fn damaged_messages_do_not_keep_others_from_the_broker() {
-    for what in ["{payload,key_version}", "{message_id}"] {
+    // The last is a number that the database can hold and nobody can read.
+    for (what, value) in [
+        ("{payload,key_version}", "7"),
+        ("{message_id}", "7"),
+        ("{more}", "1e1000"),
+    ] {
         let Some((w, n)) = with_the_broker_up() else {
             return;
         };
@@ -2066,8 +2071,8 @@ fn damaged_messages_do_not_keep_others_from_the_broker() {
         }
         sql(&w.t.env0.url)
             .execute(
-                "UPDATE outbox SET envelope = jsonb_set(envelope, $1::text::text[], '7'), attempts = -1",
-                &[&what],
+                "UPDATE outbox SET envelope = jsonb_set(envelope, $1::text::text[], $2::text::jsonb), attempts = -1",
+                &[&what, &value],
             )
             .unwrap();
         let w = stopped(w, n, |_| ());

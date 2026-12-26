@@ -2460,6 +2460,11 @@ impl Control {
         if self.failing_long().iter().any(|t| t == "enforce") {
             out.push("enforcement");
         }
+        // Without it no revocation is in force after a restore, and no key
+        // broker is told, whether or not a checkpoint is due.
+        if self.failing_long().iter().any(|t| t == "anchor") {
+            out.push("state_anchor");
+        }
         out
     }
 

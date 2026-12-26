@@ -30,6 +30,8 @@ pub(crate) const VALID_FOR: u64 = 7 * 24 * 3600;
 const RENEW_BEFORE: u64 = 3600;
 /// How often the log says again why a message is held back.
 const SAY_AGAIN: Duration = Duration::from_secs(3600);
+/// How many outbox rows that no event mentions are remembered.
+const STRANGERS: usize = 10_000;
 
 /// What failed lately. Process memory.
 #[derive(Default)]
@@ -42,7 +44,7 @@ pub struct Deliveries {
     /// What a recipient took, by outbox row, until the database has stored
     /// that it did.
     unrecorded: BTreeMap<String, Taken>,
-    /// The revocations that wait and were looked at, but did not get through.
+    /// The messages that were looked at, but did not get through.
     looked: BTreeMap<String, Looked>,
 }
 
@@ -160,11 +162,16 @@ impl Deliveries {
         say
     }
 
-    /// The messages looked at, the one longest ago first; only those that
-    /// still wait are kept.
+    /// The messages looked at, the one longest ago first. Kept are those that
+    /// still wait, and rows that no event mentions as long as they were looked
+    /// at lately and are not too many.
     fn looked_in_order(&mut self, waiting: &[String]) -> Vec<String> {
+        let waits = |id: &String| waiting.binary_search(id).is_ok();
         self.looked
-            .retain(|id, _| waiting.binary_search(id).is_ok());
+            .retain(|id, l| waits(id) || l.at.elapsed() < SAY_AGAIN);
+        if self.looked.len() > waiting.len() + STRANGERS {
+            self.looked.retain(|id, _| waits(id));
+        }
         let mut ids: Vec<(Instant, String)> = self
             .looked
             .iter()
@@ -481,12 +488,14 @@ impl Control {
         // they can be sent now), then the new ones, then those that failed.
         let mut order: Vec<(String, Vec<(String, MessageEnvelope)>)> = vec![];
         for r in &rows {
-            let (Ok(id), Ok(url), Ok(envelope)) = (
-                r.try_get::<_, String>(0),
-                r.try_get::<_, String>(1),
-                r.try_get::<_, Value>(2),
-            ) else {
+            let Ok(id) = r.try_get::<_, String>(0) else {
                 problem = Some(unread("a message"));
+                continue;
+            };
+            let (Ok(url), Ok(envelope)) = (r.try_get::<_, String>(1), r.try_get::<_, Value>(2))
+            else {
+                problem = Some(unread(&format!("message {id}")));
+                self.deliveries().looked_at(&id);
                 continue;
             };
             let Ok(m) = serde_json::from_value::<MessageEnvelope>(envelope) else {

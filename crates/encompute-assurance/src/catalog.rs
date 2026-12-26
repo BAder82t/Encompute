@@ -701,6 +701,7 @@ pub const INVARIANTS: &[Invariant] = &[
         (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::a_range_that_fails_to_read_does_not_count_as_checked"),
         (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::checkpoints_cannot_be_stopped_quietly"),
         (Negative, "test:crates/encompute-control/tests/audit_forgery.rs::an_anchor_that_cannot_be_written_shows_in_ready"),
+        (Negative, "test:crates/encompute-control/tests/audit_forgery.rs::a_revocation_that_cannot_be_anchored_shows_in_ready"),
         (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::an_old_event_served_changed_is_marked_invalid"),
         (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::a_replaced_function_does_not_read_the_events"),
         (Adversarial, "test:crates/encompute-control/tests/audit_forgery.rs::one_damaged_event_stops_nothing_but_the_checkpoints"),

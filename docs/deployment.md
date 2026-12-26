@@ -1047,6 +1047,10 @@ Every refusal is ENC2605.
     minutes;
   - `audit_checkpoint`: a checkpoint has been due for five minutes and could
     not be made;
+  - `state_anchor`: revocations and other withdrawals could not be written to
+    the state anchor for five minutes, so key brokers are not told of new
+    revocations (the log line `background_error` with the task `anchor` gives
+    the reason);
   - `audit_chain`: the audit chain is broken or behind the anchor;
   - `enforcement`: the check that every request needs has failed for five
     minutes.
