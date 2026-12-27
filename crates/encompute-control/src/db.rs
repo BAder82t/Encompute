@@ -101,8 +101,11 @@ pub type Written = BTreeSet<(i64, String)>;
 /// How long a statement waits for a lock, and how long it takes at all: a
 /// session that holds a lock, or a slow trigger, cannot stop an operation for
 /// longer, or use up the pool. Set at every checkout, because code in the
-/// database can lift them for the rest of a session.
-const LIMITS: &str = "SET lock_timeout = '10s'; SET statement_timeout = '30s'";
+/// database can lift them for the rest of a session. The third ends a
+/// transaction whose client is gone without a word, so that the server does
+/// not keep its locks (see [`notice_a_lost_connection`]).
+const LIMITS: &str = "SET lock_timeout = '10s'; SET statement_timeout = '30s'; \
+     SET idle_in_transaction_session_timeout = '60s'";
 
 #[derive(Default)]
 struct AuditMemory {
@@ -161,7 +164,8 @@ pub(crate) fn note_dropped(why: &str) {
 /// about a minute. `LIMITS` are kept by the server, so they do not end a wait
 /// for a server that is gone (a firewall that dropped the connection, a host
 /// that lost power): with the driver's defaults that takes over two hours. A
-/// value set in the connection string is kept.
+/// value set in the connection string is kept (but an idle time of 7200
+/// seconds, the driver's own, cannot be told from one that is not set).
 fn notice_a_lost_connection(config: &mut postgres::Config) {
     use std::time::Duration;
     let driver_default = postgres::Config::new().get_keepalives_idle();
@@ -302,8 +306,11 @@ impl Db {
     pub fn migrate_to(&self, target: i32) -> Result<i32> {
         let mut c = self.conn()?;
         // This migration, or another process's, may take longer.
-        c.batch_execute("SET lock_timeout = 0; SET statement_timeout = 0")
-            .map_err(db_err)?;
+        c.batch_execute(
+            "SET lock_timeout = 0; SET statement_timeout = 0; \
+             SET idle_in_transaction_session_timeout = 0",
+        )
+        .map_err(db_err)?;
         c.execute("SELECT pg_advisory_lock($1)", &[&MIGRATION_LOCK])
             .map_err(db_err)?;
         let r = migrate_locked(&mut c, target);

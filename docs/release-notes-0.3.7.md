@@ -185,8 +185,11 @@ broker that takes it revokes every version of the key for good.
 - **A lost database connection is noticed after about a minute.** If a firewall
   or a crashed host drops a connection without closing it, the operation that
   waits on it fails then. Before, it could wait for more than two hours. The
-  connection string can set other values (`keepalives_idle`,
-  `keepalives_interval`, `keepalives_retries` and, on Linux, `tcp_user_timeout`).
+  database ends a transaction that has been idle for a minute, so that it does
+  not keep the locks of an operation whose connection was lost. The connection
+  string can set other values, all in seconds: `keepalives_idle`,
+  `keepalives_interval`, `keepalives_retries` (a number) and `tcp_user_timeout`.
+  On Linux the last one decides, whatever the number of retries is.
 - **`/ready` answers 503 and names the problem,** for example
   `{"ready": false, "problems": ["audit_chain"]}`: at once for a broken chain,
   and after five minutes for background work, checks or checkpoints that make

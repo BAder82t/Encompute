@@ -381,6 +381,9 @@ refuse both, so there is no way back except restoring the backup of step 2.
 6. Upgrade every key broker (the `encompute` command) as well: stop the broker,
    replace the program, start it again. A key revoked by hand stays revoked only
    when both the command and the running broker are 0.3.7 (ENC-SF-2026-419).
+   If a file with the ending `.tmp` instead of `.json` lies next to the state
+   file (`broker.tmp`), an earlier version crashed while it saved. It can hold
+   keys that were revoked since, and 0.3.7 does not remove it: delete it.
 
 From then on the control plane refuses to start on an unsigned or badly signed
 event after that position, and `recover` refuses it too: neither signs an

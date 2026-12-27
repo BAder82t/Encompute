@@ -163,6 +163,32 @@ def test_results_of_one_run_share_its_broker(finished):
     assert broker.poll() is not None
 
 
+@pytest.mark.parametrize("where", ["_wait_port", "_run", "summary"])
+def test_a_run_that_fails_gives_its_broker_back(finished, where, monkeypatch):
+    """Also when it fails before the workers start or after they ended."""
+    def fail(*a, **k):
+        raise RuntimeError("stop here")
+
+    started = []
+    start = ft._start_broker
+
+    def record(*a):
+        started.append(start(*a))
+        if where == "_run":
+            monkeypatch.setattr(ft, "_run", fail)
+        return started[-1]
+
+    monkeypatch.setattr(ft, "_start_broker", record)
+    if where == "_wait_port":
+        monkeypatch.setattr(ft, "_wait_port", fail)
+    elif where == "summary":
+        monkeypatch.setattr(ft.FineTuneResult, "summary", fail)
+    with pytest.raises(RuntimeError, match="stop here"):
+        ft.finetune(resume=str(finished), verbose=False)
+    assert (finished / "modelco").resolve() not in ft._BROKERS
+    assert all(p.poll() is not None for p, _ in started)
+
+
 BROKER = textwrap.dedent("""
     import json, os, signal, sys, threading, time
     from pathlib import Path
@@ -195,6 +221,37 @@ BROKER = textwrap.dedent("""
         ft._release_broker(p)
         assert p.poll() is not None and time.monotonic() - t < 5
         sys.exit(0)
+    if how == "handler":
+        # A signal handler may give a broker back while its thread starts one.
+        p, _ = ft._start_broker(cli, mc, root)
+        real = ft._Broker.runs
+        def runs(b):
+            os.kill(os.getpid(), signal.SIGUSR1)
+            return real(b)
+        signal.signal(signal.SIGUSR1, lambda *_: ft._broker_runs(p))
+        ft._Broker.runs = lambda b: (setattr(ft._Broker, "runs", real), runs(b))[1]
+        q, _ = ft._start_broker(cli, mc, root)
+        assert q is p
+        ft._release_broker(p); ft._release_broker(p)
+        assert p.poll() is not None
+        sys.exit(0)
+    if how == "fork-early":
+        # A child forked while the broker starts does not keep it alive.
+        wait, kids = ft._wait_port, []
+        def forking(*a):
+            kids.append(os.fork())
+            if kids[-1] == 0:
+                time.sleep(60)
+                os._exit(0)
+            return wait(*a)
+        ft._wait_port = forking
+        p, _ = ft._start_broker(cli, mc, root)
+        t = time.monotonic()
+        ft._release_broker(p)
+        took = time.monotonic() - t
+        os.kill(kids[0], signal.SIGKILL)
+        assert p.returncode == 0 and took < 5, (p.returncode, took)
+        sys.exit(0)
     # A forked child uses the broker of its parent, does not stop it, and does
     # not keep it alive.
     p, url = ft._start_broker(cli, mc, root)
@@ -203,6 +260,7 @@ BROKER = textwrap.dedent("""
     if child == 0:
         q, same = ft._start_broker(cli, mc, root)
         ft._release_broker(q); ft._release_broker(q)
+        same = same if ft._start_broker(cli, mc, root)[1] == same else None
         os.write(w, b"1" if same == url else b"0")
         time.sleep(60)
         os._exit(0)
@@ -214,7 +272,7 @@ BROKER = textwrap.dedent("""
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="needs fork")
-@pytest.mark.parametrize("how", ["threads", "sigterm", "fork"])
+@pytest.mark.parametrize("how", ["threads", "sigterm", "handler", "fork-early", "fork"])
 def test_one_broker_in_threads_and_forked_processes(finished, how):
     args = [sys.executable, "-c", BROKER, str(finished), how]
     env = dict(os.environ, ENCOMPUTE_CLI=CLI)

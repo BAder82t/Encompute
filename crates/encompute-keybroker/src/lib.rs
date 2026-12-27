@@ -886,7 +886,7 @@ impl KeyBroker {
         let json = Zeroizing::new(
             serde_json::to_vec_pretty(&state).map_err(|e| err(Code::KeyRelease, e.to_string()))?,
         );
-        // Its whole name, so that no other state file has the same one.
+        // Its whole name: `a.json` and `a.state` do not share one.
         let mut tmp = path.as_os_str().to_owned();
         tmp.push(".tmp");
         let tmp = std::path::PathBuf::from(tmp);

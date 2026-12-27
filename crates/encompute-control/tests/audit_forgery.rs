@@ -2137,7 +2137,9 @@ fn a_lifted_session_limit_is_set_again() {
         .batch_execute(
             "CREATE FUNCTION l() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
                PERFORM set_config('lock_timeout', '0', false);
-               PERFORM set_config('statement_timeout', '0', false); RETURN NEW; END $$;
+               PERFORM set_config('statement_timeout', '0', false);
+               PERFORM set_config('idle_in_transaction_session_timeout', '0', false);
+               RETURN NEW; END $$;
              CREATE TRIGGER l BEFORE INSERT ON audit_events FOR EACH ROW EXECUTE FUNCTION l()",
         )
         .unwrap();
@@ -2145,7 +2147,11 @@ fn a_lifted_session_limit_is_set_again() {
         write(&w.t, &format!("e{i}"));
     }
     let mut c = w.t.control.db.conn().unwrap();
-    for (name, limit) in [("lock_timeout", "10s"), ("statement_timeout", "30s")] {
+    for (name, limit) in [
+        ("lock_timeout", "10s"),
+        ("statement_timeout", "30s"),
+        ("idle_in_transaction_session_timeout", "1min"),
+    ] {
         let now: String = c.query_one(&format!("SHOW {name}"), &[]).unwrap().get(0);
         assert_eq!(now, limit);
     }

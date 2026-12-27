@@ -418,15 +418,16 @@ class _Broker:
 # One for each run directory: only one broker can serve a state file. Shared by
 # every result and thread of this process that uses the directory.
 _BROKERS: Dict[Path, _Broker] = {}
-_BROKERS_LOCK = threading.Lock()
-_RESULT_LOCK = threading.Lock()  # one result can be used by several threads
+# Reentrant: a signal handler may close a result while its thread holds them.
+_BROKERS_LOCK = threading.RLock()
+_RESULT_LOCK = threading.RLock()  # one result can be used by several threads
 
 
 def _after_fork() -> None:
     """In a forked child: the brokers are its parent's, and end with it."""
     global _BROKERS_LOCK, _RESULT_LOCK
     # Another thread of the parent may have held them.
-    _BROKERS_LOCK, _RESULT_LOCK = threading.Lock(), threading.Lock()
+    _BROKERS_LOCK, _RESULT_LOCK = threading.RLock(), threading.RLock()
     for b in _BROKERS.values():
         if b.proc.stdin:
             b.proc.stdin.close()
@@ -452,13 +453,15 @@ def _start_broker(cli: str, mc: Path, mock_root: str) -> Tuple[subprocess.Popen,
                               "--mock-root", mock_root, "--broker", "broker.json",
                               "--stop-with-stdin"], cwd=mc, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        b = _Broker(p, f"http://127.0.0.1:{port}")
+        # Before it answers: a child forked meanwhile must not keep it alive.
+        b = _BROKERS[where] = _Broker(p, f"http://127.0.0.1:{port}")
         try:
             _wait_port(port, p, "the key broker")
         except BaseException:
+            if _BROKERS.get(where) is b:
+                del _BROKERS[where]
             b.stop()
             raise
-        _BROKERS[where] = b
         return p, b.url
 
 
@@ -471,7 +474,8 @@ def _release_broker(proc: subprocess.Popen) -> None:
     """Stops the broker when nothing else in this process uses it."""
     with _BROKERS_LOCK:
         for where, b in list(_BROKERS.items()):
-            if b.proc is proc:
+            # A forked child neither counts nor stops its parent's broker.
+            if b.proc is proc and b.owner == os.getpid():
                 b.users -= 1
                 if b.users <= 0:
                     del _BROKERS[where]
@@ -1105,9 +1109,8 @@ def finetune(project=None, *, model=None, data=None, method="lora", privacy="str
         # owner has revoked a parent (in the run's bundle or its own).
         _refuse_revoked(cli, mc, anchors, spec, revocations,
                         production=_production_run(st, mc))
-    broker, broker_url = _start_broker(cli, mc, mock_root)
     ctx: Dict[str, Any] = dict(cli=cli, bundle=mc / "trust.json", modelco=mc, spec=spec_json,
-                               broker=broker_url, broker_proc=broker, hw_seed=W / "hw.seed",
+                               hw_seed=W / "hw.seed",
                                env=env, mock_root=mock_root, adapter0_digest=st["adapter0_digest"],
                                dp_sgd=dp, production=_production_run(st, mc))
     ctx["anchors"] = anchors
@@ -1158,7 +1161,10 @@ def finetune(project=None, *, model=None, data=None, method="lora", privacy="str
     done = 0
     adapter_id = "adapter-0"
     t = time.perf_counter()
+    # From here on every failure gives the broker back.
+    broker, broker_url = _start_broker(cli, mc, mock_root)
     try:
+        ctx.update(broker=broker_url, broker_proc=broker)
         for d in st["data"]:
             pd = W / d["owner"]
             wcfg = {
@@ -1361,38 +1367,42 @@ def finetune(project=None, *, model=None, data=None, method="lora", privacy="str
             except subprocess.TimeoutExpired:
                 p.kill()
 
-    # The trust report and the export decision.
-    report = _run([cli, "trust", "report", "--bundle", "trust.json", *ctx["anchors"],
-                   "--require", "Private aggregation", "--require", "Privacy budget",
-                   "--require", "Plan", "--require", "Workload", "--require", "Training"],
-                  mc, check=False)
-    rows = {}
-    for line in report.splitlines():
-        for name in ("Evidence", "Program", "Policy", "Plan", "Owner authorization", "Workload",
-                     "Private aggregation", "Privacy budget", "Execution", "Training", "Lineage"):
-            if line.startswith(name + " ") and line[len(name):].startswith("  "):
-                rows[name] = line[24:].strip()
     try:
-        _native.check_export(st["eir"], spec_json, adapter_id)
-        export = "EXPORT PERMITTED"
-    except _native.NativeError as e:
-        export = e.args[1]
-    timings["total_s"] = time.perf_counter() - t0
-    ctx["adapter"] = adapter if done else None
-    if provenance:
-        provenance["gradient_paths"] = grad_paths
-        st_path = W / "run.json"
-        state = json.loads(st_path.read_text())
-        state.setdefault("provenance", []).append(provenance)
-        _write_atomic(st_path, json.dumps(state, indent=1).encode())
-    result = FineTuneResult(
-        adapter_id=adapter_id, plan_id=st["plan_id"], training_spec_id=spec_id, run_id=run_id,
-        rounds=done, stopped=stopped, report=report, rows=rows,
-        satisfied="TRUST REQUIREMENTS SATISFIED" in report and done > 0,
-        export=export, timings=timings, losses=losses, workdir=W, recovery=recovery, _ctx=ctx,
-        privacy_unit=dp["privacy_unit"] if dp else "organization",
-        privacy_preview=st.get("privacy_preview"),
-    )
-    say("")
-    say(result.summary())
-    return result
+        # The trust report and the export decision.
+        report = _run([cli, "trust", "report", "--bundle", "trust.json", *ctx["anchors"],
+                       "--require", "Private aggregation", "--require", "Privacy budget",
+                       "--require", "Plan", "--require", "Workload", "--require", "Training"],
+                      mc, check=False)
+        rows = {}
+        for line in report.splitlines():
+            for name in ("Evidence", "Program", "Policy", "Plan", "Owner authorization", "Workload",
+                         "Private aggregation", "Privacy budget", "Execution", "Training", "Lineage"):
+                if line.startswith(name + " ") and line[len(name):].startswith("  "):
+                    rows[name] = line[24:].strip()
+        try:
+            _native.check_export(st["eir"], spec_json, adapter_id)
+            export = "EXPORT PERMITTED"
+        except _native.NativeError as e:
+            export = e.args[1]
+        timings["total_s"] = time.perf_counter() - t0
+        ctx["adapter"] = adapter if done else None
+        if provenance:
+            provenance["gradient_paths"] = grad_paths
+            st_path = W / "run.json"
+            state = json.loads(st_path.read_text())
+            state.setdefault("provenance", []).append(provenance)
+            _write_atomic(st_path, json.dumps(state, indent=1).encode())
+        result = FineTuneResult(
+            adapter_id=adapter_id, plan_id=st["plan_id"], training_spec_id=spec_id, run_id=run_id,
+            rounds=done, stopped=stopped, report=report, rows=rows,
+            satisfied="TRUST REQUIREMENTS SATISFIED" in report and done > 0,
+            export=export, timings=timings, losses=losses, workdir=W, recovery=recovery, _ctx=ctx,
+            privacy_unit=dp["privacy_unit"] if dp else "organization",
+            privacy_preview=st.get("privacy_preview"),
+        )
+        say("")
+        say(result.summary())
+        return result
+    except BaseException:
+        _release_broker(broker)
+        raise
