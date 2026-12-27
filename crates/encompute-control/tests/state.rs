@@ -683,6 +683,14 @@ fn an_older_backup_is_refused_with_everything_it_forgot() {
         ),
     );
     let d2 = second["id"].as_str().unwrap().to_owned();
+    for d in [&d, &d2] {
+        w.t.ok(
+            &w.a_owner,
+            "POST",
+            &format!("/v1/privacy/{d}/events"),
+            Some(reserve("s-before-backup", 200)),
+        );
+    }
     let backup = format!("{}_backup", url.rsplit('/').next().unwrap());
     let env0 = w.t.env0;
     drop(w.t.control);
@@ -710,6 +718,26 @@ fn an_older_backup_is_refused_with_everything_it_forgot() {
     }
     assert!(e.message.starts_with("AUDIT STATE ROLLBACK"), "{e}");
     assert_eq!(e.message.matches("STARTUP REFUSED").count(), 1, "{e}");
+    // Also beside one that was changed, whichever comes first.
+    for changed in [&d, &d2] {
+        let n = postgres::Client::connect(&url, postgres::NoTls)
+            .unwrap()
+            .execute(
+                "UPDATE privacy_entries SET entry = jsonb_set(entry, '{hash}', to_jsonb(repeat('0', 64)))
+                  WHERE asset_id = $1",
+                &[changed],
+            )
+            .unwrap();
+        assert!(n > 0);
+        let e = env0
+            .start()
+            .err()
+            .expect("a changed ledger started")
+            .message;
+        assert!(e.contains("PRIVACY STATE ROLLBACK"), "{e}");
+        assert!(e.contains(d.as_str()) && e.contains(d2.as_str()), "{e}");
+    }
+    restore_database(&backup, &url);
     // Recovery freezes the ledger and revokes the asset again.
     let notes = run_recovery(&env0);
     for (id, what) in [(&d, "frozen"), (&d2, "frozen"), (&m, "re-applied")] {

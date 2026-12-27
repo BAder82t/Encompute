@@ -270,15 +270,6 @@ encrypted assets
   does not write over a state that something else changed. **When either is
   older, the command succeeds,** but the running broker still releases the key,
   and its next save makes the revoked version active again, without an alarm.
-- **The broker's lock file.** One broker at a time can serve a state file.
-  Since 0.3.7 it holds a lock on `broker.json.lock`, next to the state file, and
-  the `encompute keys` commands that change the state need the same lock. The
-  system releases it when the process ends. The file has to belong to the user
-  the broker runs as: if a key command that ran as another user made it, the
-  broker does not start and says so. Change its owner, or remove it while no
-  broker and no key command runs. On a file system without locks, the broker and
-  the commands print a warning and go on; then only you can make sure that the
-  broker is stopped.
   `KEY` and `N` are the `key_ref` and `key_version` the asset was registered
   with (`SELECT key_ref FROM assets WHERE id = '...'`; the log line
   `key_revocation_held` names them too). **Always give `--version`:** without it
@@ -288,6 +279,18 @@ encrypted assets
   broker is told only once the revocation is in the state anchor. Revocations for an
   asset go only to a key broker of the platform or of the asset's
   organization.
+- **The broker's lock file.** One broker at a time can serve a state file.
+  Since 0.3.7 it holds a lock on `broker.json.lock`, next to the state file, and
+  the `encompute keys` commands that change the state need the same lock. The
+  system releases it when the process ends. Run those commands as the user the
+  broker runs as: a command also replaces the state file, and the broker cannot
+  read one that belongs to another user. When the broker cannot open the lock
+  file, it does not start and says so: change the file's owner, or remove it
+  while no broker and no key command runs. On a file system that does not support
+  locks, the broker and the commands print a warning and go on; then only you
+  can make sure that the broker is stopped. If `--broker` is a symbolic link,
+  the file it leads to is used and locked; stop the broker before you change the
+  link.
 - **Failures.** A provider that is unavailable, disabled, refuses the
   organization's context, or no longer decrypts a key version releases
   nothing. There is no fallback to local or plaintext keys. Production
@@ -333,7 +336,7 @@ refuse both, so there is no way back except restoring the backup of step 2.
    one whose message can no longer be read. This list, before the upgrade, shows
    them too. Ask the owner of each asset whether they revoked it, because
    someone who can write to the database could have added both the row and the
-   event. If they did, and no active asset uses the same version of the key,
+   event, or changed the key it names. If they did, and no active asset uses the same version of the key,
    revoke that version in the broker's own state (see "Revocation" above for
    the command, with the broker stopped):
 

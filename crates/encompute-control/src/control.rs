@@ -231,8 +231,7 @@ fn check_ledgers(
             rolled.push(format!("the privacy ledger of {asset} is missing"));
             continue;
         };
-        view.verify()?;
-        if let Err(e) = view.extends(cp) {
+        if let Err(e) = view.verify().and_then(|_| view.extends(cp)) {
             rolled.push(format!("the privacy ledger of {asset}: {}", e.message));
         }
     }

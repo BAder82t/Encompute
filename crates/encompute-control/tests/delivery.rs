@@ -2504,6 +2504,97 @@ fn each_start_names_a_revocation_that_was_never_queued() {
     );
 }
 
+/// Also after a recovery that lost events, which holds back what waits. The
+/// asset named beside it is the one that uses the same version of the key, if
+/// there is one. A key that was changed in the database since the first start
+/// is not named: an operator would revoke another one.
+#[test]
+fn what_is_said_of_a_never_queued_revocation_can_be_relied_on() {
+    const CHILD: &str = "ENCOMPUTE_TEST_NEVER_QUEUED_KEY";
+    if std::env::var_os(CHILD).is_some() {
+        let Some((w, n)) = with_the_broker_up() else {
+            return;
+        };
+        n.up.store(false, SeqCst);
+        let gone = with_key(&w, 0, "shared");
+        let same = with_key(&w, 1, "shared");
+        // IDs are random: until one with another version comes first.
+        for i in 2..60 {
+            let v = w.t.ok(
+                &w.b_owner,
+                "POST",
+                "/v1/assets",
+                Some(
+                    json!({"organization": "modelco", "kind": "model", "name": format!("part-{i}"),
+                            "digest": format!("{i:064x}"),
+                            "key_ref": {"broker": "keybroker-modelco", "provider": "openbao-transit",
+                                        "key_ref": "shared", "key_version": 2}}),
+                ),
+            );
+            if v["id"].as_str().unwrap() < same.as_str() {
+                break;
+            }
+        }
+        revoke_at(&w.t, &w, &gone);
+        eprintln!("SAME {same}");
+        let w = stopped(w, n, |env0| {
+            as_0_3_6(env0);
+            sql(&env0.url).batch_execute("DELETE FROM outbox").unwrap();
+        });
+        w.t.control.tick();
+        with_key(&w, 90, "k-later");
+        w.t.control.checkpoint_audit().unwrap();
+        let url = w.t.env0.url.clone();
+        let last: i64 = sql(&url)
+            .query_one("SELECT max(seq) FROM audit_events", &[])
+            .unwrap()
+            .get(0);
+        let w = stopped(w, n, |env0| {
+            cut_from(&url, last);
+            run_recovery(env0);
+        });
+        eprintln!("START recovered");
+        w.t.control.tick();
+        let w = stopped(w, n, |env0| {
+            sql(&env0.url)
+                .execute(
+                    "UPDATE assets SET key_ref = jsonb_set(key_ref, '{key_ref}', '\"k-victim\"') WHERE id = $1",
+                    &[&gone],
+                )
+                .unwrap();
+        });
+        eprintln!("START changed");
+        w.t.control.tick();
+        return;
+    }
+    let Some(log) = log_of(
+        "what_is_said_of_a_never_queued_revocation_can_be_relied_on",
+        CHILD,
+    ) else {
+        return;
+    };
+    let same = log.lines().find_map(|l| l.strip_prefix("SAME ")).unwrap();
+    let said: Vec<Value> = log
+        .split("START ")
+        .skip(1)
+        .map(|x| {
+            let l: Vec<&str> = x
+                .lines()
+                .filter(|l| l.contains("\"key_revocation_never_queued\""))
+                .collect();
+            assert_eq!(l.len(), 1, "{log}");
+            serde_json::from_str(l[0]).unwrap()
+        })
+        .collect();
+    assert_eq!(said.len(), 2);
+    assert_eq!(said[0]["other_asset"], json!(same));
+    assert_eq!(said[0]["key"], json!("shared"));
+    assert!(said[1].get("key").is_none(), "{}", said[1]);
+    let action = said[1]["action"].as_str().unwrap();
+    assert!(action.contains("Somebody changed it"), "{action}");
+    assert_eq!(said[1]["message"], said[0]["message"]);
+}
+
 /// The log names every message that cannot be read, once, and the asset of a
 /// revocation that did not get through. (The test runs itself to read what is
 /// logged.)

@@ -890,12 +890,7 @@ impl KeyBroker {
         {
             use std::io::Write;
             let mut o = std::fs::OpenOptions::new();
-            o.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                o.mode(0o600);
-            }
+            lock::private(o.write(true).create(true).truncate(true));
             let mut f = o.open(&tmp).map_err(io)?;
             // The mode above applies only to a new file: a leftover one
             // keeps its own, so set it before writing any key.

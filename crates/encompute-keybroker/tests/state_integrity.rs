@@ -348,6 +348,15 @@ fn a_state_file_has_one_lock_whatever_leads_to_it() {
     let mut b = KeyBroker::load(&path, verifier(), kek()).unwrap();
     assert!(release_to(&mut b, IMAGE).is_err());
 
+    // Whoever took the lock keeps to the file that it is for.
+    let held = StateLock::changing(&link).unwrap();
+    let copy = dir.join("copy.json");
+    std::fs::copy(&path, &copy).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&copy, &link).unwrap();
+    assert_eq!(held.state(), std::fs::canonicalize(&path).unwrap());
+    drop(held);
+
     let lock = dir.join("broker.json.lock");
     std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000)).unwrap();
     // (Root opens it all the same.)
@@ -356,6 +365,39 @@ fn a_state_file_has_one_lock_whatever_leads_to_it() {
         assert!(e.message.contains("broker.json.lock"), "{}", e.message);
         assert!(e.message.contains("can be removed"), "{}", e.message);
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Somebody who can write to the directory puts symbolic links where the broker
+/// writes its own files: nothing that they lead to is made, changed or given
+/// away, which matters when root runs a key command.
+#[cfg(unix)]
+#[test]
+fn a_planted_link_is_not_followed() {
+    use encompute_keybroker::StateLock;
+    let dir = tmp("planted");
+    let path = dir.join("broker.json");
+    saved_broker(&path);
+    let b = KeyBroker::load(&path, verifier(), kek()).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let (there, missing) = (dir.join("victim"), dir.join("not-there"));
+    std::fs::write(&there, b"mine").unwrap();
+    let (lock, writing) = (dir.join("broker.json.lock"), dir.join("broker.tmp"));
+    for victim in [&there, &missing] {
+        for own in [&lock, &writing] {
+            std::os::unix::fs::symlink(victim, own).unwrap();
+        }
+        let e = StateLock::changing(&path).err().expect("followed");
+        assert!(e.message.contains("can be removed"), "{}", e.message);
+        assert!(b.save(&path).is_err());
+        for own in [&lock, &writing] {
+            std::fs::remove_file(own).unwrap();
+        }
+    }
+    assert_eq!(std::fs::read(&there).unwrap(), b"mine");
+    assert!(!missing.exists());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    b.save(&path).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

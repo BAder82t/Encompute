@@ -21,11 +21,12 @@ const START_WAIT: Duration = Duration::from_secs(10);
 /// [`KeyBroker::save`]: crate::KeyBroker::save
 pub struct StateLock {
     _file: File,
+    state: PathBuf,
 }
 
 /// The file that `path` leads to, through any symbolic link: one state file has
-/// one lock, and is never replaced by a copy next to it. `path` itself if there
-/// is none yet.
+/// one lock, and a save replaces it and not the link. `path` itself if there is
+/// no such file yet.
 pub(crate) fn real(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
@@ -33,12 +34,55 @@ pub(crate) fn real(path: &Path) -> PathBuf {
 /// Whether the file system has no locks (or its lock service does not
 /// answer), rather than somebody else the lock.
 fn no_locks(e: &std::io::Error) -> bool {
-    // ENOLCK
-    let code = if cfg!(target_os = "linux") { 37 } else { 77 };
-    e.kind() == std::io::ErrorKind::Unsupported || (cfg!(unix) && e.raw_os_error() == Some(code))
+    #[cfg(unix)]
+    if e.raw_os_error() == Some(libc::ENOLCK) {
+        return true;
+    }
+    e.kind() == std::io::ErrorKind::Unsupported
+}
+
+/// For a file that is never a symbolic link: opening one that somebody put in
+/// its place fails, instead of writing to whatever it leads to. Readable by its
+/// owner only.
+pub(crate) fn private(o: &mut OpenOptions) -> &mut OpenOptions {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    o
+}
+
+/// Opens the lock file `name` of `state`, or makes it.
+fn open(name: &Path, state: &Path) -> std::io::Result<File> {
+    let mut o = OpenOptions::new();
+    // A network file system wants both for a lock.
+    o.read(true).write(true);
+    match private(o.clone().create_new(true)).open(name) {
+        Ok(f) => {
+            // Made by another user (root, say) it would keep the broker's user
+            // out. Only a file that is new and empty is given away.
+            #[cfg(unix)]
+            if let Ok(m) = std::fs::metadata(state) {
+                use std::os::unix::fs::MetadataExt;
+                let _ = std::os::unix::fs::fchown(&f, Some(m.uid()), Some(m.gid()));
+            }
+            #[cfg(not(unix))]
+            let _ = state;
+            Ok(f)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => private(&mut o).open(name),
+        Err(e) => Err(e),
+    }
 }
 
 impl StateLock {
+    /// The state file that is locked. Use this from now on, and not the path it
+    /// was found by: a symbolic link can be moved to another file.
+    pub fn state(&self) -> &Path {
+        &self.state
+    }
+
     /// For a broker that serves the state at `path`. Take it before the state
     /// is read.
     pub fn serving(path: &Path) -> Result<Self> {
@@ -76,26 +120,14 @@ impl StateLock {
         let mut name = state.as_os_str().to_owned();
         name.push(".lock");
         let name = PathBuf::from(name);
-        let mut o = OpenOptions::new();
-        // A network file system wants both for a lock.
-        o.read(true).write(true).create(true).truncate(false);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
-        }
-        let file = o.open(&name).map_err(|e| {
-            refuse(format!(
-                "the lock file {}: {e}. It has to belong to the user the broker runs as; while no broker or key command runs, it can be removed",
-                name.display()
-            ))
+        let file = open(&name, &state).map_err(|e| {
+            let what = if std::fs::symlink_metadata(&name).is_ok() {
+                "It has to be a file that belongs to the user the broker runs as. While no broker and no key command runs, it can be removed"
+            } else {
+                "It cannot be made: the user the broker runs as needs write access to this directory"
+            };
+            refuse(format!("the lock file {}: {e}. {what}", name.display()))
         })?;
-        // Made by another user (root, say) it would keep the broker's user out.
-        #[cfg(unix)]
-        if let Ok(m) = std::fs::metadata(&state) {
-            use std::os::unix::fs::MetadataExt;
-            let _ = std::os::unix::fs::fchown(&file, Some(m.uid()), Some(m.gid()));
-        }
         match file.try_lock() {
             Ok(()) => {}
             Err(TryLockError::WouldBlock) => return Ok(None),
@@ -104,10 +136,13 @@ impl StateLock {
                 name.display()
             ),
             Err(TryLockError::Error(e)) => {
-                return Err(refuse(format!("the lock file {}: {e}", name.display())))
+                return Err(refuse(format!(
+                    "the lock file {}: {e}. Put the state file on a file system that supports locks",
+                    name.display()
+                )))
             }
         }
-        Ok(Some(Self { _file: file }))
+        Ok(Some(Self { _file: file, state }))
     }
 }
 

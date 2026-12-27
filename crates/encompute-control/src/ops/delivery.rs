@@ -113,8 +113,10 @@ pub(crate) struct Waiting {
     /// Held back by a recovery that lost events: the key may have been
     /// replaced, and the event that says so may be among them.
     held: bool,
-    /// An earlier release made no message for it: there is nothing to send.
-    never_queued: bool,
+    /// An earlier release made no message for it, and there is nothing to
+    /// send: the hash and the version of the key its row showed at the first
+    /// start of 0.3.7.
+    never_queued: Option<(String, String)>,
 }
 
 impl Waiting {
@@ -132,7 +134,10 @@ impl Waiting {
             at: u64::try_from(e.at_us / 1_000_000).unwrap_or(0),
             address: e.refs.get("address_sha256").cloned(),
             held: e.refs.contains_key("held"),
-            never_queued: e.refs.contains_key("never_queued"),
+            never_queued: e.refs.contains_key("never_queued").then(|| {
+                let get = |k: &str| e.refs.get(k).cloned().unwrap_or_default();
+                (get("key_sha256"), get("key_version"))
+            }),
         }
     }
 }
@@ -470,6 +475,16 @@ impl Revocations {
             })
             .map(|(id, _)| id.clone())
     }
+}
+
+/// The hash and the version of the key `key` that the row of an asset of
+/// `organization` shows.
+fn shown_key(organization: &str, key: &Value) -> (String, String) {
+    let get = |k: &str| key[k].as_str().unwrap_or("");
+    (
+        key_hash(organization, get("broker"), get("key_ref")),
+        key["key_version"].to_string(),
+    )
 }
 
 /// None for the first three failures in a row, then 2 s, 4 s and so on.
@@ -1010,6 +1025,7 @@ impl Control {
             let key: Value = r.get(2);
             let broker = key["broker"].as_str().unwrap_or("");
             let message = crate::model::new_id("msg");
+            let shown = shown_key(&organization, &key);
             audit::append(
                 t,
                 &self.signer,
@@ -1024,7 +1040,9 @@ impl Control {
                 .org(&organization)
                 .r#ref("broker", audit::name_reference(broker))
                 .r#ref("message", message)
-                .r#ref("never_queued", "true"),
+                .r#ref("never_queued", "true")
+                .r#ref("key_sha256", shown.0)
+                .r#ref("key_version", shown.1),
             )?;
         }
         Ok(())
@@ -1038,7 +1056,7 @@ impl Control {
             self.revocations()
                 .waiting
                 .iter()
-                .filter(|(id, w)| w.never_queued && !named.contains(*id))
+                .filter(|(id, w)| w.never_queued.is_some() && !named.contains(*id))
                 .map(|(id, w)| (id.clone(), w.clone()))
                 .collect()
         };
@@ -1048,11 +1066,14 @@ impl Control {
                 .conn()?
                 .query_opt(
                     "SELECT a.key_ref,
-                            (SELECT min(o.id) FROM assets o
+                            (SELECT o.id FROM assets o
                               WHERE o.status = 'active' AND o.id <> a.id
                                 AND o.organization_id = a.organization_id
                                 AND o.key_ref->>'broker' = a.key_ref->>'broker'
-                                AND o.key_ref->>'key_ref' = a.key_ref->>'key_ref')
+                                AND o.key_ref->>'key_ref' = a.key_ref->>'key_ref'
+                              ORDER BY o.key_ref->>'key_version'
+                                       IS DISTINCT FROM a.key_ref->>'key_version', o.id
+                              LIMIT 1)
                        FROM assets a WHERE a.id = $1",
                     &[&w.asset],
                 )
@@ -1063,9 +1084,22 @@ impl Control {
                     r.try_get(1).ok().flatten(),
                 )
             });
+            let org = w.organization.as_deref().unwrap_or("");
             let mut l = LogLine::new(&self.service_id, "key_revocation_never_queued")
                 .id("message", Some(&message))
-                .field("asset", &w.asset)
+                .field("asset", &w.asset);
+            // Its row named another key at the first start: which one to revoke,
+            // the database cannot say.
+            if w.never_queued != Some(shown_key(org, &key)) {
+                l.field(
+                    "action",
+                    "an earlier release made no message to a key broker for the revocation of this asset, and the database no longer shows the key that it showed at the first start of 0.3.7. Somebody changed it. Find the key in the asset owner's records or in a log of an earlier start, and do not revoke the one in the database. When it is dealt with, run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                )
+                .emit();
+                self.deliveries().named.insert(message);
+                continue;
+            }
+            l = l
                 .field("broker", key["broker"].as_str().unwrap_or(&w.broker))
                 .field("key", key["key_ref"].as_str().unwrap_or(""))
                 .field("key_version", key["key_version"].as_u64().unwrap_or(0));
@@ -1074,7 +1108,7 @@ impl Control {
             }
             l.field(
                 "action",
-                "an audit event from before the upgrade says that this asset was revoked, but there is no message to its key broker, which may still release the key, and none is sent now. Ask the asset's owner whether they revoked it: such an event is not proof. If they did, and no active asset uses this version of the key (`other_asset` is one with the same key), stop the broker, revoke this version (`encompute keys revoke --asset KEY --version N`, with the --broker and key options the broker runs with) and start it again. Then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                "an audit event from before the upgrade says that this asset was revoked, but there is no message to its key broker, which may still release the key, and none is sent now. Ask the asset's owner whether they revoked it, and whether this was its key: neither the event nor the database is proof. If so, and no active asset uses this version of the key (`other_asset` is one with the same key, and with the same version if there is one), stop the broker, revoke this version (`encompute keys revoke --asset KEY --version N`, with the --broker and key options the broker runs with) and start it again. Then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
             )
             .emit();
             self.deliveries().named.insert(message);
@@ -1106,6 +1140,12 @@ impl Control {
                 .r#ref("broker", w.broker.clone())
                 .r#ref("message", message.clone())
                 .r#ref("held", "events_lost");
+                if let Some((key, version)) = &w.never_queued {
+                    d = d
+                        .r#ref("never_queued", "true")
+                        .r#ref("key_sha256", key.clone())
+                        .r#ref("key_version", version.clone());
+                }
                 if let Some(a) = &w.address {
                     d = d.r#ref("address_sha256", a.clone());
                 }
