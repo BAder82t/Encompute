@@ -167,6 +167,9 @@ broker that takes it revokes every version of the key for good.
   (`broker.json.lock`), which has to belong to the user the broker runs as. A
   second broker waits ten seconds and then does not start.
   [deployment.md](deployment.md#keys-bring-your-own-key) has the details.
+  `keys serve --stop-with-stdin` is new: the broker stops when its standard
+  input ends. The fine-tuning functions of the Python SDK use it, so that a run
+  that crashed leaves no broker behind and can be resumed.
 - **Revoking one of two active assets that use the same key no longer revokes
   the key.** A broker revokes every version of a key at once, so the message
   waits until the other asset is revoked too, or, if the two use different
@@ -229,7 +232,10 @@ The full steps are in
    `revocations_without_record`, ask the owners of the assets it names whether
    they revoked them: no audit event says so, and no key broker is told. The same
    line can appear later, about a minute after a row was changed.
-6. Upgrade each compiled artifact with `encompute migrate ARTIFACT --out DIR`,
+6. Upgrade every key broker (the `encompute` command) too, with the broker
+   stopped. The fix for a key revoked by hand needs 0.3.7 in both the command and
+   the running broker.
+7. Upgrade each compiled artifact with `encompute migrate ARTIFACT --out DIR`,
    or recompile it: 0.3.7 refuses one compiled by 0.3.6 (`ENC1401`). Do it on
    every party that shares the artifact.
 

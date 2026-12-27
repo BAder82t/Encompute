@@ -24,6 +24,9 @@ for _ in $(seq 120); do docker compose exec -T postgres psql -h 127.0.0.1 -q -U 
 # One transaction, stopping at the first error: a partial restore fails
 # (and leaves the database as it was) instead of reporting success.
 docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 --single-transaction -U encompute encompute < "$DIR/db.sql" >/dev/null
+# Compose makes the volumes, so that `docker compose down -v` removes them later.
+# `docker run` would make them without Compose's labels.
+docker compose up --no-start control evaluator keybroker >/dev/null
 untar() { docker run --rm -v "encompute_$1:/v" -v "$DIR:/b:ro" alpine sh -c "$2"; }
 untar anchor '[ -z "$(ls -A /v)" ] && tar -C /v -xf /b/anchor.tar && echo "anchor restored" || echo "anchor kept (existing anchor is authoritative)"'
 untar broker '[ -z "$(ls -A /v)" ] && tar -C /v -xf /b/broker.tar && echo "broker restored" || echo "broker kept (existing broker state is authoritative)"'

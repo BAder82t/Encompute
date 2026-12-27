@@ -835,9 +835,9 @@ live), APPROVAL (a withdrawn asset approval held again), MEMBERSHIP (an
 organization listed again in a project it left) or ROLE (a removed role
 held again) when that is what the database undid. That happens when an older
 database backup was restored, or the database was edited. When the entries of a
-privacy ledger were changed, and not only removed from its end, the refusal says
-so (`Its entries were changed in the database`), with or without the words
-`STATE ROLLBACK`. Recovery does not repair that: restore the entries from a
+privacy ledger were changed so that they no longer fit together, and not only
+removed from its end, the refusal says so (`Its entries were changed in the
+database`), with or without the words `STATE ROLLBACK`. Recovery does not repair that: restore the entries from a
 backup first. Otherwise recovery is explicit:
 
 ```sh

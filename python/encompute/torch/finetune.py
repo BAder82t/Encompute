@@ -385,11 +385,24 @@ def _refuse_revoked(cli: str, mc: Path, anchors: List[str], spec: dict,
                        + (f" ({why})" if why else "") + "; refusing until it is resolved")
 
 
+# The key broker this process started for each run directory. Only one broker
+# can serve a state file, and a run that failed may have left its own running.
+_BROKERS: Dict[Path, subprocess.Popen] = {}
+
+
 def _start_broker(cli: str, mc: Path, mock_root: str) -> Tuple[subprocess.Popen, str]:
+    earlier = _BROKERS.pop(mc.resolve(), None)
+    if earlier and earlier.poll() is None:
+        earlier.terminate()
+        earlier.wait()
     port = _port()
+    # The broker stops when its standard input ends, so it does not outlive
+    # this process, however that ends.
     p = subprocess.Popen([cli, "keys", "serve", "--listen", f"127.0.0.1:{port}",
-                          "--mock-root", mock_root, "--broker", "broker.json"],
-                         cwd=mc, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                          "--mock-root", mock_root, "--broker", "broker.json",
+                          "--stop-with-stdin"], cwd=mc, stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    _BROKERS[mc.resolve()] = p
     _wait_port(port, p, "the key broker")
     return p, f"http://127.0.0.1:{port}"
 

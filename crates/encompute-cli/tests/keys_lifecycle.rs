@@ -793,3 +793,41 @@ fn a_key_is_revoked_by_hand_only_while_the_broker_is_stopped() {
         true
     );
 }
+
+/// A broker that a program started for itself ends with that program, however
+/// it ends: its state can then be served again at once.
+#[test]
+fn a_broker_started_with_stop_with_stdin_ends_with_its_standard_input() {
+    let d = Dir::new("stdin");
+    let root = setup(&d);
+    let (b, kek) = (d.p("b.json"), d.p("k.kek"));
+    ok(
+        &strs(&protect(&d, "prod-policy.json", &["--kek", &kek])),
+        &[],
+    );
+    let mut c = Running(
+        Command::new(env!("CARGO_BIN_EXE_encompute"))
+            .args(["keys", "serve", "--listen", "127.0.0.1:0"])
+            .args(["--mock-root", &root, "--broker", &b, "--kek", &kek])
+            .arg("--stop-with-stdin")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    use std::io::BufRead;
+    let mut said = std::io::BufReader::new(c.0.stderr.take().unwrap()).lines();
+    assert!(said.any(|l| l.unwrap().contains("key broker modelco")));
+    // It serves while the other end is open.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(c.0.try_wait().unwrap().is_none());
+    drop(c.0.stdin.take());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while c.0.try_wait().unwrap().is_none() {
+        assert!(std::time::Instant::now() < until, "still running");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let args = ["keys", "revoke", "--asset", "weights", "--version", "1"];
+    ok(&[&args[..], &["--broker", &b, "--kek", &kek]].concat(), &[]);
+}

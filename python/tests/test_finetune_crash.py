@@ -125,3 +125,23 @@ def test_crash_then_recover_and_resume(point, survives, tmp_path):
                     r.resume(str(mc / "checkpoints" / f"round-{first}.enc"))
     finally:
         r.close()
+
+
+def test_resume_in_the_process_that_already_runs_a_broker(tmp_path):
+    """A run that failed, or a result that was not closed, leaves its key
+    broker running. Only one broker can serve a state file, so the next one
+    has to replace it."""
+    W = tmp_path / "run"
+    env = dict(os.environ, ENCOMPUTE_TRAINING_FAILPOINT="", ENCOMPUTE_CLI=CLI)
+    p = subprocess.run([sys.executable, "-c", SETUP, str(W)], env=env, capture_output=True,
+                       text=True, timeout=300)
+    assert p.returncode == 0, p.stdout + p.stderr
+    first = ft.finetune(resume=str(W), verbose=False)
+    second = ft.finetune(resume=str(W), verbose=False)
+    try:
+        assert second.satisfied, second.report
+        assert first._ctx["broker_proc"].poll() is not None
+        assert second._ctx["broker_proc"].poll() is None
+    finally:
+        second.close()
+        first.close()

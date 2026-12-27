@@ -571,6 +571,11 @@ pub enum BrokerCmd {
         /// Requests allowed per source address per minute.
         #[arg(long, default_value_t = encompute_runtime::keybroker::REQUESTS_PER_MINUTE)]
         requests_per_minute: u32,
+        /// Stop when standard input ends. For a program that starts the broker
+        /// and keeps the other end open: the broker then never outlives it,
+        /// even when that program crashes.
+        #[arg(long)]
+        stop_with_stdin: bool,
         #[command(flatten)]
         trust: TrustArgs,
         #[command(flatten)]
@@ -813,9 +818,18 @@ pub fn broker(cmd: BrokerCmd) -> Result<ExitCode> {
         BrokerCmd::Serve {
             listen,
             requests_per_minute,
+            stop_with_stdin,
             trust,
             file,
         } => {
+            if stop_with_stdin {
+                // Like SIGTERM: a save replaces the state file in one step, so
+                // stopping in the middle of one leaves the old state.
+                std::thread::spawn(|| {
+                    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+                    std::process::exit(0);
+                });
+            }
             let mut file = file;
             let held = StateLock::serving(&file.broker)?;
             file.broker = held.state().to_owned();
