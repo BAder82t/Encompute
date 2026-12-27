@@ -18,8 +18,9 @@ recompiled.
   checkpoint were linked by an unkeyed hash, which anyone who can write the
   database can compute. The next checkpoint, or the next start, accepted a
   planted event, signed a checkpoint over it and anchored it; no alarm was
-  raised. The audit trail did not drive approvals, keys or budgets, so none
-  of those could be obtained this way. Each event is now signed by the
+  raised. In 0.3.x the audit trail does not drive approvals, keys or budgets,
+  so in those releases none of them could be obtained with a forged event. Each
+  event is now signed by the
   control plane's key when it is written, over the service, the event's
   position, the previous event's hash and the whole event. Start-up, every
   checkpoint, the background tick and recovery refuse an event after the
