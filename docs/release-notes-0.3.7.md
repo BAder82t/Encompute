@@ -79,12 +79,12 @@ asset's release policy.
 
 - If the broker had no address in the control plane, or its service account was
   disabled, when the asset was revoked, there was no message, and 0.3.7 sends
-  none either, because the key may have been replaced since. Its first start
-  names each in the log line `key_revocation_never_queued`, and `/ready` warns
+  none either, because the key may have been replaced since. Each start
+  names every one in the log line `key_revocation_never_queued`, and `/ready` warns
   until an operator has dealt with it.
   [deployment.md](deployment.md#upgrading-from-036-to-037) has a query that
-  lists those assets before the upgrade. Revoke each key in the broker's own
-  state, with the broker stopped.
+  lists those assets before the upgrade. Ask the owner of each, and then revoke
+  the key in the broker's own state, with the broker stopped.
 - 0.3.7 also delivers the messages an earlier version gave up on. **If you
   have already revoked such a key by hand and replaced it, read step 3 of the
   upgrade first:** a broker revokes every version of a key at once.
@@ -154,10 +154,16 @@ broker that takes it revokes every version of the key for good.
   and `upgrade-state`. Stop the broker, run the command, and start it again.
   Before, the command reported success, but the running broker did not notice
   the change and undid it with its next save, so **a key revoked that way became
-  active again**. If you ever revoked a key by hand while its broker ran, check
-  the key's `revoked` field in the broker's state file, and revoke it again if
-  it is `false`. Scripts that change keys under a running broker have to be
-  adapted. 0.3.7 keeps a lock file next to the state file (`broker.json.lock`).
+  active again**. The refusal needs 0.3.7 on both sides: a 0.3.7 command does not
+  notice a running 0.3.6 broker. If you ever revoked a key by hand while its
+  broker ran, restart the broker, then check the key's `revoked` field in the
+  broker's state file. If it is `false`, stop the broker, revoke the key again
+  and start the broker. Before the restart the field proves nothing. Scripts
+  that change keys under a running broker have to be adapted.
+- **Only one key broker can serve a state file.** 0.3.7 locks a file next to it
+  (`broker.json.lock`), which has to belong to the user the broker runs as. A
+  second broker waits ten seconds and then does not start.
+  [deployment.md](deployment.md#keys-bring-your-own-key) has the details.
 - **Revoking one of two active assets that use the same key no longer revokes
   the key.** A broker revokes every version of a key at once, so the message
   waits until the other asset is revoked too, or, if the two use different

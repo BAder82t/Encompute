@@ -61,6 +61,8 @@ pub struct Deliveries {
     /// The messages (by the ID they were signed with) that a thread is sending
     /// or recording: a request and the background thread can do so at once.
     under_way: BTreeSet<String>,
+    /// The revocations without a message that the log has named.
+    named: BTreeSet<String>,
     /// Whether there are more rows that no event mentions than are
     /// remembered: the log said so once, and names no more of them.
     crowded: bool,
@@ -111,6 +113,8 @@ pub(crate) struct Waiting {
     /// Held back by a recovery that lost events: the key may have been
     /// replaced, and the event that says so may be among them.
     held: bool,
+    /// An earlier release made no message for it: there is nothing to send.
+    never_queued: bool,
 }
 
 impl Waiting {
@@ -128,6 +132,7 @@ impl Waiting {
             at: u64::try_from(e.at_us / 1_000_000).unwrap_or(0),
             address: e.refs.get("address_sha256").cloned(),
             held: e.refs.contains_key("held"),
+            never_queued: e.refs.contains_key("never_queued"),
         }
     }
 }
@@ -521,6 +526,9 @@ impl Control {
             if let Err(e) = self.record_delivery(&id, &taken) {
                 problem = Some(e);
             }
+        }
+        if let Err(e) = self.name_never_queued() {
+            problem = problem.or(Some(e));
         }
         // Then the revocations signed events mention, and only then the rest:
         // whatever else is in the outbox does not keep one of them back.
@@ -973,7 +981,8 @@ impl Control {
     /// key broker had no address or its service account was disabled (or the
     /// message is no longer one that can be sent): the broker still holds the
     /// key. Nothing is sent now either, since the key may have been replaced
-    /// since. An operator is told, until they say that it was dealt with.
+    /// since. An operator is told (`name_never_queued`), until they say that it
+    /// was dealt with.
     /// `told`: the assets whose message waits. An asset that only its row
     /// shows as revoked is reported as such (`revocations_without_record`).
     fn note_never_queued(&self, t: &mut impl GenericClient, told: &BTreeSet<String>) -> Result<()> {
@@ -1014,20 +1023,61 @@ impl Control {
                 )
                 .org(&organization)
                 .r#ref("broker", audit::name_reference(broker))
-                .r#ref("message", message.clone())
+                .r#ref("message", message)
                 .r#ref("never_queued", "true"),
             )?;
-            LogLine::new(&self.service_id, "key_revocation_never_queued")
-                .id("message", Some(&message))
-                .field("asset", &asset)
-                .field("broker", broker)
-                .field("key", key["key_ref"].as_str().unwrap_or(""))
-                .field("key_version", key["key_version"].as_u64().unwrap_or(0))
-                .field(
-                    "action",
-                    "an earlier release revoked this asset, but there is no message to its key broker, which may still release the key, and none is sent now: ask the asset's owner. Unless another asset still uses it, stop the broker, revoke this version (`encompute keys revoke --asset KEY --version N`, with the --broker and key options the broker runs with) and start it again. Then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+        }
+        Ok(())
+    }
+
+    /// Names in the log, once in each run of the service, the revocations an
+    /// earlier release made no message for and no operator has dealt with.
+    fn name_never_queued(&self) -> Result<()> {
+        let waiting: Vec<(String, Waiting)> = {
+            let named = self.deliveries().named.clone();
+            self.revocations()
+                .waiting
+                .iter()
+                .filter(|(id, w)| w.never_queued && !named.contains(*id))
+                .map(|(id, w)| (id.clone(), w.clone()))
+                .collect()
+        };
+        for (message, w) in waiting {
+            let row = self
+                .db
+                .conn()?
+                .query_opt(
+                    "SELECT a.key_ref,
+                            (SELECT min(o.id) FROM assets o
+                              WHERE o.status = 'active' AND o.id <> a.id
+                                AND o.organization_id = a.organization_id
+                                AND o.key_ref->>'broker' = a.key_ref->>'broker'
+                                AND o.key_ref->>'key_ref' = a.key_ref->>'key_ref')
+                       FROM assets a WHERE a.id = $1",
+                    &[&w.asset],
                 )
-                .emit();
+                .map_err(db_err)?;
+            let (key, other): (Value, Option<String>) = row.map_or((Value::Null, None), |r| {
+                (
+                    r.try_get(0).unwrap_or_default(),
+                    r.try_get(1).ok().flatten(),
+                )
+            });
+            let mut l = LogLine::new(&self.service_id, "key_revocation_never_queued")
+                .id("message", Some(&message))
+                .field("asset", &w.asset)
+                .field("broker", key["broker"].as_str().unwrap_or(&w.broker))
+                .field("key", key["key_ref"].as_str().unwrap_or(""))
+                .field("key_version", key["key_version"].as_u64().unwrap_or(0));
+            if let Some(o) = other {
+                l = l.field("other_asset", o);
+            }
+            l.field(
+                "action",
+                "an audit event from before the upgrade says that this asset was revoked, but there is no message to its key broker, which may still release the key, and none is sent now. Ask the asset's owner whether they revoked it: such an event is not proof. If they did, and no active asset uses this version of the key (`other_asset` is one with the same key), stop the broker, revoke this version (`encompute keys revoke --asset KEY --version N`, with the --broker and key options the broker runs with) and start it again. Then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+            )
+            .emit();
+            self.deliveries().named.insert(message);
         }
         Ok(())
     }

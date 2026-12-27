@@ -293,12 +293,69 @@ fn a_running_broker_does_not_undo_a_change_of_its_file() {
     assert!(release_to(&mut restarted, IMAGE).is_err());
     restarted.save(&path).unwrap();
 
+    // Nor over another change of the same state, which has the same generation.
+    let (one, other) = (
+        KeyBroker::load(&path, verifier(), kek()).unwrap(),
+        KeyBroker::load(&path, verifier(), kek()).unwrap(),
+    );
+    one.save(&path).unwrap();
+    assert!(other.save(&path).is_err());
+    let mut restarted = KeyBroker::load(&path, verifier(), kek()).unwrap();
+    restarted.revoke_all("patients").unwrap();
+    restarted.save(&path).unwrap();
+
     // Nor over one that cannot be read, or an older copy put back.
     std::fs::write(&path, b"{").unwrap();
     assert!(restarted.save(&path).is_err());
     std::fs::write(&path, &revoked).unwrap();
     assert!(restarted.save(&path).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), revoked);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// One state file has one lock and one content, whatever symbolic link leads to
+/// it. A lock file that the broker's user cannot open is named.
+#[cfg(unix)]
+#[test]
+fn a_state_file_has_one_lock_whatever_leads_to_it() {
+    use encompute_keybroker::StateLock;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp("lock");
+    let (path, link) = (dir.join("broker.json"), dir.join("link.json"));
+    saved_broker(&path);
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+
+    let held = StateLock::serving(&link).unwrap();
+    for p in [&path, &link] {
+        let e = StateLock::changing(p).err().expect("changed while served");
+        assert!(e.message.contains("Stop the broker"), "{}", e.message);
+    }
+    // A second broker waits for a while, and then does not start.
+    let e = StateLock::serving(&path).err().expect("served twice");
+    assert!(e.message.contains("One broker at a time"), "{}", e.message);
+    // The one it replaces may still be ending.
+    let ending = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        drop(held);
+    });
+    drop(StateLock::serving(&path).unwrap());
+    ending.join().unwrap();
+
+    let mut b = KeyBroker::load(&link, verifier(), kek()).unwrap();
+    b.revoke_all("patients").unwrap();
+    b.save(&link).unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    let mut b = KeyBroker::load(&path, verifier(), kek()).unwrap();
+    assert!(release_to(&mut b, IMAGE).is_err());
+
+    let lock = dir.join("broker.json.lock");
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // (Root opens it all the same.)
+    if std::fs::File::open(&lock).is_err() {
+        let e = StateLock::serving(&path).err().unwrap();
+        assert!(e.message.contains("broker.json.lock"), "{}", e.message);
+        assert!(e.message.contains("can be removed"), "{}", e.message);
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -265,11 +265,20 @@ encrypted assets
   `encompute keys revoke --asset KEY --version N`, and start it again. Give the
   command the options the broker runs with: `--broker`, and `--kek` or
   `--root-key`, `--organization` and `--wrapped-kek`. **The broker must be
-  stopped.** It reads its state once, when it starts. Since 0.3.7 the command
-  refuses while a broker runs on the state file, and a broker does not write
-  over a state that something else changed. Up to 0.3.6 the command succeeds,
-  but the running broker still releases the key, and its next save makes the
-  revoked version active again, without an alarm.
+  stopped.** It reads its state once, when it starts. When the command and the
+  running broker are both 0.3.7 or later, the command refuses, and a broker
+  does not write over a state that something else changed. **When either is
+  older, the command succeeds,** but the running broker still releases the key,
+  and its next save makes the revoked version active again, without an alarm.
+- **The broker's lock file.** One broker at a time can serve a state file.
+  Since 0.3.7 it holds a lock on `broker.json.lock`, next to the state file, and
+  the `encompute keys` commands that change the state need the same lock. The
+  system releases it when the process ends. The file has to belong to the user
+  the broker runs as: if a key command that ran as another user made it, the
+  broker does not start and says so. Change its owner, or remove it while no
+  broker and no key command runs. On a file system without locks, the broker and
+  the commands print a warning and go on; then only you can make sure that the
+  broker is stopped.
   `KEY` and `N` are the `key_ref` and `key_version` the asset was registered
   with (`SELECT key_ref FROM assets WHERE id = '...'`; the log line
   `key_revocation_held` names them too). **Always give `--version`:** without it
@@ -317,20 +326,24 @@ refuse both, so there is no way back except restoring the backup of step 2.
 
    0.3.6 made no message at all when the broker had no address, or its service
    account was disabled, at the moment of the revocation. 0.3.7 does not send
-   one later either, because the key may have been replaced since. Its first
-   start (or `recover`, if that runs first) names each of them in the log line
-   `key_revocation_never_queued`, and `/ready` lists the warning
+   one later either, because the key may have been replaced since. Each start
+   names every one of them in the log line `key_revocation_never_queued`, and `/ready` lists the warning
    `key_revocation_undelivered` after five minutes, until you have run
    `encompute-control resolve-revocation` for each `message`. The same goes for
-   one whose message can no longer be read. To list them before the upgrade, and
-   revoke each key in the broker's own state (see "Revocation" above for the
-   command, with the broker stopped):
+   one whose message can no longer be read. This list, before the upgrade, shows
+   them too. Ask the owner of each asset whether they revoked it, because
+   someone who can write to the database could have added both the row and the
+   event. If they did, and no active asset uses the same version of the key,
+   revoke that version in the broker's own state (see "Revocation" above for
+   the command, with the broker stopped):
 
    ```sql
    SELECT a.id, a.key_ref->>'broker' AS broker, a.key_ref->>'key_ref' AS key,
           a.key_ref->>'key_version' AS version
      FROM assets a
     WHERE a.status = 'revoked' AND a.key_ref->>'broker' IS NOT NULL
+      AND a.id IN (SELECT resource_id FROM audit_events
+                    WHERE action = 'asset.revoked')
       AND NOT EXISTS (SELECT 1 FROM outbox o
                        WHERE o.envelope->'payload'->>'asset' = a.id);
    ```
@@ -948,8 +961,9 @@ and `encompute_audit_checkpoint_overdue_seconds` show the three ages. Messages
 to key brokers are sent apart from this work, one for each broker in turn. A
 broker that does not answer delays the others by its timeout, 30 seconds, not
 by one for each message, and is then asked less often, at least once a minute.
-A request that revokes an asset sends the message itself, so it can take that
-long to answer; the revocation is in force before.
+A request that revokes an asset sends the message itself, and any other that
+waits, so with brokers that do not answer it can take about a minute; the
+revocation is in force before.
 
 `/ready` also answers 503 as soon as a check has found the audit chain broken
 or behind the anchor (`audit_chain`), and until a complete pass finds it whole
@@ -1113,7 +1127,7 @@ Every refusal is ENC2605.
     key it was registered with; then there is no message, and only the audit
     event `key.revocation.waiting` with `key_changed` names the asset. One with
     `never_queued` is a revocation of an earlier release that made no message;
-    the first start of 0.3.7 named it in the log (`key_revocation_never_queued`).
+    each start names it in the log (`key_revocation_never_queued`).
     Before
     you move a key broker to another address, let it take what waits for it; a
     waiting revocation is sent to the old address only. When the message cannot or must not be

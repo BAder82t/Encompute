@@ -175,7 +175,9 @@ every form of database-administrator compromise:
   such a one too. An owner who did revoke one revokes it
   again, and the broker is told. When someone who could write to the database
   before the upgrade both planted an event and changed the row, the control
-  plane takes the revocation for genuine and says nothing.
+  plane takes the revocation for genuine. It sends nothing. If the asset has a
+  key in a key broker, the log names it (`key_revocation_never_queued`) and
+  `/ready` warns; for any other asset nothing says so.
 - **A key broker can get a revocation twice when the service stops within
   seconds of the delivery** and someone cuts the newest event off and marks the
   message as undelivered. This does harm only if the key was replaced in the

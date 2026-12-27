@@ -53,8 +53,8 @@ recompiled.
   when it has waited longer than its seven days. The first start of 0.3.7 also
   delivers the ones an earlier version gave up on. It names those for which an
   earlier version never made a message, because the broker had no address or its
-  service account was disabled (`key_revocation_never_queued`), and warns until
-  an operator has dealt with them. When a revocation has
+  service account was disabled (`key_revocation_never_queued`), at every start,
+  and warns until an operator has dealt with them. When a revocation has
   waited for five minutes, the control plane logs
   `key_revocation_undelivered`, `/ready` lists it under `warnings`, and
   `encompute_undelivered_revocation_seconds` shows for how long. Signed audit
@@ -78,11 +78,12 @@ recompiled.
   but a running broker reads that file only when it starts. It still released
   the key, and its next save made the revoked version active again. The `keys`
   commands that change the state (`protect`, `challenge`, `release`, `rotate`,
-  `revoke`, `rewrap`, `upgrade-state`) now refuse while a broker runs on the
-  file, and a broker does not write over a state that something else changed.
-  Both use a file next to the state, named like it with `.lock` added. Stop the
-  broker first, and start it again afterwards. All earlier releases have this
-  problem.
+  `revoke`, `rewrap`, `upgrade-state`) now refuse while a broker of 0.3.7 or
+  later runs on the file, and such a broker does not write over a state that
+  something else changed. Two brokers can no longer serve one state file. This
+  uses a file next to the state, named like it with `.lock` added. Stop the
+  broker first, and start it again afterwards. A running broker of an earlier
+  release is not noticed. All earlier releases have this problem.
 - **A recovery could have a key destroyed that nobody revoked
   (ENC-SF-2026-418).** Someone who can write to the database could mark an asset
   as revoked. The state anchor took that over, and `encompute-control recover`

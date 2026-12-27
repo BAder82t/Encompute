@@ -219,6 +219,8 @@ fn check_ledgers(
     a: &crate::anchor::StateAnchor,
     rolled_back: &dyn Fn(&str, String) -> Error,
 ) -> Result<()> {
+    // All of them: an operator has to know what recovery will freeze.
+    let mut rolled = vec![];
     for (asset, cp) in &a.ledgers {
         let Some(view) = load_ledger(c, asset)? else {
             // A frozen ledger whose asset the database does not hold
@@ -226,18 +228,16 @@ fn check_ledgers(
             if a.frozen.contains(asset) && revoked_status(c, asset)?.is_none() {
                 continue;
             }
-            return Err(rolled_back(
-                "PRIVACY",
-                format!("the privacy ledger of {asset} is missing"),
-            ));
+            rolled.push(format!("the privacy ledger of {asset} is missing"));
+            continue;
         };
         view.verify()?;
-        view.extends(cp).map_err(|e| {
-            rolled_back(
-                "PRIVACY",
-                format!("the privacy ledger of {asset}: {}", e.message),
-            )
-        })?;
+        if let Err(e) = view.extends(cp) {
+            rolled.push(format!("the privacy ledger of {asset}: {}", e.message));
+        }
+    }
+    if !rolled.is_empty() {
+        return Err(rolled_back("PRIVACY", rolled.join("; ")));
     }
     // A ledger the anchor froze stays frozen, whatever the database says.
     for asset in &a.frozen {

@@ -2433,6 +2433,77 @@ fn a_message_is_sent_once_however_many_deliver() {
     assert_eq!(recorded, got);
 }
 
+/// What the test `name` logs, run by itself with the variable `child` set.
+/// `None` without a database.
+fn log_of(name: &str, child: &str) -> Option<String> {
+    std::env::var_os("ENCOMPUTE_TEST_DATABASE_URL")?;
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture"])
+        .env(child, "1")
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{log}");
+    Some(log)
+}
+
+/// Each start names a revocation that 0.3.6 made no message for, once, with
+/// the message that the audit trail has and an active asset that uses the same
+/// key, until an operator has dealt with it.
+#[test]
+fn each_start_names_a_revocation_that_was_never_queued() {
+    const CHILD: &str = "ENCOMPUTE_TEST_NEVER_QUEUED_LOG";
+    if std::env::var_os(CHILD).is_some() {
+        let Some((w, n)) = with_the_broker_up() else {
+            return;
+        };
+        n.up.store(false, SeqCst);
+        let (gone, used) = (with_key(&w, 0, "shared"), with_key(&w, 1, "shared"));
+        revoke_at(&w.t, &w, &gone);
+        let mut w = stopped(w, n, |env0| {
+            as_0_3_6(env0);
+            sql(&env0.url).batch_execute("DELETE FROM outbox").unwrap();
+        });
+        let message = events(&w.t.env0.url, "key.revocation.waiting").remove(0);
+        eprintln!("WANT {gone} {used} {message}");
+        for i in 0..3 {
+            eprintln!("START {i}");
+            w.t.control.tick();
+            w.t.control.tick();
+            if i == 1 {
+                w.t.control.resolve_revocation("op", &message).unwrap();
+            }
+            w = stopped(w, n, |_| ());
+        }
+        return;
+    }
+    let Some(log) = log_of("each_start_names_a_revocation_that_was_never_queued", CHILD) else {
+        return;
+    };
+    let want = log.lines().find_map(|l| l.strip_prefix("WANT ")).unwrap();
+    let want: Vec<&str> = want.split(' ').collect();
+    let said: Vec<Vec<&str>> = log
+        .split("START ")
+        .skip(1)
+        .map(|x| {
+            x.lines()
+                .filter(|l| l.contains("\"key_revocation_never_queued\""))
+                .collect()
+        })
+        .collect();
+    let counts: Vec<usize> = said.iter().map(Vec::len).collect();
+    assert_eq!(counts, [1, 1, 0], "{log}");
+    let l: Value = serde_json::from_str(said[0][0]).unwrap();
+    assert_eq!(
+        [&l["asset"], &l["other_asset"], &l["message"]],
+        [want[0], want[1], want[2]]
+    );
+    assert_eq!(
+        (&l["key"], &l["key_version"]),
+        (&json!("shared"), &json!("1"))
+    );
+}
+
 /// The log names every message that cannot be read, once, and the asset of a
 /// revocation that did not get through. (The test runs itself to read what is
 /// logged.)
@@ -2453,20 +2524,12 @@ fn the_log_names_each_message_that_does_not_get_through() {
         }
         return;
     }
-    if std::env::var_os("ENCOMPUTE_TEST_DATABASE_URL").is_none() {
+    let Some(log) = log_of(
+        "the_log_names_each_message_that_does_not_get_through",
+        CHILD,
+    ) else {
         return;
-    }
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "the_log_names_each_message_that_does_not_get_through",
-            "--nocapture",
-        ])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
-    let log = String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "{log}");
+    };
     for id in ["damaged-1", "damaged-2"] {
         let said = log
             .lines()

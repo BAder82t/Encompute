@@ -284,18 +284,19 @@ pub struct KeyBroker {
     sessions: BTreeMap<String, Session>,
     clock: Box<dyn Fn() -> u64 + Send>,
     grant_signer: GrantSigner,
-    /// The generation of the last state loaded or saved; held during a save.
-    generation: Mutex<u64>,
+    /// The last state loaded or saved: its generation, and what tells its file
+    /// from any other (`None`: new, never saved). Held during a save.
+    on_disk: Mutex<(u64, Option<[u8; 32]>)>,
 }
 
-/// The generation of the broker state in `json` (0 before states had one).
-fn generation_of(json: &[u8]) -> std::result::Result<u64, serde_json::Error> {
-    #[derive(Deserialize)]
-    struct Head {
-        #[serde(default)]
-        generation: u64,
-    }
-    serde_json::from_slice::<Head>(json).map(|h| h.generation)
+/// What tells a stored state from any other: two different changes of one state
+/// have the same generation.
+fn fingerprint(state: &BrokerState) -> Result<[u8; 32]> {
+    use sha2::Digest;
+    let json = Zeroizing::new(
+        serde_json::to_vec(state).map_err(|e| err(Code::KeyRelease, e.to_string()))?,
+    );
+    Ok(sha2::Sha256::digest(&*json).into())
 }
 
 fn check_broker_id(id: &str) -> Result<()> {
@@ -395,6 +396,10 @@ impl KeyBroker {
             return Err(err(Code::KeyRelease, open_it));
         }
         authenticate(&state, store.as_ref(), auth)?;
+        let on_disk = match auth {
+            StateAuth::New => None,
+            _ => Some(fingerprint(&state)?),
+        };
         let broker_id = state.broker_id.clone();
         let ctx = KeyContext {
             broker_id: &broker_id,
@@ -418,7 +423,7 @@ impl KeyBroker {
             }
         };
         Ok(Self {
-            generation: Mutex::new(state.generation),
+            on_disk: Mutex::new((state.generation, on_disk)),
             state,
             verifier,
             store,
@@ -856,28 +861,24 @@ impl KeyBroker {
     /// saved last: something else changed it, and this write would undo that
     /// (a key revoked in the file would be active again).
     pub fn save(&self, path: &Path) -> Result<()> {
+        // The file itself, not a symbolic link to it.
+        let path = &lock::real(path);
         let io = |e: std::io::Error| err(Code::KeyRelease, format!("{}: {e}", path.display()));
-        let mut generation = self.generation.lock().unwrap_or_else(|p| p.into_inner());
-        match std::fs::read(path) {
-            Ok(bytes) => {
-                let found = generation_of(&Zeroizing::new(bytes))
-                    .map_err(|e| err(Code::KeyRelease, format!("{}: {e}", path.display())))?;
-                if found != *generation {
-                    return Err(err(
-                        Code::KeyRelease,
-                        format!(
-                            "{} is not the state this broker last read or wrote (generation {found}, not {}): nothing was saved. Restart the broker, so that it reads the file",
-                            path.display(),
-                            *generation
-                        ),
-                    ));
-                }
+        let mut on_disk = self.on_disk.lock().unwrap_or_else(|p| p.into_inner());
+        if path.try_exists().map_err(io)? {
+            let found = Self::read(path)?;
+            if on_disk.1 != Some(fingerprint(&found)?) {
+                return Err(err(
+                    Code::KeyRelease,
+                    format!(
+                        "{} is not the state this broker last read or wrote: nothing was saved. Restart the broker, so that it reads the file",
+                        path.display()
+                    ),
+                ));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(io(e)),
         }
         let mut state = self.state.clone();
-        state.generation = *generation + 1;
+        state.generation = on_disk.0 + 1;
         state.mac = self
             .store
             .state_mac(&state_bytes(&state)?)?
@@ -907,8 +908,9 @@ impl KeyBroker {
             f.write_all(&json).map_err(io)?;
             f.sync_all().map_err(io)?;
         }
+        let written = fingerprint(&state)?;
         std::fs::rename(&tmp, path).map_err(io)?;
-        *generation += 1;
+        *on_disk = (state.generation, Some(written));
         Ok(())
     }
 
