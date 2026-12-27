@@ -169,7 +169,9 @@ broker that takes it revokes every version of the key for good.
   [deployment.md](deployment.md#keys-bring-your-own-key) has the details.
   `keys serve --stop-with-stdin` is new: the broker stops when its standard
   input ends. The fine-tuning functions of the Python SDK use it, so that a run
-  that crashed leaves no broker behind and can be resumed.
+  that crashed leaves no broker behind and can be resumed. A child process that
+  your program forked keeps the broker running until it ends too. Do not use one
+  run from several threads at once: only one broker can serve it.
 - **Revoking one of two active assets that use the same key no longer revokes
   the key.** A broker revokes every version of a key at once, so the message
   waits until the other asset is revoked too, or, if the two use different

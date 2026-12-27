@@ -85,6 +85,9 @@ recompiled.
   uses a file next to the state, named like it with `.lock` added. Stop the
   broker first, and start it again afterwards. A running broker of an earlier
   release is not noticed. All 0.3 releases before 0.3.7 have this problem.
+  `keys serve --stop-with-stdin` is new: the broker stops when its standard
+  input ends. The SDK's fine-tuning uses it, so that a run that crashed can be
+  resumed.
 - **A recovery could have a key destroyed that nobody revoked
   (ENC-SF-2026-418).** Someone who can write to the database could mark an asset
   as revoked. The state anchor took that over, and `encompute-control recover`

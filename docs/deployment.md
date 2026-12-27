@@ -378,6 +378,9 @@ refuse both, so there is no way back except restoring the backup of step 2.
    forged before the upgrade.
 5. Older events now show as `not_individually_signed` in `GET /v1/audit` and
    `encompute audit list`. Later ones show as `valid`.
+6. Upgrade every key broker (the `encompute` command) as well: stop the broker,
+   replace the program, start it again. A key revoked by hand stays revoked only
+   when both the command and the running broker are 0.3.7 (ENC-SF-2026-419).
 
 From then on the control plane refuses to start on an unsigned or badly signed
 event after that position, and `recover` refuses it too: neither signs an
