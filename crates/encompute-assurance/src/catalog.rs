@@ -1096,12 +1096,16 @@ pub const INVARIANTS: &[Invariant] = &[
         (Negative, "test:crates/encompute-control/tests/state.rs::a_reservation_cannot_under_declare_its_sensitivity"),
         (Adversarial, "test:crates/encompute-control/tests/state.rs::a_reservation_cannot_under_declare_its_sensitivity"),
     ]),
-    inv!("INV-199", "keybroker", "Every field of key broker state that gates release is authenticated under a key derived from the KEK: an edited state file does not open, an unauthenticated one opens only after its owner's explicit upgrade, every legitimate save advances the generation, and a production store that cannot authenticate state backs no broker (ENC-SF-2026-043).", [
+    inv!("INV-199", "keybroker", "Every field of key broker state that gates release is authenticated under a key derived from the KEK: an edited state file does not open, an unauthenticated one opens only after its owner's explicit upgrade, every legitimate save advances the generation, and a production store that cannot authenticate state backs no broker (ENC-SF-2026-043). A key revoked with a command stays revoked: a command that changes the state is refused while a broker of this version runs on it, one broker at a time serves a state file, and a broker does not write over a state it has not read (ENC-SF-2026-419).", [
         (Positive, "test:crates/encompute-keybroker/tests/state_integrity.rs::owner_changes_are_reauthenticated_and_generations_advance"),
         (Negative, "test:crates/encompute-keybroker/tests/state_integrity.rs::an_unauthenticated_state_needs_its_owner_to_upgrade_it"),
         (Negative, "test:crates/encompute-keybroker/tests/state_integrity.rs::a_production_store_must_authenticate_state"),
         (Adversarial, "test:crates/encompute-keybroker/tests/state_integrity.rs::an_edited_state_file_does_not_open"),
+        (Adversarial, "test:crates/encompute-keybroker/tests/state_integrity.rs::a_running_broker_does_not_undo_a_change_of_its_file"),
+        (Adversarial, "test:crates/encompute-keybroker/tests/state_integrity.rs::a_state_file_has_one_lock_whatever_leads_to_it"),
+        (Adversarial, "test:crates/encompute-keybroker/tests/state_integrity.rs::a_planted_link_is_not_followed"),
         (EndToEnd, "test:crates/encompute-cli/tests/keys_lifecycle.rs::an_unauthenticated_broker_state_needs_its_owner_to_upgrade_it"),
+        (EndToEnd, "test:crates/encompute-cli/tests/keys_lifecycle.rs::a_key_is_revoked_by_hand_only_while_the_broker_is_stopped"),
     ]),
     inv!("INV-200", "keybroker", "A refused key release does not disclose the asset's expected execution spec, policies, artifact or minimum TCB: public denials keep only what the caller's own evidence showed (ENC-SF-2026-063).", [
         (Positive, "test:crates/encompute-attestation/src/policy.rs::public_denials_withhold_expected_values"),

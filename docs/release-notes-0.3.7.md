@@ -1,12 +1,13 @@
 # Encompute 0.3.7: release notes
 
-A security patch for the control plane of the stable 0.3 line
-(ENC-SF-2026-416, ENC-SF-2026-417 and ENC-SF-2026-418). Someone who can write the control
+A security patch for the control plane and the key broker of the stable 0.3
+line (ENC-SF-2026-416 to ENC-SF-2026-419). Someone who can write the control
 plane's database could add false events to the audit trail, and the control
 plane then signed them. They could also stop its background work, or hold up
 requests, without an alarm, or trick an operator's recovery into having a key
 destroyed. Separately, and without any attacker, a key broker
-that was down for a few minutes never received a key revocation. The changes
+that was down for a few minutes never received a key revocation, and a key
+revoked by hand while its broker ran became active again. The changes
 were reviewed by the maintainers with AI assistance. This is an internal
 review. No external review has been done.
 
@@ -17,8 +18,10 @@ state anchor.** 0.3.6 and earlier refuse both after the upgrade. Read
 ## Who should upgrade
 
 Everyone who runs `encompute-control`, most urgently with a key broker, and
-everyone who reads its audit trail with `encompute audit list`. If you use the CLI, the Python package or an
-evaluator without a control plane, 0.3.7 fixes nothing for you.
+everyone who reads its audit trail with `encompute audit list`. Also everyone
+who runs a key broker (`encompute keys serve`), with or without a control plane.
+If you use the CLI, the Python package or an evaluator without either of them,
+0.3.7 fixes nothing for you.
 
 ## Forged audit events (ENC-SF-2026-416)
 
@@ -154,7 +157,7 @@ broker that takes it revokes every version of the key for good.
   and `upgrade-state`. Stop the broker, run the command, and start it again.
   Before, the command reported success, but the running broker did not notice
   the change and undid it with its next save, so **a key revoked that way became
-  active again**. The refusal needs 0.3.7 on both sides: a 0.3.7 command does not
+  active again** (ENC-SF-2026-419, every 0.3 release before 0.3.7). The refusal needs 0.3.7 on both sides: a 0.3.7 command does not
   notice a running 0.3.6 broker. If you ever revoked a key by hand while its
   broker ran, restart the broker, then check the key's `revoked` field in the
   broker's state file. If it is `false`, stop the broker, revoke the key again

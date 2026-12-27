@@ -73,7 +73,8 @@ recompiled.
   warning. `encompute-control resolve-revocation`
   records that an operator dealt with one in the key broker itself. All 0.3
   releases before 0.3.7 have this problem.
-- **A key revoked by hand came back when the key broker was running.**
+- **A key revoked by hand came back when the key broker was running
+  (ENC-SF-2026-419).**
   `encompute keys revoke` changed the broker's state file and reported success,
   but a running broker reads that file only when it starts. It still released
   the key, and its next save made the revoked version active again. The `keys`
@@ -83,7 +84,7 @@ recompiled.
   something else changed. Two brokers can no longer serve one state file. This
   uses a file next to the state, named like it with `.lock` added. Stop the
   broker first, and start it again afterwards. A running broker of an earlier
-  release is not noticed. All earlier releases have this problem.
+  release is not noticed. All 0.3 releases before 0.3.7 have this problem.
 - **A recovery could have a key destroyed that nobody revoked
   (ENC-SF-2026-418).** Someone who can write to the database could mark an asset
   as revoked. The state anchor took that over, and `encompute-control recover`

@@ -811,6 +811,7 @@ It is not an independent audit.
 | ENC-SF-2026-416 | A correctly chained audit event planted by a database writer was signed and anchored by the next checkpoint or start. Confirmed in 0.3.6; earlier 0.3 releases use the same code path (not tested) | Medium | encompute-control (`audit.rs`, `control.rs`) | fixed | @BAder82t | 2026-12-25 | 2026-12-25 | 0.3.7 | see CHANGELOG | `crates/encompute-control/tests/audit_forgery.rs` | INV-162 (extended) | deployment.md, threat-model.md §4.6, compatibility.md, api.md, KNOWN_LIMITATIONS.md, CHANGELOG.md |
 | ENC-SF-2026-417 | A key broker that was down for about 200 seconds never received a key revocation: the control plane gave up after 100 attempts, without an alarm. Confirmed in 0.3.6; every 0.3 release has the same limit (by reading) | Medium | encompute-control (`ops/delivery.rs`) | fixed | @BAder82t | 2026-12-26 | 2026-12-26 | 0.3.7 | see CHANGELOG | `crates/encompute-control/tests/delivery.rs` | INV-193 (extended) | deployment.md, CHANGELOG.md |
 | ENC-SF-2026-418 | A database writer who marked an asset as revoked could have an operator's `recover` send its key broker a signed revocation that nobody made. Confirmed in 0.3.6; 0.3.0-rc.4 and later have the same code (by reading) | Medium | encompute-control (`control.rs`, `ops/delivery.rs`) | fixed | @BAder82t | 2026-12-26 | 2026-12-26 | 0.3.7 | see CHANGELOG | `crates/encompute-control/tests/delivery.rs` | INV-193 (extended) | deployment.md, threat-model.md, KNOWN_LIMITATIONS.md, CHANGELOG.md |
+| ENC-SF-2026-419 | A key revoked with `encompute keys revoke` while the key broker ran was still released, and the broker's next save made it active again, without an alarm. Confirmed in 0.3.6; every 0.3 release has the same code (by reading) | Medium | encompute-keybroker (`lib.rs`, `lock.rs`), encompute-cli (`attest.rs`) | fixed | @BAder82t | 2026-12-27 | 2026-12-27 | 0.3.7 | see CHANGELOG | `crates/encompute-keybroker/tests/state_integrity.rs`, `crates/encompute-cli/tests/keys_lifecycle.rs` | INV-199 (extended) | deployment.md, CHANGELOG.md |
 
 ### ENC-SF-2026-416: the control plane signed audit events it did not write
 
@@ -895,3 +896,22 @@ It is not an independent audit.
 - Residual: when the same person also added a matching audit event before the
   upgrade, the revocation counts as genuine.
 - Invariant: INV-193 (extended).
+
+### ENC-SF-2026-419: a running broker undid a revocation made by hand
+
+- Cause: a key broker reads its state file once, when it starts, and writes the
+  state it holds whole. `encompute keys revoke` changed the file and reported
+  success, whether or not a broker ran on it.
+- Impact: the running broker went on releasing the key to a workload that meets
+  the asset's release policy. When it next saved its state, for example after
+  another revocation, the revoked version was active in the file again. No
+  attacker is needed.
+- Fix: a broker and the commands that change its state take one exclusive lock.
+  A command is refused while a broker runs, and a second broker does not start.
+  A broker does not write over a state that it has not read or written itself.
+- Found by an AI-assisted internal review of the 0.3.7 candidate.
+- Residual: the lock needs 0.3.7 on both sides, so a running broker of an
+  earlier release is not noticed. On a file system without locks a warning is
+  printed, and only the second check is left. Someone who can write to the
+  directory of the state file can put another file in its place.
+- Invariant: INV-199 (extended).
