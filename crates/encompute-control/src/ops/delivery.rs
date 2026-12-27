@@ -1108,7 +1108,7 @@ impl Control {
             }
             l.field(
                 "action",
-                "an audit event from before the upgrade says that this asset was revoked, but there is no message to its key broker, which may still release the key, and none is sent now. Ask the asset's owner whether they revoked it, and whether this was its key: neither the event nor the database is proof. If so, and no active asset uses this version of the key (`other_asset` is one with the same key, and with the same version if there is one), stop the broker, revoke this version (`encompute keys revoke --asset KEY --version N`, with the --broker and key options the broker runs with) and start it again. Then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                "an audit event from before the upgrade says that this asset was revoked, but there is no message to its key broker, which may still release the key, and none is sent now. Ask the asset's owner whether they revoked it, and whether this was its key: neither the event nor the database is proof. If so, and no active asset uses this version of the key (`other_asset` is one that the database shows with the same key, and with the same version if there is one), stop the broker, revoke this version (`encompute keys revoke --asset KEY --version N`, with the --broker and key options the broker runs with) and start it again. Then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
             )
             .emit();
             self.deliveries().named.insert(message);

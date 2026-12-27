@@ -890,16 +890,18 @@ impl KeyBroker {
         {
             use std::io::Write;
             let mut o = std::fs::OpenOptions::new();
-            lock::private(o.write(true).create(true).truncate(true));
-            let mut f = o.open(&tmp).map_err(io)?;
-            // The mode above applies only to a new file: a leftover one
-            // keeps its own, so set it before writing any key.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                f.set_permissions(std::fs::Permissions::from_mode(0o600))
-                    .map_err(io)?;
+            // One that a crash left, or that somebody put there and may hold
+            // open, is not written to.
+            match std::fs::remove_file(&tmp) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(err(Code::KeyRelease, format!("{}: {e}", tmp.display())))
+                }
+                _ => {}
             }
+            lock::private(o.write(true).create_new(true));
+            let mut f = o
+                .open(&tmp)
+                .map_err(|e| err(Code::KeyRelease, format!("{}: {e}", tmp.display())))?;
             f.write_all(&json).map_err(io)?;
             f.sync_all().map_err(io)?;
         }

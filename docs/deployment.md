@@ -291,6 +291,9 @@ encrypted assets
   can make sure that the broker is stopped. If `--broker` is a symbolic link,
   the file it leads to is used and locked; stop the broker before you change the
   link.
+  Keep the directory of the state file, and those above it, writable only by
+  that user and root: somebody else who can write there can put another path in
+  the place of the state file.
 - **Failures.** A provider that is unavailable, disabled, refuses the
   organization's context, or no longer decrypts a key version releases
   nothing. There is no fallback to local or plaintext keys. Production

@@ -219,8 +219,9 @@ fn check_ledgers(
     a: &crate::anchor::StateAnchor,
     rolled_back: &dyn Fn(&str, String) -> Error,
 ) -> Result<()> {
-    // All of them: an operator has to know what recovery will freeze.
-    let mut rolled = vec![];
+    // All of them: an operator has to know what recovery will freeze, and what
+    // it cannot help with.
+    let (mut rolled, mut changed) = (vec![], vec![]);
     for (asset, cp) in &a.ledgers {
         let Some(view) = load_ledger(c, asset)? else {
             // A frozen ledger whose asset the database does not hold
@@ -231,12 +232,25 @@ fn check_ledgers(
             rolled.push(format!("the privacy ledger of {asset} is missing"));
             continue;
         };
-        if let Err(e) = view.verify().and_then(|_| view.extends(cp)) {
+        if let Err(e) = view.verify() {
+            changed.push(format!("the privacy ledger of {asset}: {}", e.message));
+        } else if let Err(e) = view.extends(cp) {
             rolled.push(format!("the privacy ledger of {asset}: {}", e.message));
         }
     }
-    if !rolled.is_empty() {
-        return Err(rolled_back("PRIVACY", rolled.join("; ")));
+    let changed = (!changed.is_empty()).then(|| {
+        format!(
+            "{}. Its entries were changed in the database: recovery does not repair that, restore them from a backup first",
+            changed.join("; ")
+        )
+    });
+    match (rolled.is_empty(), changed) {
+        (true, None) => {}
+        (true, Some(c)) => return Err(Error::new(Code::PrivacyLedger, c)),
+        (false, c) => {
+            rolled.extend(c);
+            return Err(rolled_back("PRIVACY", rolled.join("; ")));
+        }
     }
     // A ledger the anchor froze stays frozen, whatever the database says.
     for asset in &a.frozen {
@@ -739,8 +753,9 @@ impl Control {
                 check_negatives(&mut *c, &a, &|_| false, &plain, None),
             ]
             .into_iter()
-            .filter_map(|r| r.err().filter(is_rollback))
-            .map(|e| e.message)
+            .filter_map(|r| r.err().filter(|e| e.code == Code::PrivacyLedger))
+            // Also a changed ledger, which is no rollback.
+            .map(|e| format!("; {}", e.message.trim_start_matches("; ")))
             .collect();
             return Err(rollback(
                 "AUDIT",

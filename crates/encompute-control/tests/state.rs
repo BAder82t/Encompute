@@ -734,8 +734,10 @@ fn an_older_backup_is_refused_with_everything_it_forgot() {
             .err()
             .expect("a changed ledger started")
             .message;
-        assert!(e.contains("PRIVACY STATE ROLLBACK"), "{e}");
         assert!(e.contains(d.as_str()) && e.contains(d2.as_str()), "{e}");
+        assert!(e.contains("recovery does not repair that"), "{e}");
+        // The other one is still said to be rolled back, until it is changed too.
+        assert_eq!(e.contains("PRIVACY STATE ROLLBACK"), changed == &d, "{e}");
     }
     restore_database(&backup, &url);
     // Recovery freezes the ledger and revokes the asset again.

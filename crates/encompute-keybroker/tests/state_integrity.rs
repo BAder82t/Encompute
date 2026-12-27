@@ -389,15 +389,22 @@ fn a_planted_link_is_not_followed() {
         }
         let e = StateLock::changing(&path).err().expect("followed");
         assert!(e.message.contains("can be removed"), "{}", e.message);
-        assert!(b.save(&path).is_err());
-        for own in [&lock, &writing] {
-            std::fs::remove_file(own).unwrap();
-        }
+        std::fs::remove_file(&lock).unwrap();
+        // The other one is replaced.
+        b.save(&path).unwrap();
+        assert!(!std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        assert!(std::fs::symlink_metadata(&writing).is_err());
     }
+    // Nor is a file that somebody made there and still holds open.
+    std::fs::write(&writing, b"").unwrap();
+    let mut theirs = std::fs::File::open(&writing).unwrap();
+    b.save(&path).unwrap();
+    let mut read = vec![];
+    std::io::Read::read_to_end(&mut theirs, &mut read).unwrap();
+    assert!(read.is_empty(), "the state was written to a planted file");
     assert_eq!(std::fs::read(&there).unwrap(), b"mine");
     assert!(!missing.exists());
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    b.save(&path).unwrap();
+    assert_ne!(std::fs::read(&path).unwrap(), before);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
