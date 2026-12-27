@@ -382,7 +382,7 @@ fn a_planted_link_is_not_followed() {
     let before = std::fs::read(&path).unwrap();
     let (there, missing) = (dir.join("victim"), dir.join("not-there"));
     std::fs::write(&there, b"mine").unwrap();
-    let (lock, writing) = (dir.join("broker.json.lock"), dir.join("broker.tmp"));
+    let (lock, writing) = (dir.join("broker.json.lock"), dir.join("broker.json.tmp"));
     for victim in [&there, &missing] {
         for own in [&lock, &writing] {
             std::os::unix::fs::symlink(victim, own).unwrap();
@@ -405,6 +405,40 @@ fn a_planted_link_is_not_followed() {
     assert_eq!(std::fs::read(&there).unwrap(), b"mine");
     assert!(!missing.exists());
     assert_ne!(std::fs::read(&path).unwrap(), before);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A state path that leads to a file of another program: refused, and no lock
+/// file is made beside that file.
+#[cfg(unix)]
+#[test]
+fn no_lock_file_is_made_beside_a_file_that_is_not_a_brokers_state() {
+    use encompute_keybroker::StateLock;
+    let dir = tmp("not-a-state");
+    let (theirs, path) = (dir.join("passwd"), dir.join("broker.json"));
+    std::fs::write(&theirs, b"root:x:0:0").unwrap();
+    std::os::unix::fs::symlink(&theirs, &path).unwrap();
+    assert!(StateLock::changing(&path).is_err());
+    assert!(StateLock::serving(&path).is_err());
+    assert!(!dir.join("passwd.lock").exists());
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"root:x:0:0");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Two states whose names differ only after the last dot do not share a
+/// temporary file, and a state may itself be named like one.
+#[test]
+fn each_state_file_has_its_own_temporary_file() {
+    let dir = tmp("own-tmp");
+    for name in ["broker.json", "broker.tmp", "broker.json.tmp"] {
+        saved_broker(&dir.join(name));
+    }
+    let first = dir.join("broker.json");
+    // The name that was shared before: what is there is left alone.
+    let other = std::fs::read(dir.join("broker.tmp")).unwrap();
+    let b = KeyBroker::load(&first, verifier(), kek()).unwrap();
+    b.save(&first).unwrap();
+    assert_eq!(std::fs::read(dir.join("broker.tmp")).unwrap(), other);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

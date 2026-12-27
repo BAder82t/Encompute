@@ -53,6 +53,22 @@ pub(crate) fn private(o: &mut OpenOptions) -> &mut OpenOptions {
     o
 }
 
+/// Readable and writable by the owner, whatever the umask took away when the
+/// file was made.
+pub(crate) fn owner_only(f: &File) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Only then: not every file system lets the mode be changed.
+        if f.metadata()?.permissions().mode() & 0o600 != 0o600 {
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = f;
+    Ok(())
+}
+
 /// Opens the lock file `name` of `state`, or makes it.
 fn open(name: &Path, state: &Path) -> std::io::Result<File> {
     let mut o = OpenOptions::new();
@@ -60,6 +76,7 @@ fn open(name: &Path, state: &Path) -> std::io::Result<File> {
     o.read(true).write(true);
     match private(o.clone().create_new(true)).open(name) {
         Ok(f) => {
+            owner_only(&f)?;
             // Made by another user (root, say) it would keep the broker's user
             // out. Only a file that is new and empty is given away.
             #[cfg(unix)]
@@ -120,6 +137,11 @@ impl StateLock {
         let mut name = state.as_os_str().to_owned();
         name.push(".lock");
         let name = PathBuf::from(name);
+        // A lock file is made only beside a broker's state (or where one is
+        // about to be made), not beside whatever a planted link leads to.
+        if state.exists() && std::fs::symlink_metadata(&name).is_err() {
+            crate::KeyBroker::read(&state)?;
+        }
         let file = open(&name, &state).map_err(|e| {
             let what = if std::fs::symlink_metadata(&name).is_ok() {
                 "It has to be a file that belongs to the user the broker runs as. While no broker and no key command runs, it can be removed"

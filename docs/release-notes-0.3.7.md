@@ -169,9 +169,8 @@ broker that takes it revokes every version of the key for good.
   [deployment.md](deployment.md#keys-bring-your-own-key) has the details.
   `keys serve --stop-with-stdin` is new: the broker stops when its standard
   input ends. The fine-tuning functions of the Python SDK use it, so that a run
-  that crashed leaves no broker behind and can be resumed. A child process that
-  your program forked keeps the broker running until it ends too. Do not use one
-  run from several threads at once: only one broker can serve it.
+  that crashed leaves no broker behind and can be resumed. Within one program,
+  results and threads that use the same run share its broker.
 - **Revoking one of two active assets that use the same key no longer revokes
   the key.** A broker revokes every version of a key at once, so the message
   waits until the other asset is revoked too, or, if the two use different
@@ -183,6 +182,11 @@ broker that takes it revokes every version of the key for good.
   seconds in our test. An operation fails when it waits for a lock in the
   database for ten seconds, or when one of its statements takes 30. Someone who
   owns the tables can lift both limits within one operation.
+- **A lost database connection is noticed after about a minute.** If a firewall
+  or a crashed host drops a connection without closing it, the operation that
+  waits on it fails then. Before, it could wait for more than two hours. The
+  connection string can set other values (`keepalives_idle`,
+  `keepalives_interval`, `keepalives_retries` and, on Linux, `tcp_user_timeout`).
 - **`/ready` answers 503 and names the problem,** for example
   `{"ready": false, "problems": ["audit_chain"]}`: at once for a broken chain,
   and after five minutes for background work, checks or checkpoints that make

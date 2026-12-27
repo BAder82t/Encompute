@@ -831,3 +831,33 @@ fn a_broker_started_with_stop_with_stdin_ends_with_its_standard_input() {
     let args = ["keys", "revoke", "--asset", "weights", "--version", "1"];
     ok(&[&args[..], &["--broker", &b, "--kek", &kek]].concat(), &[]);
 }
+
+/// An umask that takes the owner's own rights away does not lock the owner out
+/// of the state or of its lock file.
+#[cfg(unix)]
+#[test]
+fn a_state_stays_readable_to_its_owner_under_any_umask() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = Dir::new("umask");
+    setup(&d);
+    let (b, kek) = (d.p("b.json"), d.p("k.kek"));
+    ok(
+        &strs(&protect(&d, "prod-policy.json", &["--kek", &kek])),
+        &[],
+    );
+    std::fs::remove_file(d.p("b.json.lock")).unwrap();
+    for _ in 0..2 {
+        let out = Command::new("sh")
+            .args(["-c", "umask 777; exec \"$0\" \"$@\""])
+            .arg(env!("CARGO_BIN_EXE_encompute"))
+            .args(["keys", "revoke", "--asset", "weights", "--version", "1"])
+            .args(["--broker", &b, "--kek", &kek])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        for f in [&b, &d.p("b.json.lock")] {
+            let mode = std::fs::metadata(f).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{f}");
+        }
+    }
+}

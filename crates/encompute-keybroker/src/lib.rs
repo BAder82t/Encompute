@@ -886,7 +886,10 @@ impl KeyBroker {
         let json = Zeroizing::new(
             serde_json::to_vec_pretty(&state).map_err(|e| err(Code::KeyRelease, e.to_string()))?,
         );
-        let tmp = path.with_extension("tmp");
+        // Its whole name, so that no other state file has the same one.
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = std::path::PathBuf::from(tmp);
         {
             use std::io::Write;
             let mut o = std::fs::OpenOptions::new();
@@ -902,6 +905,7 @@ impl KeyBroker {
             let mut f = o
                 .open(&tmp)
                 .map_err(|e| err(Code::KeyRelease, format!("{}: {e}", tmp.display())))?;
+            lock::owner_only(&f).map_err(io)?;
             f.write_all(&json).map_err(io)?;
             f.sync_all().map_err(io)?;
         }
@@ -936,7 +940,7 @@ impl KeyBroker {
         Self::open(Self::read(path)?, verifier, store, StateAuth::Legacy)
     }
 
-    fn read(path: &Path) -> Result<BrokerState> {
+    pub(crate) fn read(path: &Path) -> Result<BrokerState> {
         let bytes = Zeroizing::new(
             std::fs::read(path)
                 .map_err(|e| err(Code::KeyRelease, format!("{}: {e}", path.display())))?,

@@ -48,6 +48,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -385,26 +386,96 @@ def _refuse_revoked(cli: str, mc: Path, anchors: List[str], spec: dict,
                        + (f" ({why})" if why else "") + "; refusing until it is resolved")
 
 
-# The key broker this process started for each run directory. Only one broker
-# can serve a state file, and a run that failed may have left its own running.
-_BROKERS: Dict[Path, subprocess.Popen] = {}
+class _Broker:
+    """A key broker that this process started, and how many results use it."""
+
+    def __init__(self, proc: subprocess.Popen, url: str):
+        self.proc, self.url, self.users, self.owner = proc, url, 1, os.getpid()
+
+    def runs(self) -> bool:
+        if self.owner == os.getpid():
+            return self.proc.poll() is None
+        # In a forked child: only its parent can ask for the process.
+        host, port = self.url.rsplit("/", 1)[1].rsplit(":", 1)
+        try:
+            socket.create_connection((host, int(port)), timeout=1).close()
+            return True
+        except OSError:
+            return False
+
+    def stop(self) -> None:
+        if self.owner != os.getpid():
+            return
+        # The end of its standard input stops it, also where SIGTERM is ignored.
+        self.proc.stdin.close()
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+            self.proc.wait()
+
+
+# One for each run directory: only one broker can serve a state file. Shared by
+# every result and thread of this process that uses the directory.
+_BROKERS: Dict[Path, _Broker] = {}
+_BROKERS_LOCK = threading.Lock()
+_RESULT_LOCK = threading.Lock()  # one result can be used by several threads
+
+
+def _after_fork() -> None:
+    """In a forked child: the brokers are its parent's, and end with it."""
+    global _BROKERS_LOCK, _RESULT_LOCK
+    # Another thread of the parent may have held them.
+    _BROKERS_LOCK, _RESULT_LOCK = threading.Lock(), threading.Lock()
+    for b in _BROKERS.values():
+        if b.proc.stdin:
+            b.proc.stdin.close()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork)
 
 
 def _start_broker(cli: str, mc: Path, mock_root: str) -> Tuple[subprocess.Popen, str]:
-    earlier = _BROKERS.pop(mc.resolve(), None)
-    if earlier and earlier.poll() is None:
-        earlier.terminate()
-        earlier.wait()
-    port = _port()
-    # The broker stops when its standard input ends, so it does not outlive
-    # this process, however that ends.
-    p = subprocess.Popen([cli, "keys", "serve", "--listen", f"127.0.0.1:{port}",
-                          "--mock-root", mock_root, "--broker", "broker.json",
-                          "--stop-with-stdin"], cwd=mc, stdin=subprocess.PIPE,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    _BROKERS[mc.resolve()] = p
-    _wait_port(port, p, "the key broker")
-    return p, f"http://127.0.0.1:{port}"
+    """The key broker of a run directory: the one that runs already, or a new
+    one. ``_release_broker`` gives it back."""
+    where = mc.resolve()
+    with _BROKERS_LOCK:
+        b = _BROKERS.get(where)
+        if b and b.runs():
+            b.users += 1
+            return b.proc, b.url
+        port = _port()
+        # It stops when its standard input ends, so it does not outlive this
+        # process, however that ends.
+        p = subprocess.Popen([cli, "keys", "serve", "--listen", f"127.0.0.1:{port}",
+                              "--mock-root", mock_root, "--broker", "broker.json",
+                              "--stop-with-stdin"], cwd=mc, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        b = _Broker(p, f"http://127.0.0.1:{port}")
+        try:
+            _wait_port(port, p, "the key broker")
+        except BaseException:
+            b.stop()
+            raise
+        _BROKERS[where] = b
+        return p, b.url
+
+
+def _broker_runs(proc: subprocess.Popen) -> bool:
+    with _BROKERS_LOCK:
+        return any(b.proc is proc and b.runs() for b in _BROKERS.values())
+
+
+def _release_broker(proc: subprocess.Popen) -> None:
+    """Stops the broker when nothing else in this process uses it."""
+    with _BROKERS_LOCK:
+        for where, b in list(_BROKERS.items()):
+            if b.proc is proc:
+                b.users -= 1
+                if b.users <= 0:
+                    del _BROKERS[where]
+                    b.stop()
 
 
 @dataclass
@@ -483,10 +554,12 @@ class FineTuneResult:
 
     def _broker(self) -> str:
         c = self._ctx
-        b = c.get("broker_proc")
-        if b is None or b.poll() is not None:
-            c["broker_proc"], c["broker"] = _start_broker(c["cli"], c["modelco"], c["mock_root"])
-        return c["broker"]
+        with _RESULT_LOCK:
+            b = c.get("broker_proc")
+            if b is None or not _broker_runs(b):
+                c["broker_proc"], c["broker"] = _start_broker(c["cli"], c["modelco"],
+                                                              c["mock_root"])
+            return c["broker"]
 
     def infer(self, inputs, adapter: Optional[str] = None,
               revocations: Sequence[str] = ()) -> torch.Tensor:
@@ -577,10 +650,10 @@ class FineTuneResult:
         return decision.strip()
 
     def close(self) -> None:
-        b = self._ctx.get("broker_proc")
-        if b and b.poll() is None:
-            b.terminate()
-            b.wait()
+        with _RESULT_LOCK:
+            b = self._ctx.pop("broker_proc", None)
+        if b:
+            _release_broker(b)
 
 
 def _inputs(inputs) -> Dict[str, torch.Tensor]:
@@ -1273,6 +1346,9 @@ def finetune(project=None, *, model=None, data=None, method="lora", privacy="str
             r += 1
         if stopped:
             say(f"{'Stopped':<24}{stopped}")
+    except BaseException:
+        _release_broker(broker)
+        raise
     finally:
         for _, p in workers:
             try:

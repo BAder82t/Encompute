@@ -572,8 +572,8 @@ pub enum BrokerCmd {
         #[arg(long, default_value_t = encompute_runtime::keybroker::REQUESTS_PER_MINUTE)]
         requests_per_minute: u32,
         /// Stop when standard input ends. For a program that starts the broker
-        /// and keeps the other end open: the broker then never outlives it,
-        /// even when that program crashes.
+        /// and keeps the other end open: the broker then ends with it, even when
+        /// that program crashes (a process it forked can still hold that end).
         #[arg(long)]
         stop_with_stdin: bool,
         #[command(flatten)]
@@ -824,7 +824,7 @@ pub fn broker(cmd: BrokerCmd) -> Result<ExitCode> {
         } => {
             if stop_with_stdin {
                 // Like SIGTERM: a save replaces the state file in one step, so
-                // stopping in the middle of one leaves the old state.
+                // stopping in the middle of one leaves the old state or the new.
                 std::thread::spawn(|| {
                     let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
                     std::process::exit(0);

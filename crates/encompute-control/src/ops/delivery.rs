@@ -1060,6 +1060,10 @@ impl Control {
                 .map(|(id, w)| (id.clone(), w.clone()))
                 .collect()
         };
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let recorded = self.anchor.snapshot().recorded_revocations();
         for (message, w) in waiting {
             let row = self
                 .db
@@ -1103,12 +1107,21 @@ impl Control {
                 .field("broker", key["broker"].as_str().unwrap_or(&w.broker))
                 .field("key", key["key_ref"].as_str().unwrap_or(""))
                 .field("key_version", key["key_version"].as_u64().unwrap_or(0));
+            // Also what the audit events say: a changed row of the other asset
+            // does not hide it.
+            let signed = w
+                .never_queued
+                .as_ref()
+                .and_then(|(hash, _)| self.revocations().other_with_key(&w.asset, hash, &recorded));
+            if let Some(s) = signed.filter(|s| Some(s) != other.as_ref()) {
+                l = l.field("other_asset_in_audit_trail", s);
+            }
             if let Some(o) = other {
                 l = l.field("other_asset", o);
             }
             l.field(
                 "action",
-                "an audit event from before the upgrade says that this asset was revoked, but there is no message to its key broker, which may still release the key, and none is sent now. Ask the asset's owner whether they revoked it, and whether this was its key: neither the event nor the database is proof. If so, and no active asset uses this version of the key (`other_asset` is one that the database shows with the same key, and with the same version if there is one), stop the broker, revoke this version (`encompute keys revoke --asset KEY --version N`, with the --broker and key options the broker runs with) and start it again. Then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                "an audit event from before the upgrade says that this asset was revoked, but there is no message to its key broker, which may still release the key, and none is sent now. Ask the asset's owner whether they revoked it, and whether this was its key: neither the event nor the database is proof. If so, and no active asset uses this version of the key (`other_asset` is one that the database shows with the same key, and with the same version if there is one; `other_asset_in_audit_trail` is one that a signed event shows with the same key, in whatever version), stop the broker, revoke this version (`encompute keys revoke --asset KEY --version N`, with the --broker and key options the broker runs with) and start it again. Then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
             )
             .emit();
             self.deliveries().named.insert(message);

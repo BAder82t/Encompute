@@ -223,7 +223,7 @@ fn check_ledgers(
     // it cannot help with.
     let (mut rolled, mut changed) = (vec![], vec![]);
     for (asset, cp) in &a.ledgers {
-        let Some(view) = load_ledger(c, asset)? else {
+        let Some(view) = read_ledger(c, asset)? else {
             // A frozen ledger whose asset the database does not hold
             // either cannot be spent (asset IDs are never reissued).
             if a.frozen.contains(asset) && revoked_status(c, asset)?.is_none() {
@@ -231,6 +231,13 @@ fn check_ledgers(
             }
             rolled.push(format!("the privacy ledger of {asset} is missing"));
             continue;
+        };
+        let view = match view {
+            Ok(v) => v,
+            Err(e) => {
+                changed.push(format!("the privacy ledger of {asset} cannot be read: {e}"));
+                continue;
+            }
         };
         if let Err(e) = view.verify() {
             changed.push(format!("the privacy ledger of {asset}: {}", e.message));
@@ -2895,6 +2902,19 @@ fn revoked_status(c: &mut impl GenericClient, asset: &str) -> Result<Option<Stri
 
 /// A privacy ledger's view from the database, or `None`.
 pub fn load_ledger(c: &mut impl GenericClient, asset: &str) -> Result<Option<LedgerView>> {
+    read_ledger(c, asset)?.transpose().map_err(db_err)
+}
+
+/// As [`load_ledger`], with a row that cannot be read (the inner error, a text)
+/// kept apart from a database that does not answer.
+fn read_ledger(
+    c: &mut impl GenericClient,
+    asset: &str,
+) -> Result<Option<std::result::Result<LedgerView, String>>> {
+    fn value<T: serde::de::DeserializeOwned>(r: &postgres::Row) -> std::result::Result<T, String> {
+        let v: serde_json::Value = r.try_get(0).map_err(|e| e.to_string())?;
+        serde_json::from_value(v).map_err(|e| e.to_string())
+    }
     let Some(g) = c
         .query_opt(
             "SELECT genesis FROM privacy_ledgers WHERE asset_id = $1",
@@ -2904,18 +2924,20 @@ pub fn load_ledger(c: &mut impl GenericClient, asset: &str) -> Result<Option<Led
     else {
         return Ok(None);
     };
-    let value = |r: &postgres::Row| r.try_get::<_, serde_json::Value>(0).map_err(db_err);
-    let genesis: Genesis = serde_json::from_value(value(&g)?).map_err(db_err)?;
-    let entries: Vec<Entry> = c
+    let rows = c
         .query(
             "SELECT entry FROM privacy_entries WHERE asset_id = $1 ORDER BY seq",
             &[&asset],
         )
-        .map_err(db_err)?
-        .iter()
-        .map(|r| serde_json::from_value(value(r)?).map_err(db_err))
-        .collect::<Result<_>>()?;
-    Ok(Some(LedgerView { genesis, entries }))
+        .map_err(db_err)?;
+    let view = value::<Genesis>(&g).and_then(|genesis| {
+        let entries = rows
+            .iter()
+            .map(value::<Entry>)
+            .collect::<std::result::Result<_, _>>()?;
+        Ok(LedgerView { genesis, entries })
+    });
+    Ok(Some(view))
 }
 
 #[cfg(test)]

@@ -2595,6 +2595,55 @@ fn what_is_said_of_a_never_queued_revocation_can_be_relied_on() {
     assert_eq!(said[1]["message"], said[0]["message"]);
 }
 
+/// A changed row does not hide another asset that a signed event shows with the
+/// key of a revocation that was never queued.
+#[test]
+fn a_changed_row_does_not_hide_the_other_asset_of_a_never_queued_revocation() {
+    const CHILD: &str = "ENCOMPUTE_TEST_NEVER_QUEUED_HIDDEN";
+    if std::env::var_os(CHILD).is_some() {
+        let Some((w, n)) = with_the_broker_up() else {
+            return;
+        };
+        n.up.store(false, SeqCst);
+        let gone = with_key(&w, 0, "shared");
+        revoke_at(&w.t, &w, &gone);
+        let w = stopped(w, n, |env0| {
+            as_0_3_6(env0);
+            sql(&env0.url).batch_execute("DELETE FROM outbox").unwrap();
+        });
+        let later = with_key(&w, 1, "shared");
+        eprintln!("LATER {later}");
+        let w = stopped(w, n, |env0| {
+            sql(&env0.url)
+                .execute(
+                    "UPDATE assets SET key_ref = jsonb_set(key_ref, '{key_ref}', '\"other\"') WHERE id = $1",
+                    &[&later],
+                )
+                .unwrap();
+        });
+        eprintln!("START hidden");
+        w.t.control.tick();
+        return;
+    }
+    let Some(log) = log_of(
+        "a_changed_row_does_not_hide_the_other_asset_of_a_never_queued_revocation",
+        CHILD,
+    ) else {
+        return;
+    };
+    let later = log.lines().find_map(|l| l.strip_prefix("LATER ")).unwrap();
+    let said: Value = log
+        .split("START ")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .find(|l| l.contains("\"key_revocation_never_queued\""))
+        .map(|l| serde_json::from_str(l).unwrap())
+        .unwrap_or_else(|| panic!("{log}"));
+    assert_eq!(said["other_asset_in_audit_trail"], json!(later));
+    assert!(said.get("other_asset").is_none(), "{said}");
+}
+
 /// The log names every message that cannot be read, once, and the asset of a
 /// revocation that did not get through. (The test runs itself to read what is
 /// logged.)

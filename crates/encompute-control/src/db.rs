@@ -157,6 +157,30 @@ pub(crate) fn note_dropped(why: &str) {
     APPENDED.with_borrow_mut(|m| m.dropped = Some(why.to_owned()));
 }
 
+/// Has the system close a connection the server no longer answers on after
+/// about a minute. `LIMITS` are kept by the server, so they do not end a wait
+/// for a server that is gone (a firewall that dropped the connection, a host
+/// that lost power): with the driver's defaults that takes over two hours. A
+/// value set in the connection string is kept.
+fn notice_a_lost_connection(config: &mut postgres::Config) {
+    use std::time::Duration;
+    let driver_default = postgres::Config::new().get_keepalives_idle();
+    if config.get_keepalives_idle() == driver_default {
+        config.keepalives_idle(Duration::from_secs(30));
+    }
+    if config.get_keepalives_interval().is_none() {
+        config.keepalives_interval(Duration::from_secs(10));
+    }
+    if config.get_keepalives_retries().is_none() {
+        config.keepalives_retries(3);
+    }
+    // Keepalives are not sent while a request is unacknowledged. Linux only;
+    // the driver ignores it elsewhere.
+    if config.get_tcp_user_timeout().is_none() {
+        config.tcp_user_timeout(Duration::from_secs(60));
+    }
+}
+
 impl Db {
     pub fn connect(url: &str) -> Result<Self> {
         let (rest, tls) = crate::pgtls::split(url)?;
@@ -164,6 +188,7 @@ impl Db {
         // The driver refuses plaintext whenever sslmode asks for TLS: a
         // server without TLS fails here instead of being used unencrypted.
         config.ssl_mode(tls.driver_mode());
+        notice_a_lost_connection(&mut config);
         let connector = tls.connector()?;
         let probe = connector.clone();
         let probe_config = config.clone();
@@ -362,4 +387,38 @@ fn migrate_locked(c: &mut Conn, target: i32) -> Result<i32> {
         version = *v;
     }
     Ok(version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::notice_a_lost_connection;
+    use std::time::Duration;
+
+    fn config(url: &str) -> postgres::Config {
+        let mut c = url.parse().unwrap();
+        notice_a_lost_connection(&mut c);
+        c
+    }
+
+    #[test]
+    fn a_lost_connection_is_noticed_within_about_a_minute() {
+        let c = config("postgres://u@h/d");
+        assert!(c.get_keepalives());
+        let probes = c.get_keepalives_interval().unwrap() * c.get_keepalives_retries().unwrap();
+        assert_eq!(c.get_keepalives_idle() + probes, Duration::from_secs(60));
+        assert_eq!(c.get_tcp_user_timeout(), Some(&Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn the_connection_string_decides_when_it_names_a_value() {
+        let c = config(
+            "host=h user=u keepalives_idle=5 keepalives_interval=6 \
+             keepalives_retries=7 tcp_user_timeout=8",
+        );
+        assert_eq!(c.get_keepalives_idle(), Duration::from_secs(5));
+        assert_eq!(c.get_keepalives_interval(), Some(Duration::from_secs(6)));
+        assert_eq!(c.get_keepalives_retries(), Some(7));
+        assert_eq!(c.get_tcp_user_timeout(), Some(&Duration::from_secs(8)));
+        assert!(!config("host=h user=u keepalives=0").get_keepalives());
+    }
 }

@@ -739,6 +739,36 @@ fn an_older_backup_is_refused_with_everything_it_forgot() {
         // The other one is still said to be rolled back, until it is changed too.
         assert_eq!(e.contains("PRIVACY STATE ROLLBACK"), changed == &d, "{e}");
     }
+    // Nor does one that cannot be read at all hide the other.
+    for (broken, statement) in [
+        (
+            &d,
+            "UPDATE privacy_entries SET entry = '{}' WHERE asset_id = $1",
+        ),
+        (
+            &d2,
+            "UPDATE privacy_ledgers SET genesis = '7' WHERE asset_id = $1",
+        ),
+    ] {
+        restore_database(&backup, &url);
+        let n = postgres::Client::connect(&url, postgres::NoTls)
+            .unwrap()
+            .execute(statement, &[broken])
+            .unwrap();
+        assert!(n > 0);
+        let e = env0
+            .start()
+            .err()
+            .expect("an unreadable ledger started")
+            .message;
+        assert!(e.contains(d.as_str()) && e.contains(d2.as_str()), "{e}");
+        assert!(
+            e.contains(&format!("ledger of {broken} cannot be read")),
+            "{e}"
+        );
+        assert!(e.contains("PRIVACY STATE ROLLBACK"), "{e}");
+        assert!(e.contains("recovery does not repair that"), "{e}");
+    }
     restore_database(&backup, &url);
     // Recovery freezes the ledger and revokes the asset again.
     let notes = run_recovery(&env0);
