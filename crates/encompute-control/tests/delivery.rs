@@ -508,6 +508,56 @@ fn an_upgrade_sends_only_what_was_waiting() {
     assert_ne!(got[0].1.message_id, "msg_delivered_long_ago");
 }
 
+/// An upgrade of a database of 0.3.6 in which that release had given up on a
+/// revocation (100 attempts), eight days ago, so that the message has expired:
+/// the first start signs it again, under the same ID, and the broker takes it.
+#[test]
+fn an_upgrade_sends_an_expired_revocation_that_0_3_6_gave_up_on() {
+    let Some((w, n)) = revoked_with_the_broker_down() else {
+        return;
+    };
+    let env0 = w.env0;
+    drop(w.t);
+    let signer = ServiceSigner::from_seed("control-plane", &env0.seed).unwrap();
+    let mut c = sql(&env0.url);
+    let was: Value = c
+        .query_one("SELECT envelope FROM outbox", &[])
+        .unwrap()
+        .get(0);
+    let mut old: MessageEnvelope = serde_json::from_value(was).unwrap();
+    old.created_at -= 8 * 24 * 3600;
+    old.expires_at = old.created_at + 7 * 24 * 3600;
+    old.signature = signer
+        .sign(
+            encompute_verification::service::SERVICE_MESSAGE,
+            &old.statement(),
+        )
+        .unwrap();
+    c.execute(
+        "UPDATE outbox SET envelope = $1, attempts = 100, last_error = 'down',
+                created_at = now() - interval '8 days'",
+        &[&serde_json::to_value(&old).unwrap()],
+    )
+    .unwrap();
+    as_0_3_6(&env0);
+    n.up.store(true, SeqCst);
+    let t = start_with(&env0, n);
+    assert_eq!(events(&env0.url, "key.revocation.waiting").len(), 1);
+    t.control.tick();
+    let got = n.received();
+    assert_eq!(got.len(), 1, "{got:?}");
+    let m = &got[0].1;
+    assert_eq!((&m.message_id, &m.payload), (&old.message_id, &old.payload));
+    // The broker's own check: signed by the control plane, valid now.
+    open(m, &signer.public_key_hex(), "keybroker-modelco", now()).unwrap();
+    assert_eq!(
+        events(&env0.url, "key.revocation.delivered"),
+        [old.message_id]
+    );
+    t.control.tick();
+    assert_eq!(n.received().len(), 1, "sent again after it was taken");
+}
+
 /// A broker that takes its messages slowly gets one in turn with the others.
 #[test]
 fn a_slow_broker_that_answers_does_not_hold_up_the_others() {
