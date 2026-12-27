@@ -266,6 +266,42 @@ fn owner_changes_are_reauthenticated_and_generations_advance() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A key revoked in the state file while a broker runs on it stays revoked:
+/// the broker does not write the state it holds over one it has not read. A
+/// save that failed does not keep the next one from working.
+#[test]
+fn a_running_broker_does_not_undo_a_change_of_its_file() {
+    let dir = tmp("overwritten");
+    let path = dir.join("broker.json");
+    saved_broker(&path);
+    let running = KeyBroker::load(&path, verifier(), kek()).unwrap();
+    running.save(&path).unwrap();
+    assert!(running.save(&dir.join("missing/broker.json")).is_err());
+    running.save(&path).unwrap();
+
+    let mut by_hand = KeyBroker::load(&path, verifier(), kek()).unwrap();
+    by_hand.revoke("patients", None).unwrap();
+    by_hand.save(&path).unwrap();
+    let revoked = std::fs::read(&path).unwrap();
+    for _ in 0..2 {
+        let e = running.save(&path).unwrap_err();
+        assert_eq!(e.code, Code::KeyRelease);
+        assert!(e.message.contains("Restart the broker"), "{}", e.message);
+        assert_eq!(std::fs::read(&path).unwrap(), revoked);
+    }
+    let mut restarted = KeyBroker::load(&path, verifier(), kek()).unwrap();
+    assert!(release_to(&mut restarted, IMAGE).is_err());
+    restarted.save(&path).unwrap();
+
+    // Nor over one that cannot be read, or an older copy put back.
+    std::fs::write(&path, b"{").unwrap();
+    assert!(restarted.save(&path).is_err());
+    std::fs::write(&path, &revoked).unwrap();
+    assert!(restarted.save(&path).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), revoked);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Review finding KB-2 (ENC-SF-2026-043): a state file from an earlier Encompute (no MAC) is
 /// never silently accepted, whatever mode it claims; its owner
 /// authenticates it explicitly (`encompute keys upgrade-state`).

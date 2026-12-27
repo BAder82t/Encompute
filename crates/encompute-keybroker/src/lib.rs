@@ -12,6 +12,7 @@
 //! a replay finds none) → [`KeyBroker::release_key`] per asset.
 
 mod client;
+mod lock;
 pub mod root;
 mod server;
 pub mod store;
@@ -20,7 +21,7 @@ mod workload;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -34,6 +35,7 @@ use encompute_ir::{Code, Error, Result};
 use encompute_verification::{hex, unhex};
 
 pub use client::BrokerClient;
+pub use lock::StateLock;
 pub use root::{
     plain_token_warning, DevelopmentRootKey, OpenBaoTransit, RootKeyProvider, RootRotation,
     RootWrappedKekStore, TokenSource, WrappedKek,
@@ -282,8 +284,18 @@ pub struct KeyBroker {
     sessions: BTreeMap<String, Session>,
     clock: Box<dyn Fn() -> u64 + Send>,
     grant_signer: GrantSigner,
-    /// The generation of the last state loaded or saved.
-    generation: AtomicU64,
+    /// The generation of the last state loaded or saved; held during a save.
+    generation: Mutex<u64>,
+}
+
+/// The generation of the broker state in `json` (0 before states had one).
+fn generation_of(json: &[u8]) -> std::result::Result<u64, serde_json::Error> {
+    #[derive(Deserialize)]
+    struct Head {
+        #[serde(default)]
+        generation: u64,
+    }
+    serde_json::from_slice::<Head>(json).map(|h| h.generation)
 }
 
 fn check_broker_id(id: &str) -> Result<()> {
@@ -359,28 +371,28 @@ impl KeyBroker {
         store: Box<dyn SecretStore>,
         auth: StateAuth,
     ) -> Result<Self> {
+        let other = state.store != store.name() || state.kek_id != store.key_id();
+        let open_it = format!(
+            "this broker's keys are in the {} store{}; open it with that store: pass the --kek, or the --root-key, --organization and --wrapped-kek, it was created with",
+            state.store,
+            state
+                .kek_id
+                .as_deref()
+                .map(|k| format!(" (KEK {k})"))
+                .unwrap_or_default()
+        );
         if state.mode == BrokerMode::Production && store.security() != StoreSecurity::Production {
-            return Err(err(
-                Code::KeyRelease,
-                format!(
-                    "a production broker cannot keep keys in the {} store (development only)",
-                    store.name()
-                ),
-            ));
+            let mut why = format!(
+                "a production broker cannot keep keys in the {} store (development only)",
+                store.name()
+            );
+            if other {
+                why = format!("{why}; {open_it}");
+            }
+            return Err(err(Code::KeyRelease, why));
         }
-        if state.store != store.name() || state.kek_id != store.key_id() {
-            return Err(err(
-                Code::KeyRelease,
-                format!(
-                    "this broker's keys are in the {} store{}; open it with that store",
-                    state.store,
-                    state
-                        .kek_id
-                        .as_deref()
-                        .map(|k| format!(" (KEK {k})"))
-                        .unwrap_or_default()
-                ),
-            ));
+        if other {
+            return Err(err(Code::KeyRelease, open_it));
         }
         authenticate(&state, store.as_ref(), auth)?;
         let broker_id = state.broker_id.clone();
@@ -406,7 +418,7 @@ impl KeyBroker {
             }
         };
         Ok(Self {
-            generation: AtomicU64::new(state.generation),
+            generation: Mutex::new(state.generation),
             state,
             verifier,
             store,
@@ -839,10 +851,33 @@ impl KeyBroker {
     /// only, under the next generation and authenticated under the store's
     /// KEK. The MAC stops edits, not a later restore of this file over a
     /// newer one (see [`load`](KeyBroker::load)).
+    ///
+    /// Refused when the file at `path` is not the state this broker loaded or
+    /// saved last: something else changed it, and this write would undo that
+    /// (a key revoked in the file would be active again).
     pub fn save(&self, path: &Path) -> Result<()> {
         let io = |e: std::io::Error| err(Code::KeyRelease, format!("{}: {e}", path.display()));
+        let mut generation = self.generation.lock().unwrap_or_else(|p| p.into_inner());
+        match std::fs::read(path) {
+            Ok(bytes) => {
+                let found = generation_of(&Zeroizing::new(bytes))
+                    .map_err(|e| err(Code::KeyRelease, format!("{}: {e}", path.display())))?;
+                if found != *generation {
+                    return Err(err(
+                        Code::KeyRelease,
+                        format!(
+                            "{} is not the state this broker last read or wrote (generation {found}, not {}): nothing was saved. Restart the broker, so that it reads the file",
+                            path.display(),
+                            *generation
+                        ),
+                    ));
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(e)),
+        }
         let mut state = self.state.clone();
-        state.generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        state.generation = *generation + 1;
         state.mac = self
             .store
             .state_mac(&state_bytes(&state)?)?
@@ -872,7 +907,9 @@ impl KeyBroker {
             f.write_all(&json).map_err(io)?;
             f.sync_all().map_err(io)?;
         }
-        std::fs::rename(&tmp, path).map_err(io)
+        std::fs::rename(&tmp, path).map_err(io)?;
+        *generation += 1;
+        Ok(())
     }
 
     /// Opens the state at `path`: it must be authenticated under `store`'s
