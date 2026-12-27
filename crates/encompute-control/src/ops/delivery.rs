@@ -58,6 +58,9 @@ pub struct Deliveries {
     /// Why the log last said that a waiting message is held back in a row
     /// under another ID, and when; by the message's own ID.
     moved: BTreeMap<String, (String, Instant)>,
+    /// The messages (by the ID they were signed with) that a thread is sending
+    /// or recording: a request and the background thread can do so at once.
+    under_way: BTreeSet<String>,
     /// Whether there are more rows that no event mentions than are
     /// remembered: the log said so once, and names no more of them.
     crowded: bool,
@@ -71,6 +74,18 @@ struct Looked {
     /// Why it was passed over, if it was, and when the log last said so.
     why: String,
     said: Instant,
+}
+
+/// A message under way, until this is dropped.
+struct UnderWay<'a> {
+    control: &'a Control,
+    message: String,
+}
+
+impl Drop for UnderWay<'_> {
+    fn drop(&mut self) {
+        self.control.deliveries().under_way.remove(&self.message);
+    }
 }
 
 /// A message its recipient took.
@@ -469,6 +484,17 @@ impl Control {
         self.revocations.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Claims a message, unless another thread is sending or recording it.
+    fn under_way(&self, message: &str) -> Option<UnderWay<'_>> {
+        self.deliveries()
+            .under_way
+            .insert(message.to_owned())
+            .then(|| UnderWay {
+                control: self,
+                message: message.to_owned(),
+            })
+    }
+
     /// Delivers pending outbox messages (at least once), each until its
     /// recipient takes it. Every recipient gets one message in turn. One that
     /// fails gets no further message in the round, and longer and longer
@@ -484,6 +510,13 @@ impl Control {
         for (id, taken) in unrecorded {
             if began.elapsed() > ROUND {
                 break;
+            }
+            // The thread that sent it may still be recording it, or be done.
+            let Some(_claim) = self.under_way(&taken.message) else {
+                continue;
+            };
+            if !self.deliveries().unrecorded.contains_key(&id) {
+                continue;
             }
             if let Err(e) = self.record_delivery(&id, &taken) {
                 problem = Some(e);
@@ -586,13 +619,11 @@ impl Control {
             };
             let (Ok(url), Ok(envelope)) = (r.try_get::<_, String>(1), r.try_get::<_, Value>(2))
             else {
-                problem = Some(unread(&format!("message {id}")));
-                self.deliveries().looked_at(&id);
+                problem = Some(self.unreadable(&id, known));
                 continue;
             };
             let Ok(m) = serde_json::from_value::<MessageEnvelope>(envelope) else {
-                problem = Some(unread(&format!("message {id}")));
-                self.deliveries().looked_at(&id);
+                problem = Some(self.unreadable(&id, known));
                 continue;
             };
             let place = *places.entry(url).or_insert_with_key(|url| {
@@ -624,7 +655,7 @@ impl Control {
                 let Some((id, m)) = messages.next() else {
                     return false;
                 };
-                match self.deliver(url, &id, m, &anchor.revoked, &recorded) {
+                match self.deliver(url, &id, m, known, &anchor.revoked, &recorded) {
                     Ok(Some(taken)) => return taken,
                     Ok(None) => {}
                     Err(e) => problem = Some(e),
@@ -634,17 +665,37 @@ impl Control {
         problem.map_or(Ok(()), Err)
     }
 
+    /// Notes that a row cannot be read. The log names each, once an hour: a
+    /// round reports only one problem.
+    fn unreadable(&self, id: &str, known: bool) -> Error {
+        let e = unread(&format!("message {id}"));
+        if self.deliveries().passed_over(id, &e.message, known) {
+            LogLine::new(&self.service_id, "outbox_unreadable")
+                .id("message", Some(id))
+                .field("error", &e.message)
+                .emit();
+        }
+        e
+    }
+
     /// Sends one message, unless it is not to be sent: `None` then.
-    /// Otherwise whether the recipient took it.
+    /// Otherwise whether the recipient took it. `waited`: it was read as one
+    /// that a signed event mentions.
     fn deliver(
         &self,
         url: &str,
         id: &str,
         m: MessageEnvelope,
+        waited: bool,
         anchored: &BTreeSet<String>,
         recorded: &BTreeSet<String>,
     ) -> Result<Option<bool>> {
-        if self.deliveries().unrecorded.contains_key(id) {
+        let Some(_claim) = self.under_way(&m.message_id) else {
+            return Ok(None);
+        };
+        // Taken since the row was read, by a request or the background thread.
+        let since = waited && self.revocations().done.contains(id);
+        if since || self.deliveries().unrecorded.contains_key(id) {
             return Ok(None);
         }
         let known = self.revocations().waiting.contains_key(id);
@@ -717,7 +768,7 @@ impl Control {
                 return hold(
                     asset,
                     None,
-                    "a recovery lost audit events, so nothing shows whether this key was replaced since: check the key in the broker, revoke this version there (`encompute keys revoke --asset KEY --version N`) unless an asset still uses it, then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                    "a recovery lost audit events, so nothing shows whether this key was replaced since: check the key in the broker. Unless an asset still uses it, stop the broker, revoke this version (`encompute keys revoke --asset KEY --version N`, with the --broker and key options the broker runs with) and start it again. Then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
                 );
             }
             // Where the signed event says; without an address then, the one
@@ -730,14 +781,14 @@ impl Control {
                 return hold(
                     asset,
                     None,
-                    "its address in the outbox is not the one the key broker had when the asset was revoked: nothing is sent there. Someone changed it, or the broker moved. Put the address back, or revoke the key in the broker itself and run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                    "its address in the outbox is not the one the key broker had when the asset was revoked: nothing is sent there. Someone changed it, or the broker moved. Put the address back, or stop the broker, revoke the key in its own state, start it again and run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
                 );
             }
             if let Some(other) = self.other_asset(&m, recorded)? {
                 return hold(
                     asset,
                     Some(other),
-                    "the broker revokes every version of a key, and another active asset uses the same one. If that asset uses the same version, revoke it too: nothing else can be done before. If it uses another version, revoke only this one in the broker (`encompute keys revoke --asset KEY --version N`) and run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                    "the broker revokes every version of a key, and another active asset uses the same one. If that asset uses the same version, revoke it too: nothing else can be done before. If it uses another version, stop the broker, revoke only this one (`encompute keys revoke --asset KEY --version N`, with the --broker and key options the broker runs with), start it again and run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
                 );
             }
         }
@@ -749,10 +800,13 @@ impl Control {
             asset,
         };
         if let Err(e) = self.renewed(m).and_then(|m| self.transport.send(url, &m)) {
-            LogLine::new(&self.service_id, "outbox_retry")
+            let mut l = LogLine::new(&self.service_id, "outbox_retry")
                 .id("message", Some(id))
-                .field("error", &e.message)
-                .emit();
+                .field("recipient", &taken.recipient);
+            if let Some(asset) = &taken.asset {
+                l = l.field("asset", asset);
+            }
+            l.field("error", &e.message).emit();
             self.deliveries().failed(url, id);
             // Counted up to a bound, so that the number can always be stored.
             self.db
@@ -860,8 +914,8 @@ impl Control {
     }
 
     /// The first start of 0.3.7: names the revocations of an earlier release
-    /// that still wait for their key broker. No other message from before is
-    /// sent.
+    /// that still wait for their key broker, and those it never made a message
+    /// for. No other message from before is sent.
     pub(crate) fn note_waiting(&self, t: &mut impl GenericClient) -> Result<()> {
         let rows = t
             .query(
@@ -873,6 +927,7 @@ impl Control {
                 &[&LARGEST, &LARGEST_STORED],
             )
             .map_err(db_err)?;
+        let mut told = BTreeSet::new();
         for r in &rows {
             let Some(m) = r
                 .try_get(0)
@@ -909,6 +964,70 @@ impl Control {
                 d = d.org(o);
             }
             audit::append(t, &self.signer, d)?;
+            told.insert(asset.to_owned());
+        }
+        self.note_never_queued(t, &told)
+    }
+
+    /// The revocations an earlier release made no message for, because the
+    /// key broker had no address or its service account was disabled (or the
+    /// message is no longer one that can be sent): the broker still holds the
+    /// key. Nothing is sent now either, since the key may have been replaced
+    /// since. An operator is told, until they say that it was dealt with.
+    /// `told`: the assets whose message waits. An asset that only its row
+    /// shows as revoked is reported as such (`revocations_without_record`).
+    fn note_never_queued(&self, t: &mut impl GenericClient, told: &BTreeSet<String>) -> Result<()> {
+        let rows = t
+            .query(
+                // From the events that were just checked: a recovery has not
+                // taken them in yet. No release deletes a message. One that
+                // is too large to be the control plane's own is not read.
+                "SELECT a.id, a.organization_id, a.key_ref FROM assets a
+                  WHERE a.status = 'revoked' AND a.key_ref->>'broker' IS NOT NULL
+                    AND a.id IN (SELECT resource_id FROM audit_events WHERE action = 'asset.revoked')
+                    AND a.id NOT IN (
+                      SELECT CASE WHEN pg_column_size(envelope) <= $1
+                                  THEN COALESCE(envelope->'payload'->>'asset', '') ELSE '' END
+                        FROM outbox WHERE delivered_at IS NOT NULL)
+                  ORDER BY a.id",
+                &[&LARGEST_STORED],
+            )
+            .map_err(db_err)?;
+        for r in &rows {
+            let (asset, organization): (String, String) = (r.get(0), r.get(1));
+            if told.contains(&asset) {
+                continue;
+            }
+            let key: Value = r.get(2);
+            let broker = key["broker"].as_str().unwrap_or("");
+            let message = crate::model::new_id("msg");
+            audit::append(
+                t,
+                &self.signer,
+                AuditDraft::new(
+                    &self.service_id,
+                    "startup",
+                    WAITING,
+                    "asset",
+                    &asset,
+                    Outcome::Succeeded,
+                )
+                .org(&organization)
+                .r#ref("broker", audit::name_reference(broker))
+                .r#ref("message", message.clone())
+                .r#ref("never_queued", "true"),
+            )?;
+            LogLine::new(&self.service_id, "key_revocation_never_queued")
+                .id("message", Some(&message))
+                .field("asset", &asset)
+                .field("broker", broker)
+                .field("key", key["key_ref"].as_str().unwrap_or(""))
+                .field("key_version", key["key_version"].as_u64().unwrap_or(0))
+                .field(
+                    "action",
+                    "an earlier release revoked this asset, but there is no message to its key broker, which may still release the key, and none is sent now: ask the asset's owner. Unless another asset still uses it, stop the broker, revoke this version (`encompute keys revoke --asset KEY --version N`, with the --broker and key options the broker runs with) and start it again. Then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                )
+                .emit();
         }
         Ok(())
     }

@@ -59,6 +59,16 @@ impl Drop for Dir {
     }
 }
 
+/// Stopped when dropped, also when the test fails.
+struct Running(std::process::Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 fn ok(args: &[&str], env: &[(&str, &str)]) -> String {
     let (code, out, err) = encompute(args, env);
     assert_eq!(code, 0, "{args:?}: {out}{err}");
@@ -656,34 +666,130 @@ fn an_unauthenticated_broker_state_needs_its_owner_to_upgrade_it() {
     refused(&rotate, &[], "ENC2004");
 }
 
-/// Every `encompute keys ...` command that the documents and the control
-/// plane's log lines tell an operator to run is one that exists.
+/// The commands that logs and documents tell operators to run exist, with
+/// each option named, also where a line break is inside one.
 #[test]
 fn the_key_commands_operators_are_told_to_run_exist() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut seen = 0;
+    let control = std::fs::read_to_string(root.join("crates/encompute-control/src/main.rs"));
+    let control = control.unwrap();
+    let (mut keys, mut controls) = (0, 0);
     for f in [
         "docs/deployment.md",
         "docs/release-notes-0.3.7.md",
+        "KNOWN_LIMITATIONS.md",
         "crates/encompute-control/src/ops/delivery.rs",
         "crates/encompute-control/src/ops/assets.rs",
         "crates/encompute-control/src/control.rs",
     ] {
         let text = std::fs::read_to_string(root.join(f)).unwrap();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         for said in text.split("`encompute keys ").skip(1) {
             let said = said.split('`').next().unwrap();
-            let words = said.split_whitespace();
-            let command: Vec<&str> = words
+            let command: Vec<&str> = said
+                .split_whitespace()
                 .take_while(|w| w.starts_with(|c: char| c.is_ascii_lowercase()))
                 .collect();
             let args: Vec<&str> = ["keys"].into_iter().chain(command).collect();
             let (code, help, err) = encompute(&[&args[..], &["--help"]].concat(), &[]);
             assert_eq!(code, 0, "{f}: `encompute keys {said}`: {err}");
+            let known: Vec<&str> = help
+                .split(|c: char| c.is_whitespace() || c == ',')
+                .collect();
             for option in said.split_whitespace().filter(|w| w.starts_with("--")) {
-                assert!(help.contains(option), "{f}: `encompute keys {said}`");
+                assert!(known.contains(&option), "{f}: `encompute keys {said}`");
             }
-            seen += 1;
+            if args[1..] == ["revoke"] {
+                assert_eq!(said, "revoke --asset KEY --version N", "{f}");
+            }
+            keys += 1;
+        }
+        for said in text.split("`encompute-control ").skip(1) {
+            let said = said.split('`').next().unwrap();
+            let mut words = said.split_whitespace();
+            let command = words.next().unwrap();
+            for w in [command]
+                .into_iter()
+                .chain(words.filter(|w| w.starts_with("--")))
+            {
+                assert!(
+                    control.contains(&format!("\"{w}\"")),
+                    "{f}: `encompute-control {said}`"
+                );
+            }
+            controls += 1;
         }
     }
-    assert!(seen >= 5, "found only {seen} commands");
+    assert!(
+        keys >= 6 && controls >= 15,
+        "found only {keys} and {controls}"
+    );
+}
+
+/// What an operator does with a key that must go while its broker runs: the
+/// command is refused and changes nothing until the broker is stopped, and
+/// the key stays revoked when it runs again.
+#[test]
+fn a_key_is_revoked_by_hand_only_while_the_broker_is_stopped() {
+    let d = Dir::new("byhand");
+    let root = setup(&d);
+    let (b, kek) = (d.p("b.json"), d.p("k.kek"));
+    ok(
+        &strs(&protect(&d, "prod-policy.json", &["--kek", &kek])),
+        &[],
+    );
+    let serve = || {
+        let c = Command::new(env!("CARGO_BIN_EXE_encompute"))
+            .args([
+                "keys",
+                "serve",
+                "--listen",
+                "127.0.0.1:0",
+                "--mock-root",
+                &root,
+                "--broker",
+                &b,
+                "--kek",
+                &kek,
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut c = Running(c);
+        use std::io::BufRead;
+        let mut said = std::io::BufReader::new(c.0.stderr.take().unwrap()).lines();
+        assert!(said.any(|l| l.unwrap().contains("key broker modelco")));
+        (c, said)
+    };
+    let revoke = ["keys", "revoke", "--asset", "weights", "--version", "1"];
+    let with = |more: &[&'static str]| -> Vec<String> {
+        [&revoke[..], &["--broker"], more]
+            .concat()
+            .iter()
+            .map(|x| x.to_string())
+            .collect()
+    };
+    let mut full = with(&[]);
+    full.extend([b.clone(), "--kek".into(), kek.clone()]);
+
+    let running = serve();
+    let before = std::fs::read(&b).unwrap();
+    let e = refused(&strs(&full), &[], "ENC2004");
+    assert!(e.contains("Stop the broker"), "{e}");
+    assert_eq!(std::fs::read(&b).unwrap(), before);
+    drop(running);
+
+    // Without the broker's key options: says which are missing.
+    let mut bare = with(&[]);
+    bare.push(b.clone());
+    let e = refused(&strs(&bare), &[], "ENC2004");
+    assert!(e.contains("--kek") && e.contains("--root-key"), "{e}");
+    ok(&strs(&full), &[]);
+    drop(serve());
+    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(&b).unwrap()).unwrap();
+    assert_eq!(
+        state["secrets"]["weights"]["versions"]["1"]["revoked"],
+        true
+    );
 }

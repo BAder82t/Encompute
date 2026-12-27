@@ -18,7 +18,7 @@ recompiled.
   checkpoint were linked by an unkeyed hash, which anyone who can write the
   database can compute. The next checkpoint, or the next start, accepted a
   planted event, signed a checkpoint over it and anchored it; no alarm was
-  raised. In 0.3.x the audit trail does not drive approvals, keys or budgets,
+  raised. In 0.3.0 to 0.3.6 the audit trail does not drive approvals, keys or budgets,
   so in those releases none of them could be obtained with a forged event. Each
   event is now signed by the
   control plane's key when it is written, over the service, the event's
@@ -51,7 +51,10 @@ recompiled.
   so, and neither revoking again nor a restart helped. A message is now sent
   until its broker takes it, with pauses of up to a minute, and signed again
   when it has waited longer than its seven days. The first start of 0.3.7 also
-  delivers the ones an earlier version gave up on. When a revocation has
+  delivers the ones an earlier version gave up on. It names those for which an
+  earlier version never made a message, because the broker had no address or its
+  service account was disabled (`key_revocation_never_queued`), and warns until
+  an operator has dealt with them. When a revocation has
   waited for five minutes, the control plane logs
   `key_revocation_undelivered`, `/ready` lists it under `warnings`, and
   `encompute_undelivered_revocation_seconds` shows for how long. Signed audit
@@ -70,6 +73,16 @@ recompiled.
   warning. `encompute-control resolve-revocation`
   records that an operator dealt with one in the key broker itself. All 0.3
   releases before 0.3.7 have this problem.
+- **A key revoked by hand came back when the key broker was running.**
+  `encompute keys revoke` changed the broker's state file and reported success,
+  but a running broker reads that file only when it starts. It still released
+  the key, and its next save made the revoked version active again. The `keys`
+  commands that change the state (`protect`, `challenge`, `release`, `rotate`,
+  `revoke`, `rewrap`, `upgrade-state`) now refuse while a broker runs on the
+  file, and a broker does not write over a state that something else changed.
+  Both use a file next to the state, named like it with `.lock` added. Stop the
+  broker first, and start it again afterwards. All earlier releases have this
+  problem.
 - **A recovery could have a key destroyed that nobody revoked
   (ENC-SF-2026-418).** Someone who can write to the database could mark an asset
   as revoked. The state anchor took that over, and `encompute-control recover`

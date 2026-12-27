@@ -79,8 +79,12 @@ asset's release policy.
 
 - If the broker had no address in the control plane, or its service account was
   disabled, when the asset was revoked, there was no message, and 0.3.7 sends
-  none either. [deployment.md](deployment.md#upgrading-from-036-to-037) has a
-  query that lists those assets. Revoke each key in the broker's own state.
+  none either, because the key may have been replaced since. Its first start
+  names each in the log line `key_revocation_never_queued`, and `/ready` warns
+  until an operator has dealt with it.
+  [deployment.md](deployment.md#upgrading-from-036-to-037) has a query that
+  lists those assets before the upgrade. Revoke each key in the broker's own
+  state, with the broker stopped.
 - 0.3.7 also delivers the messages an earlier version gave up on. **If you
   have already revoked such a key by hand and replaced it, read step 3 of the
   upgrade first:** a broker revokes every version of a key at once.
@@ -145,6 +149,15 @@ broker that takes it revokes every version of the key for good.
   an operator, because the lost events may say that it was replaced.
   `encompute-control resolve-revocation` records that an operator dealt with
   one in the broker itself.
+- **The `encompute keys` commands that change a broker's state refuse while the
+  broker runs:** `protect`, `challenge`, `release`, `rotate`, `revoke`, `rewrap`
+  and `upgrade-state`. Stop the broker, run the command, and start it again.
+  Before, the command reported success, but the running broker did not notice
+  the change and undid it with its next save, so **a key revoked that way became
+  active again**. If you ever revoked a key by hand while its broker ran, check
+  the key's `revoked` field in the broker's state file, and revoke it again if
+  it is `false`. Scripts that change keys under a running broker have to be
+  adapted. 0.3.7 keeps a lock file next to the state file (`broker.json.lock`).
 - **Revoking one of two active assets that use the same key no longer revokes
   the key.** A broker revokes every version of a key at once, so the message
   waits until the other asset is revoked too, or, if the two use different
@@ -248,9 +261,10 @@ step 1, together. Everything recorded since then is lost.
   there and counts as delivered, and nothing reports it. For a broker that had
   no address then, the same holds for the first address it is given. For an asset
   registered before 0.3.7, neither does anything report that the name of its key
-  was changed in the database. To be certain, revoke
-  the key in the broker's own state with
-  `encompute keys revoke --asset KEY --version N`. Always give the version:
+  was changed in the database. To be certain, stop the broker, revoke
+  the key in its own state with
+  `encompute keys revoke --asset KEY --version N` and the options the broker
+  runs with, and start it again. Always give the version:
   without it the command revokes the current one, which may be a replacement.
   [deployment.md](deployment.md) says where to find both values.
 - **A valid signature says that the control plane wrote the event,** not that

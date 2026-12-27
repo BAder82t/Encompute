@@ -819,8 +819,8 @@ It is not an independent audit.
   checkpoint signed and anchored the event; planted while it was stopped, the
   event passed start-up and was signed later. Auditors read it as genuine.
 - Impact: false entries in the audit trail under the control plane's
-  signature. In 0.3.x no authorization, key or budget decision reads audit
-  events.
+  signature. In 0.3.0 to 0.3.6 no authorization, key or budget decision reads
+  audit events.
 - Fix: one signature per event, checked past the anchored event by start-up,
   checkpoints, the background tick and recovery. The state anchor also holds
   the position and hash of the last event written before events were signed.

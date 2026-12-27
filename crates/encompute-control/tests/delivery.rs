@@ -18,7 +18,8 @@ use serde_json::{json, Value};
 const REVOKED: &str = "asset.revoked";
 
 /// Brokers that are down (after `delay`) until `up`; one whose URL says
-/// "good" never is. They refuse a key whose name begins with "bad".
+/// "good" never is. They refuse a key whose name begins with "bad", and take
+/// half a second to accept one that begins with "slow".
 struct Net {
     delay: Duration,
     up: AtomicBool,
@@ -43,6 +44,9 @@ impl MessageTransport for &'static Net {
     fn send(&self, url: &str, m: &MessageEnvelope) -> encompute_ir::Result<()> {
         let key = m.payload["key_ref"].as_str().unwrap_or("");
         if (self.up.load(SeqCst) || url.contains("good")) && !key.starts_with("bad") {
+            if key.starts_with("slow") {
+                std::thread::sleep(Duration::from_millis(500));
+            }
             self.got.lock().unwrap().push((url.into(), m.clone()));
             return Ok(());
         }
@@ -2297,4 +2301,183 @@ fn large_unknown_rows_do_not_hold_up_a_revocation() {
     println!("the owner waited {:?}", began.elapsed());
     assert_eq!(n.received().len(), 2);
     assert!(began.elapsed() < Duration::from_secs(5));
+}
+
+/// Revocations that 0.3.6 made no message for (its broker's account was
+/// disabled), or whose message cannot be read any more: the first command of
+/// 0.3.7, a start or a recovery, names each, and nothing is sent, as the key
+/// may have been replaced. The warning stays, over a restart too, until an
+/// operator has dealt with it. One that was delivered, and an asset that only
+/// its row shows as revoked, are not named so.
+#[test]
+fn revocations_an_earlier_release_never_queued_are_reported() {
+    for recover_first in [false, true] {
+        let Some((w, n)) = with_the_broker_up() else {
+            return;
+        };
+        let delivered = with_key(&w, 0, "k-delivered");
+        revoke_at(&w.t, &w, &delivered);
+        w.t.control.tick();
+        assert_eq!(n.received().len(), 1);
+        n.up.store(false, SeqCst);
+        let (none, damaged) = (with_key(&w, 1, "k-none"), with_key(&w, 2, "k-damaged"));
+        let by_row = with_key(&w, 3, "k-row");
+        for id in [&none, &damaged] {
+            revoke_at(&w.t, &w, id);
+        }
+        w.t.control.checkpoint_audit().unwrap();
+        let mut w = stopped(w, n, |env0| {
+            as_0_3_6(env0);
+            let mut c = sql(&env0.url);
+            for q in [
+                "DELETE FROM outbox WHERE envelope->'payload'->>'asset' = $1",
+                "UPDATE outbox SET envelope = '{}' WHERE envelope->'payload'->>'asset' = $1",
+            ]
+            .iter()
+            .zip([&none, &damaged])
+            {
+                assert_eq!(c.execute(*q.0, &[q.1]).unwrap(), 1);
+            }
+            show_as(&env0.url, &by_row, "revoked");
+            if recover_first {
+                // As the command does.
+                let db = encompute_control::db::Db::connect(&env0.url).unwrap();
+                db.migrate().unwrap();
+                run_recovery(env0);
+            }
+        });
+        n.up.store(true, SeqCst);
+        let named = |url: &str| -> Vec<(String, String)> {
+            sql(url)
+                .query(
+                    "SELECT resource_id, refs->>'message' FROM audit_events
+                      WHERE action = 'key.revocation.waiting' AND refs ? 'never_queued'
+                        AND signature IS NOT NULL ORDER BY resource_id",
+                    &[],
+                )
+                .unwrap()
+                .iter()
+                .map(|r| (r.get(0), r.get(1)))
+                .collect()
+        };
+        let url = w.t.env0.url.clone();
+        let was = named(&url);
+        let mut want = [none, damaged];
+        want.sort();
+        let assets: Vec<&String> = was.iter().map(|(a, _)| a).collect();
+        assert_eq!(assets, want.iter().collect::<Vec<_>>(), "{recover_first}");
+        for _ in 0..2 {
+            w.t.control.tick();
+            long_waiting(&w.t);
+            w.t.control.tick();
+            assert!(warnings(&w.t)
+                .as_array()
+                .unwrap()
+                .contains(&json!("key_revocation_undelivered")));
+            w = stopped(w, n, |_| ());
+            assert_eq!(named(&url), was, "named once");
+        }
+        assert_eq!(n.received().len(), 1, "sent without an operator");
+        for (_, message) in &was {
+            w.t.control.resolve_revocation("op", message).unwrap();
+        }
+        sql(&url)
+            .execute("DELETE FROM outbox WHERE envelope = '{}'", &[])
+            .unwrap();
+        w.t.control.tick();
+        let w = stopped(w, n, |_| ());
+        w.t.control.tick();
+        assert_eq!(
+            ready(&w.t),
+            (200, json!({"ready": true})),
+            "{recover_first}"
+        );
+        assert_eq!(n.received().len(), 1);
+    }
+}
+
+/// Requests and the background thread deliver at the same time: a message is
+/// sent once, and its delivery recorded once.
+#[test]
+fn a_message_is_sent_once_however_many_deliver() {
+    let Some((w, n)) = with_the_broker_up() else {
+        return;
+    };
+    n.up.store(false, SeqCst);
+    for i in 0..3 {
+        let id = with_key(&w, i, &format!("slow-{i}"));
+        revoke_at(&w.t, &w, &id);
+    }
+    // As if it never failed: a broker that does is given a pause.
+    let w = stopped(w, n, |_| ());
+    n.up.store(true, SeqCst);
+    let control = &w.t.control;
+    std::thread::scope(|s| {
+        for i in 0..6 {
+            s.spawn(move || {
+                std::thread::sleep(Duration::from_millis(i * 150));
+                control.deliver_outbox().unwrap();
+            });
+        }
+    });
+    control.deliver_outbox().unwrap();
+    let mut got: Vec<String> = n
+        .received()
+        .into_iter()
+        .map(|(_, m)| m.message_id)
+        .collect();
+    got.sort();
+    let mut recorded = events(&w.t.env0.url, "key.revocation.delivered");
+    recorded.sort();
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert_eq!(recorded, got);
+}
+
+/// The log names every message that cannot be read, once, and the asset of a
+/// revocation that did not get through. (The test runs itself to read what is
+/// logged.)
+#[test]
+fn the_log_names_each_message_that_does_not_get_through() {
+    const CHILD: &str = "ENCOMPUTE_TEST_DELIVERY_LOG";
+    if std::env::var_os(CHILD).is_some() {
+        let Some((w, n)) = with_the_broker_up() else {
+            return;
+        };
+        n.up.store(false, SeqCst);
+        queue(&w.t.env0, "damaged-1", "http://good", Some(json!({})));
+        queue(&w.t.env0, "damaged-2", "http://good", Some(json!("text")));
+        revoke(&w);
+        eprintln!("ASSET {}", w.model_b);
+        for _ in 0..3 {
+            w.t.control.tick();
+        }
+        return;
+    }
+    if std::env::var_os("ENCOMPUTE_TEST_DATABASE_URL").is_none() {
+        return;
+    }
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "the_log_names_each_message_that_does_not_get_through",
+            "--nocapture",
+        ])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{log}");
+    for id in ["damaged-1", "damaged-2"] {
+        let said = log
+            .lines()
+            .filter(|l| l.contains("\"outbox_unreadable\"") && l.contains(id))
+            .count();
+        assert_eq!(said, 1, "{id}: {log}");
+    }
+    let asset = log.lines().find_map(|l| l.strip_prefix("ASSET ")).unwrap();
+    assert!(
+        log.lines()
+            .any(|l| l.contains("\"outbox_retry\"") && l.contains(asset)),
+        "{log}"
+    );
 }

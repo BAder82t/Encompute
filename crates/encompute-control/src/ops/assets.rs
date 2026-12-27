@@ -721,7 +721,7 @@ impl Control {
                 .field("asset", id)
                 .field(
                     "action",
-                    "the database does not show the key this asset was registered with, so no key broker is told: revoke the asset's key in the broker itself, then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                    "the database does not show the key this asset was registered with, so no key broker is told: stop the broker, revoke the asset's key in its own state, start it again, then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
                 )
                 .emit();
             return Ok((jobs, Some((message, w))));
