@@ -664,6 +664,51 @@ fn restoring_an_older_backup_cannot_unrevoke_an_asset() {
     env0.start().unwrap();
 }
 
+/// An older backup that forgot both a revocation and privacy spending: the
+/// revocation's audit checkpoint is anchored with it, so the audit chain is
+/// what is found first. The refusal still names all three, start-up and
+/// `verify-state` alike: the operator has to know that a ledger will be frozen.
+#[test]
+fn an_older_backup_is_refused_with_everything_it_forgot() {
+    let Some(w) = world() else { return };
+    let url = w.t.env0.url.clone();
+    let (d, m) = (w.dataset_a.clone(), w.model_b.clone());
+    let backup = format!("{}_backup", url.rsplit('/').next().unwrap());
+    let env0 = w.t.env0;
+    drop(w.t.control);
+    backup_database(&url, &backup);
+    let t = env0.start().unwrap();
+    t.ok(
+        &w.a_owner,
+        "POST",
+        &format!("/v1/privacy/{d}/events"),
+        Some(reserve("s-after-backup", 200)),
+    );
+    t.ok(&w.b_owner, "POST", &format!("/v1/assets/{m}/revoke"), None);
+    let env0 = t.env0;
+    drop(t.control);
+    restore_database(&backup, &url);
+    let e = env0.start().err().expect("an older backup started");
+    for (what, id) in [("PRIVACY", &d), ("REVOCATION", &m)] {
+        let said = e
+            .message
+            .split(&format!("; {what} STATE ROLLBACK: "))
+            .nth(1);
+        assert!(said.is_some_and(|x| x.contains(id.as_str())), "{what}: {e}");
+    }
+    assert!(e.message.starts_with("AUDIT STATE ROLLBACK"), "{e}");
+    assert_eq!(e.message.matches("STARTUP REFUSED").count(), 1, "{e}");
+    // Recovery freezes the ledger and revokes the asset again.
+    let notes = run_recovery(&env0);
+    for (id, what) in [(&d, "frozen"), (&m, "re-applied")] {
+        let found = notes
+            .iter()
+            .any(|n| n.contains(id.as_str()) && n.contains(what));
+        assert!(found, "{notes:?}");
+    }
+    env0.start().unwrap();
+}
+
 /// Review finding SA-1 (ENC-SF-2026-048, related hardening): a reservation is charged only
 /// if its declared sensitivity is at least what its own noise and
 /// mechanism imply for the ledger's privacy unit (ENC2204), by the

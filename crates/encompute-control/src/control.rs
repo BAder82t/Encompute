@@ -212,6 +212,53 @@ pub fn runtime_rollback(what: &str, detail: impl std::fmt::Display) -> Error {
 /// The background tasks that write to the state anchor what waits for it.
 const ANCHOR_TASKS: [&str; 2] = ["anchor", "anchor_ledgers"];
 
+/// Nothing the anchor recorded of a privacy ledger may be missing from the
+/// database, and one it froze stays frozen. `rolled_back` words the error.
+fn check_ledgers(
+    c: &mut impl postgres::GenericClient,
+    a: &crate::anchor::StateAnchor,
+    rolled_back: &dyn Fn(&str, String) -> Error,
+) -> Result<()> {
+    for (asset, cp) in &a.ledgers {
+        let Some(view) = load_ledger(c, asset)? else {
+            // A frozen ledger whose asset the database does not hold
+            // either cannot be spent (asset IDs are never reissued).
+            if a.frozen.contains(asset) && revoked_status(c, asset)?.is_none() {
+                continue;
+            }
+            return Err(rolled_back(
+                "PRIVACY",
+                format!("the privacy ledger of {asset} is missing"),
+            ));
+        };
+        view.verify()?;
+        view.extends(cp).map_err(|e| {
+            rolled_back(
+                "PRIVACY",
+                format!("the privacy ledger of {asset}: {}", e.message),
+            )
+        })?;
+    }
+    // A ledger the anchor froze stays frozen, whatever the database says.
+    for asset in &a.frozen {
+        let row = c
+            .query_opt(
+                "SELECT frozen_reason FROM privacy_ledgers WHERE asset_id = $1",
+                &[asset],
+            )
+            .map_err(db_err)?;
+        if let Some(r) = row {
+            if r.get::<_, Option<String>>(0).is_none() {
+                return Err(rolled_back(
+                    "FREEZE",
+                    format!("the privacy ledger of {asset} was frozen, but the database shows it spendable"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether `e` says that a rollback was found, and not that the anchor's store
 /// failed, which has the same code.
 fn is_rollback(e: &Error) -> bool {
@@ -679,17 +726,23 @@ impl Control {
             ));
         }
         if !missing.is_empty() {
-            // An older database can also have undone a revocation: name it.
+            // An older database can also have lost spending, or undone a
+            // revocation: name them, as they are what the operator has to
+            // know before a recovery.
             let plain = |what: &str, detail: String| {
                 Error::new(
                     Code::PrivacyLedger,
                     format!("; {what} STATE ROLLBACK: {detail}"),
                 )
             };
-            let undone = check_negatives(&mut *c, &a, &|_| false, &plain, None)
-                .err()
-                .filter(|e| e.code == Code::PrivacyLedger)
-                .map_or_else(String::new, |e| e.message);
+            let undone: String = [
+                check_ledgers(&mut *c, &a, &plain),
+                check_negatives(&mut *c, &a, &|_| false, &plain, None),
+            ]
+            .into_iter()
+            .filter_map(|r| r.err().filter(is_rollback))
+            .map(|e| e.message)
+            .collect();
             return Err(rollback(
                 "AUDIT",
                 format!(
@@ -698,43 +751,7 @@ impl Control {
                 ),
             ));
         }
-        for (asset, cp) in &a.ledgers {
-            let Some(view) = load_ledger(&mut *c, asset)? else {
-                // A frozen ledger whose asset the database does not hold
-                // either cannot be spent (asset IDs are never reissued).
-                if a.frozen.contains(asset) && revoked_status(&mut *c, asset)?.is_none() {
-                    continue;
-                }
-                return Err(rollback(
-                    "PRIVACY",
-                    format!("the privacy ledger of {asset} is missing"),
-                ));
-            };
-            view.verify()?;
-            view.extends(cp).map_err(|e| {
-                rollback(
-                    "PRIVACY",
-                    format!("the privacy ledger of {asset}: {}", e.message),
-                )
-            })?;
-        }
-        // A ledger the anchor froze stays frozen, whatever the database says.
-        for asset in &a.frozen {
-            let row = c
-                .query_opt(
-                    "SELECT frozen_reason FROM privacy_ledgers WHERE asset_id = $1",
-                    &[asset],
-                )
-                .map_err(db_err)?;
-            if let Some(r) = row {
-                if r.get::<_, Option<String>>(0).is_none() {
-                    return Err(rollback(
-                        "FREEZE",
-                        format!("the privacy ledger of {asset} was frozen, but the database shows it spendable"),
-                    ));
-                }
-            }
-        }
+        check_ledgers(&mut *c, &a, &rollback)?;
         check_negatives(&mut *c, &a, &|_| false, &rollback, None)?;
         self.note_audit_seen(seq, root);
         *self.revocations() = revocations;
