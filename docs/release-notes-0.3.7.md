@@ -250,7 +250,7 @@ step 1, together. Everything recorded since then is lost.
   registered before 0.3.7, neither does anything report that the name of its key
   was changed in the database. To be certain, revoke
   the key in the broker's own state with
-  `encompute keys broker revoke --asset KEY --version N`. Always give the version:
+  `encompute keys revoke --asset KEY --version N`. Always give the version:
   without it the command revokes the current one, which may be a replacement.
   [deployment.md](deployment.md) says where to find both values.
 - **A valid signature says that the control plane wrote the event,** not that

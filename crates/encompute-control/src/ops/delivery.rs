@@ -717,7 +717,7 @@ impl Control {
                 return hold(
                     asset,
                     None,
-                    "a recovery lost audit events, so nothing shows whether this key was replaced since: check the key in the broker, revoke this version there (`encompute keys broker revoke --asset KEY --version N`) unless an asset still uses it, then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                    "a recovery lost audit events, so nothing shows whether this key was replaced since: check the key in the broker, revoke this version there (`encompute keys revoke --asset KEY --version N`) unless an asset still uses it, then run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
                 );
             }
             // Where the signed event says; without an address then, the one
@@ -737,7 +737,7 @@ impl Control {
                 return hold(
                     asset,
                     Some(other),
-                    "the broker revokes every version of a key, and another active asset uses the same one. If that asset uses the same version, revoke it too: nothing else can be done before. If it uses another version, revoke only this one in the broker (`encompute keys broker revoke --asset KEY --version N`) and run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                    "the broker revokes every version of a key, and another active asset uses the same one. If that asset uses the same version, revoke it too: nothing else can be done before. If it uses another version, revoke only this one in the broker (`encompute keys revoke --asset KEY --version N`) and run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
                 );
             }
         }

@@ -262,7 +262,7 @@ encrypted assets
   releases the key to a workload that meets the asset's release policy. Look
   at the alarm that names it (see "Operations") and, if the message cannot be
   delivered, stop the broker, revoke the key in its own state with
-  `encompute keys broker revoke --asset KEY --version N`, and start it again.
+  `encompute keys revoke --asset KEY --version N`, and start it again.
   `KEY` and `N` are the `key_ref` and `key_version` the asset was registered
   with (`SELECT key_ref FROM assets WHERE id = '...'`; the log line
   `key_revocation_held` names them too). **Always give `--version`:** without it

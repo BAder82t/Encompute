@@ -655,3 +655,35 @@ fn an_unauthenticated_broker_state_needs_its_owner_to_upgrade_it() {
     std::fs::write(&b, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
     refused(&rotate, &[], "ENC2004");
 }
+
+/// Every `encompute keys ...` command that the documents and the control
+/// plane's log lines tell an operator to run is one that exists.
+#[test]
+fn the_key_commands_operators_are_told_to_run_exist() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut seen = 0;
+    for f in [
+        "docs/deployment.md",
+        "docs/release-notes-0.3.7.md",
+        "crates/encompute-control/src/ops/delivery.rs",
+        "crates/encompute-control/src/ops/assets.rs",
+        "crates/encompute-control/src/control.rs",
+    ] {
+        let text = std::fs::read_to_string(root.join(f)).unwrap();
+        for said in text.split("`encompute keys ").skip(1) {
+            let said = said.split('`').next().unwrap();
+            let words = said.split_whitespace();
+            let command: Vec<&str> = words
+                .take_while(|w| w.starts_with(|c: char| c.is_ascii_lowercase()))
+                .collect();
+            let args: Vec<&str> = ["keys"].into_iter().chain(command).collect();
+            let (code, help, err) = encompute(&[&args[..], &["--help"]].concat(), &[]);
+            assert_eq!(code, 0, "{f}: `encompute keys {said}`: {err}");
+            for option in said.split_whitespace().filter(|w| w.starts_with("--")) {
+                assert!(help.contains(option), "{f}: `encompute keys {said}`");
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen >= 5, "found only {seen} commands");
+}
