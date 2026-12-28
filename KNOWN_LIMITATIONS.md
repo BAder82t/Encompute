@@ -4,7 +4,7 @@ What Encompute 0.3 does not do, does slowly, or does only under
 assumptions. Read this before you put real data through it. These are
 documented limitations, not vulnerabilities: see [SECURITY.md](SECURITY.md)
 for what to report. This file describes the 0.3 line as released. The
-supported release is v0.3.7 (see [SECURITY.md](SECURITY.md)).
+supported release is v0.3.8 (see [SECURITY.md](SECURITY.md)).
 
 Design notes, platform support and upgrade steps are in the docs:
 [support matrix](docs/support-matrix.md),
@@ -36,12 +36,12 @@ Fixed bugs are not described here.
 in the [0.3.3 release notes](docs/release-notes-0.3.3.md), the
 [0.3.5 release notes](docs/release-notes-0.3.5.md) and
 [docs/security-findings.md](docs/security-findings.md). Earlier 0.3 releases
-get no security fixes: upgrade to 0.3.7, following the upgrade steps in
-[docs/deployment.md](docs/deployment.md). 0.3.1 and 0.3.2 were failed
+get no security fixes: upgrade to 0.3.8, following the upgrade steps in
+[docs/deployment.md](docs/deployment.md). 0.3.1, 0.3.2 and 0.3.7 were failed
 release attempts and must not be used.
 
 What remains after GHSA-rm8x (0.3.3 to 0.3.6 have the same control-plane
-security code; 0.3.7 adds signed audit events). v0.3.7 does not provide comprehensive protection against
+security code; 0.3.8 adds signed audit events). v0.3.8 does not provide comprehensive protection against
 every form of database-administrator compromise:
 
 - **The database and the anchor restored together to an older state are not
@@ -85,7 +85,7 @@ every form of database-administrator compromise:
   every event, so no alarm is raised. Positions are shared by all
   organizations, so a gap in them tells an auditor nothing. An auditor who
   needs certainty compares the trail with a record kept outside the database.
-  An event without a valid signature (one from before 0.3.7, or one marked
+  An event without a valid signature (one from before 0.3.8, or one marked
   `signature_lost`) can be shown changed in the same way, because anyone can
   compute a hash that fits. An event shown as `valid` cannot be changed, but
   it can be the signed event of an operation that was rolled back (see below).
@@ -95,11 +95,11 @@ every form of database-administrator compromise:
   because neither can be recorded. The alarm is raised, and revocations made
   before are still enforced and delivered. Damage to an older event stops only
   the checkpoints.
-- **Audit events from before 0.3.7 are not individually signed.** A signed
+- **Audit events from before 0.3.8 are not individually signed.** A signed
   checkpoint over them does not prove that the control plane wrote them:
-  before 0.3.7 it signed any correctly chained event it found in the database
+  before 0.3.8 it signed any correctly chained event it found in the database
   (ENC-SF-2026-416). `GET /v1/audit` marks them `not_individually_signed`.
-- **An interrupted first start of 0.3.7 can leave room for a planted old
+- **An interrupted first start of 0.3.8 can leave room for a planted old
   event.** If the first start stops before it has written the state anchor,
   someone who can write to the database can remove its first signed event and
   add an unsigned one, which the next start takes for an old event (marked
@@ -107,7 +107,7 @@ every form of database-administrator compromise:
   `unsigned_to` and `unsigned_root` with the backup shows both: that step of
   the upgrade is mandatory ([docs/deployment.md](docs/deployment.md)).
 - **The newest audit events can be removed while the service is stopped.**
-  Every event is signed from 0.3.7, but events after the last checkpoint
+  Every event is signed from 0.3.8, but events after the last checkpoint
   (every 100 events by default) can be cut off the end without detection
   unless the service is running and has seen them.
 - **A change to audit events already checked is found late.** While the
@@ -129,7 +129,7 @@ every form of database-administrator compromise:
   when another active asset uses the same key, because a broker revokes every
   version of a key at once. In these cases an
   operator revokes the key in the broker's own state
-  ([docs/deployment.md](docs/deployment.md)). At the first start of 0.3.7, and
+  ([docs/deployment.md](docs/deployment.md)). At the first start of 0.3.8, and
   after recovering a backup from before it, the list of waiting revocations
   comes from the database as it stands.
 - **While two active assets use the same key, revoking one of them does not
@@ -146,7 +146,7 @@ every form of database-administrator compromise:
   is given later, so the same holds for a change made after it. The control plane
   refuses the asset all the same. To be certain, check the key
   in the broker's own state.
-- **For an asset registered before 0.3.7, the control plane knows its key from
+- **For an asset registered before 0.3.8, the control plane knows its key from
   the database only.** The audit events of such an asset do not name the key.
   Someone who changes the key's name in the asset's row before the owner
   revokes it has the broker told about another key, and one who hides such an
@@ -157,9 +157,9 @@ every form of database-administrator compromise:
   is missing from the row altogether, and when an asset registered without a key
   shows one.
 - **A recovery that lost audit events cannot tell whether a revocation from
-  before 0.3.7 was still waiting.** Only one signed event says so. When it is
+  before 0.3.8 was still waiting.** Only one signed event says so. When it is
   among the lost ones, `recover` names the asset, and an operator checks the key
-  in the broker. It applies a revocation made from 0.3.7 on again, unless the
+  in the broker. It applies a revocation made from 0.3.8 on again, unless the
   database no longer holds the asset: then it names the asset too.
 - **After a recovery that lost audit events, an operator has to finish the
   revocations that wait.** The lost events may include the registration of an

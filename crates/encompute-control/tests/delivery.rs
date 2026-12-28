@@ -1332,7 +1332,7 @@ fn a_recovery_finds_a_revocation_whose_events_were_lost() {
     }
 }
 
-/// The same for a revocation from before 0.3.7, whose only signed event says
+/// The same for a revocation from before 0.3.8, whose only signed event says
 /// that it waited: whether it did is lost with that event, and the recovery
 /// tells the operator to look.
 #[test]
@@ -1918,7 +1918,7 @@ fn events_of(url: &str, action: &str) -> i64 {
 }
 
 /// The database is still as 0.3.6 left it, with an asset that only its row
-/// showed as revoked, and the recovery of 0.3.7 is the first thing that runs:
+/// showed as revoked, and the recovery of 0.3.8 is the first thing that runs:
 /// it names the asset too, and no key broker is told.
 #[test]
 fn a_recovery_before_the_first_start_revokes_nothing_nobody_revoked() {
@@ -2305,7 +2305,7 @@ fn large_unknown_rows_do_not_hold_up_a_revocation() {
 
 /// Revocations that 0.3.6 made no message for (its broker's account was
 /// disabled), or whose message cannot be read any more: the first command of
-/// 0.3.7, a start or a recovery, names each, and nothing is sent, as the key
+/// 0.3.8, a start or a recovery, names each, and nothing is sent, as the key
 /// may have been replaced. The warning stays, over a restart too, until an
 /// operator has dealt with it. One that was delivered, and an asset that only
 /// its row shows as revoked, are not named so.

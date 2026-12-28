@@ -1,13 +1,20 @@
 # Changelog
 
-## 0.3.7 (signed audit events)
+## 0.3.8 (signed audit events)
+
+0.3.8 takes the place of 0.3.7, which was tagged but never released: its
+release build could not finish, because two new tests were too slow on the build
+machines. The product code is the same, apart from the version number and
+messages that name it. Test builds now optimise the signature library, and the
+test that starts the service beside a writer limits how far the writer gets
+ahead.
 
 A security release of the control plane. It changes the database schema
 (version 5) and the state anchor, which earlier 0.3 releases then refuse:
-read "Upgrading from 0.3.6 to 0.3.7" in
+read "Upgrading from 0.3.6 to 0.3.8" in
 [docs/deployment.md](docs/deployment.md) first. The changes were reviewed
 internally with AI assistance. No external review has been done. Compiled
-artifacts record the version that compiled them: 0.3.7 refuses one compiled by
+artifacts record the version that compiled them: 0.3.8 refuses one compiled by
 0.3.6 (`ENC1401`) until it is upgraded with `encompute migrate --out` or
 recompiled.
 
@@ -50,7 +57,7 @@ recompiled.
   attempts, which is about 200 seconds while a broker is down. Nothing said
   so, and neither revoking again nor a restart helped. A message is now sent
   until its broker takes it, with pauses of up to a minute, and signed again
-  when it has waited longer than its seven days. The first start of 0.3.7 also
+  when it has waited longer than its seven days. The first start of 0.3.8 also
   delivers the ones an earlier version gave up on. It names those for which an
   earlier version never made a message, because the broker had no address or its
   service account was disabled (`key_revocation_never_queued`), at every start,
@@ -64,7 +71,7 @@ recompiled.
   another active asset uses the same key, when its address in the
   database was changed, or when the asset no longer shows the key it was registered with.
   That includes an asset registered without a key that now shows one. For an
-  asset registered before 0.3.7 only the presence of a key is compared, not its
+  asset registered before 0.3.8 only the presence of a key is compared, not its
   name; `asset.registered` now carries `key_sha256`. A recovery that lost the
   event of a waiting revocation applies the revocation again, or names the
   asset when the database no longer holds it. It leaves the key to an operator,
@@ -72,19 +79,19 @@ recompiled.
   the same warning. Disabling the broker's service account does not end the
   warning. `encompute-control resolve-revocation`
   records that an operator dealt with one in the key broker itself. All 0.3
-  releases before 0.3.7 have this problem.
+  releases before 0.3.8 have this problem.
 - **A key revoked by hand came back when the key broker was running
   (ENC-SF-2026-419).**
   `encompute keys revoke` changed the broker's state file and reported success,
   but a running broker reads that file only when it starts. It still released
   the key, and its next save made the revoked version active again. The `keys`
   commands that change the state (`protect`, `challenge`, `release`, `rotate`,
-  `revoke`, `rewrap`, `upgrade-state`) now refuse while a broker of 0.3.7 or
+  `revoke`, `rewrap`, `upgrade-state`) now refuse while a broker of 0.3.8 or
   later runs on the file, and such a broker does not write over a state that
   something else changed. Two brokers can no longer serve one state file. This
   uses a file next to the state, named like it with `.lock` added. Stop the
   broker first, and start it again afterwards. A running broker of an earlier
-  release is not noticed. All 0.3 releases before 0.3.7 have this problem.
+  release is not noticed. All 0.3 releases before 0.3.8 have this problem.
   `keys serve --stop-with-stdin` is new: the broker stops when its standard
   input ends. The SDK's fine-tuning uses it, so that a run that crashed can be
   resumed.
@@ -106,7 +113,7 @@ recompiled.
   anything else in the outbox, and a request waits for those only.
 - **Two control planes no longer write into the same temporary anchor file.**
   When an old process still ran while a new one started, the anchor file could
-  become unreadable, which stops the control plane. Both have to be 0.3.7 for
+  become unreadable, which stops the control plane. Both have to be 0.3.8 for
   this, and one at a time is still the only supported way to run them. An anchor
   kept in OpenBao is not affected. 0.3.6 has this problem.
 - **A state anchor that cannot be written makes `/ready` answer 503** after five

@@ -125,7 +125,7 @@ fn statuses(t: &T, who: &As) -> std::collections::BTreeMap<String, String> {
     .collect()
 }
 
-/// What a release before 0.3.7 leaves: no signature on any event, and an
+/// What a release before 0.3.8 leaves: no signature on any event, and an
 /// anchor that does not know the position.
 fn as_before_signing(env0: &Env0) {
     sql(&env0.url)
@@ -1937,24 +1937,63 @@ fn a_held_lock_does_not_block_a_request_for_long() {
 }
 
 /// A start beside a service that writes sees one state of the database.
+///
+/// Every start checks the whole chain. A writer that never waits adds events
+/// for as long as a start takes, so each start would take longer than the one
+/// before by a factor, and on a slow machine the test would not end. The
+/// writer therefore stays at most `AHEAD` events ahead of the starts. It
+/// writes the first of them while the start runs.
 #[test]
 fn a_start_beside_a_writing_service_is_not_refused() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    const STARTS: usize = 40;
+    const AHEAD: usize = 20;
+    /// Ends the writer when the starts are over, a panic included: the scope
+    /// waits for it, and would hide the panic for ever.
+    struct Over<'a>(&'a AtomicUsize);
+    impl Drop for Over<'_> {
+        fn drop(&mut self) {
+            self.0.store(usize::MAX, SeqCst);
+        }
+    }
     let Some(w) = world() else { return };
     let env0 = &w.t.env0;
-    let stop = std::sync::atomic::AtomicBool::new(false);
+    let allowed = AtomicUsize::new(0);
+    let written = AtomicUsize::new(0);
+    let mut beside = 0;
     std::thread::scope(|s| {
-        s.spawn(|| {
-            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                write(&w.t, "live");
-                std::thread::sleep(std::time::Duration::from_millis(5));
+        let over = Over(&allowed);
+        s.spawn(|| loop {
+            match allowed.load(SeqCst) {
+                usize::MAX => break,
+                n if written.load(SeqCst) < n => {
+                    write(&w.t, "live");
+                    written.fetch_add(1, SeqCst);
+                }
+                _ => {}
             }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         });
-        let refused: Vec<String> = (0..40)
-            .filter_map(|_| env0.start().err().map(|e| e.message))
+        let refused: Vec<String> = (1..=STARTS)
+            .filter_map(|i| {
+                let before = written.load(SeqCst);
+                allowed.store(before + AHEAD, SeqCst);
+                let r = env0
+                    .start()
+                    .err()
+                    .map(|e| format!("start {i}: {}", e.message));
+                beside += usize::from(written.load(SeqCst) > before);
+                r
+            })
             .collect();
-        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        drop(over);
         assert!(refused.is_empty(), "{refused:?}");
     });
+    // The test is about starts that events were written beside.
+    assert!(
+        beside > STARTS / 2,
+        "only {beside} starts had a writer beside them"
+    );
 }
 
 /// Two events at one position are not both served.

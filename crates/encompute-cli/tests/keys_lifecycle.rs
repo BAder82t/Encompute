@@ -676,7 +676,7 @@ fn the_key_commands_operators_are_told_to_run_exist() {
     let (mut keys, mut controls) = (0, 0);
     for f in [
         "docs/deployment.md",
-        "docs/release-notes-0.3.7.md",
+        "docs/release-notes-0.3.8.md",
         "KNOWN_LIMITATIONS.md",
         "crates/encompute-control/src/ops/delivery.rs",
         "crates/encompute-control/src/ops/assets.rs",

@@ -1,4 +1,4 @@
-# Encompute 0.3.7: release notes
+# Encompute 0.3.8: release notes
 
 A security patch for the control plane and the key broker of the stable 0.3
 line (ENC-SF-2026-416 to ENC-SF-2026-419). Someone who can write the control
@@ -15,13 +15,18 @@ review. No external review has been done.
 state anchor.** 0.3.6 and earlier refuse both after the upgrade. Read
 "Upgrading" first.
 
+**There is no release 0.3.7.** Its tag exists, but its release build could not
+finish, because two new tests were too slow on the build machines. 0.3.8 has the
+same product code, apart from the version number and messages that name it. Do
+not use anything built from the 0.3.7 tag, its container images included.
+
 ## Who should upgrade
 
 Everyone who runs `encompute-control`, most urgently with a key broker, and
 everyone who reads its audit trail with `encompute audit list`. Also everyone
 who runs a key broker (`encompute keys serve`), with or without a control plane.
 If you use the CLI, the Python package or an evaluator without either of them,
-0.3.7 fixes nothing for you.
+0.3.8 fixes nothing for you.
 
 ## Forged audit events (ENC-SF-2026-416)
 
@@ -38,7 +43,7 @@ read it as a genuine event.
   obtained this way. The harm is a false record that carries the control
   plane's signature.
 - An event that a checkpoint already covered, changed or removed, was refused
-  at the next start before, and still is. 0.3.7 also notices it while the
+  at the next start before, and still is. 0.3.8 also notices it while the
   service runs.
 - Affected: 0.3.0-rc.1 to 0.3.6. The attack was run against 0.3.6; the others
   were judged by reading their code.
@@ -81,14 +86,14 @@ asset's release policy.
   ```
 
 - If the broker had no address in the control plane, or its service account was
-  disabled, when the asset was revoked, there was no message, and 0.3.7 sends
+  disabled, when the asset was revoked, there was no message, and 0.3.8 sends
   none either, because the key may have been replaced since. Each start
   names every one in the log line `key_revocation_never_queued`, and `/ready` warns
   until an operator has dealt with it.
-  [deployment.md](deployment.md#upgrading-from-036-to-037) has a query that
+  [deployment.md](deployment.md#upgrading-from-036-to-038) has a query that
   lists those assets before the upgrade. Ask the owner of each, and then revoke
   the key in the broker's own state, with the broker stopped.
-- 0.3.7 also delivers the messages an earlier version gave up on. **If you
+- 0.3.8 also delivers the messages an earlier version gave up on. **If you
   have already revoked such a key by hand and replaced it, read step 3 of the
   upgrade first:** a broker revokes every version of a key at once.
 
@@ -109,9 +114,9 @@ broker that takes it revokes every version of the key for good.
 - **Before you run `recover` on 0.3.6,** look at the assets it is about to
   revoke. If the audit trail has no `asset.revoked` event for one, ask its owner
   first.
-- 0.3.7 keeps such an asset unusable and names it, but tells no key broker. An
+- 0.3.8 keeps such an asset unusable and names it, but tells no key broker. An
   owner who did revoke it revokes it again. The same holds when `recover` is the
-  first command of 0.3.7 that you run.
+  first command of 0.3.8 that you run.
 
 ## What changed
 
@@ -144,11 +149,11 @@ broker that takes it revokes every version of the key for good.
   disabled. A message recorded as delivered is not sent again. One is
   held back for an operator to look at when another active asset uses its key,
   when its address in the database was changed, or when the asset no longer
-  shows the key it was registered with. For assets registered from 0.3.7 on,
+  shows the key it was registered with. For assets registered from 0.3.8 on,
   the key is compared with the signed event of the registration; for older
   ones, only whether they had a key. A recovery that lost the event of a
   waiting revocation applies the revocation again, or names the asset if it was
-  revoked before 0.3.7 or is no longer in the database. The key is then left to
+  revoked before 0.3.8 or is no longer in the database. The key is then left to
   an operator, because the lost events may say that it was replaced.
   `encompute-control resolve-revocation` records that an operator dealt with
   one in the broker itself.
@@ -157,13 +162,13 @@ broker that takes it revokes every version of the key for good.
   and `upgrade-state`. Stop the broker, run the command, and start it again.
   Before, the command reported success, but the running broker did not notice
   the change and undid it with its next save, so **a key revoked that way became
-  active again** (ENC-SF-2026-419, every 0.3 release before 0.3.7). The refusal needs 0.3.7 on both sides: a 0.3.7 command does not
+  active again** (ENC-SF-2026-419, every 0.3 release before 0.3.8). The refusal needs 0.3.8 on both sides: a 0.3.8 command does not
   notice a running 0.3.6 broker. If you ever revoked a key by hand while its
   broker ran, restart the broker, then check the key's `revoked` field in the
   broker's state file. If it is `false`, stop the broker, revoke the key again
   and start the broker. Before the restart the field proves nothing. Scripts
   that change keys under a running broker have to be adapted.
-- **Only one key broker can serve a state file.** 0.3.7 locks a file next to it
+- **Only one key broker can serve a state file.** 0.3.8 locks a file next to it
   (`broker.json.lock`), which has to belong to the user the broker runs as. A
   second broker waits ten seconds and then does not start.
   [deployment.md](deployment.md#keys-bring-your-own-key) has the details.
@@ -201,7 +206,7 @@ broker that takes it revokes every version of the key for good.
   on them too.
 - **Two control planes no longer write into the same temporary anchor file.** In
   0.3.6 the anchor file could become unreadable when an old process still ran
-  while a new one started. Both have to be 0.3.7 for this, so stop every 0.3.6
+  while a new one started. Both have to be 0.3.8 for this, so stop every 0.3.6
   process before the upgrade. One at a time is still the only supported way to
   run them. An anchor kept in OpenBao is not affected.
 - **A state anchor that cannot be written makes `/ready` answer 503** after five
@@ -220,7 +225,7 @@ broker that takes it revokes every version of the key for good.
 ## Upgrading
 
 The full steps are in
-[deployment.md](deployment.md#upgrading-from-036-to-037). In short:
+[deployment.md](deployment.md#upgrading-from-036-to-038). In short:
 
 1. Stop every control-plane process, then back up the database and the anchor
    together.
@@ -229,9 +234,9 @@ The full steps are in
 3. List the key revocations that never reached their broker, with the query
    under "Lost key revocations". The next step sends them. If you have already
    replaced one of those keys in its broker, mark its message as delivered
-   first; [deployment.md](deployment.md#upgrading-from-036-to-037) says how.
+   first; [deployment.md](deployment.md#upgrading-from-036-to-038) says how.
    Do the same for a broker you no longer run.
-4. Start 0.3.7. It migrates the database, keeps every existing event as it
+4. Start 0.3.8. It migrates the database, keeps every existing event as it
    is, and records in the anchor the position and hash of the last one without
    a signature. The next event, `audit.signing.started`, is the first signed
    one and names both. After that no unsigned event is accepted.
@@ -242,10 +247,10 @@ The full steps are in
    they revoked them: no audit event says so, and no key broker is told. The same
    line can appear later, about a minute after a row was changed.
 6. Upgrade every key broker (the `encompute` command) too, with the broker
-   stopped. The fix for a key revoked by hand needs 0.3.7 in both the command and
+   stopped. The fix for a key revoked by hand needs 0.3.8 in both the command and
    the running broker.
 7. Upgrade each compiled artifact with `encompute migrate ARTIFACT --out DIR`,
-   or recompile it: 0.3.7 refuses one compiled by 0.3.6 (`ENC1401`). Do it on
+   or recompile it: 0.3.8 refuses one compiled by 0.3.6 (`ENC1401`). Do it on
    every party that shares the artifact.
 
 To go back to 0.3.6, restore the database and the anchor from the backup of
@@ -253,11 +258,11 @@ step 1, together. Everything recorded since then is lost.
 
 `encompute-control recover` on a backup from before the upgrade may ask for
 `--audit-head POSITION:HASH`. Read the two values from the backup itself:
-[deployment.md](deployment.md#upgrading-from-036-to-037) says how.
+[deployment.md](deployment.md#upgrading-from-036-to-038) says how.
 
 ## What still applies
 
-- **0.3.7 cannot tell whether an event recorded before the upgrade was
+- **0.3.8 cannot tell whether an event recorded before the upgrade was
   forged,** even if a signed checkpoint covers it. This includes the events
   after the last checkpoint. The upgrade does not sign them one by one. They
   are marked `not_individually_signed`.
@@ -284,7 +289,7 @@ step 1, together. Everything recorded since then is lost.
   broker's registered address before the asset is revoked, the message goes
   there and counts as delivered, and nothing reports it. For a broker that had
   no address then, the same holds for the first address it is given. For an asset
-  registered before 0.3.7, neither does anything report that the name of its key
+  registered before 0.3.8, neither does anything report that the name of its key
   was changed in the database. To be certain, stop the broker, revoke
   the key in its own state with
   `encompute keys revoke --asset KEY --version N` and the options the broker

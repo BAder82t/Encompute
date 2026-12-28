@@ -5,13 +5,13 @@ ciphertexts, receipts, trust bundles, privacy ledgers, training records,
 database rows. This page says, for each one, which versions can read it,
 what needs a migration, and what fails closed.
 
-It describes release 0.3.7. [Changes since 0.3.0-rc.3](#changes-since-030-rc3)
+It describes release 0.3.8. [Changes since 0.3.0-rc.3](#changes-since-030-rc3)
 lists what an rc.3 installation must rebuild, re-key or upgrade,
 [Changes in 0.3.3](#changes-in-033) what a 0.3.0 installation must do, and
 [Changes in 0.3.4](#changes-in-034) what a 0.3.3 installation must do, and
 [Changes in 0.3.5](#changes-in-035) what a 0.3.4 installation must do, and
 [Changes in 0.3.6](#changes-in-036) what a 0.3.5 installation must do, and
-[Changes in 0.3.7](#changes-in-037) what a 0.3.6 installation must do. For which
+[Changes in 0.3.8](#changes-in-038) what a 0.3.6 installation must do. For which
 capabilities are supported at all,
 see [support-matrix.md](support-matrix.md). For API and CLI stability, see
 [api-stability.md](api-stability.md).
@@ -49,7 +49,7 @@ see [support-matrix.md](support-matrix.md). For API and CLI stability, see
 
 | Change | What we promise |
 |---|---|
-| Patch release (0.3.x) | No format changes: the database, receipts, bundles and the state anchor written by 0.3.y read in 0.3.z. A compiled artifact records the version of Encompute that compiled it, so it is recompiled after each release (ENC1401). Exception, for security: 0.3.7 changes the database schema and the state anchor, and 0.3.6 and earlier refuse both. |
+| Patch release (0.3.x) | No format changes: the database, receipts, bundles and the state anchor written by 0.3.y read in 0.3.z. A compiled artifact records the version of Encompute that compiled it, so it is recompiled after each release (ENC1401). Exception, for security: 0.3.8 changes the database schema and the state anchor, and 0.3.6 and earlier refuse both. |
 | Minor release (0.4, 0.5, …) before 1.0 | Formats may change. Each change is listed in the CHANGELOG under "Breaking", with its migration. Signed evidence from the previous minor release stays verifiable. |
 | 1.0 and later | Readers accept the current and the previous major version of every format. |
 
@@ -158,7 +158,7 @@ Clients and evaluators must run the same Encompute minor release.
 | PrivacyReceipt | `RECEIPT_VERSION = 1` (`crates/encompute-privacy/src/release.rs`). Another version: ENC2204. Signed by the coordinator. |
 | File ledgers | `LEDGER_VERSION = 1` (`crates/encompute-privacy/src/ledger.rs`), checked on the genesis entry. Another version: ENC2202. Hash-chained. |
 | Database ledgers | PostgreSQL tables, versioned by the schema migrations below. |
-| State anchor | `ANCHOR_VERSION = 1` (`crates/encompute-control/src/anchor.rs`). Another version: ENC2202, and the control plane refuses to start. The anchor gains optional fields (disabled services, disabled users, ended jobs, withdrawn approvals) without a version change. 0.3.7 adds `audit_unsigned_to`, `audit_unsigned_root`, (only after a recovery that found destroyed signatures) `audit_signatures_lost` and (only when an asset is shown as revoked that nobody is recorded to have revoked) `revoked_unrecorded`, which 0.3.6 and earlier refuse to read. |
+| State anchor | `ANCHOR_VERSION = 1` (`crates/encompute-control/src/anchor.rs`). Another version: ENC2202, and the control plane refuses to start. The anchor gains optional fields (disabled services, disabled users, ended jobs, withdrawn approvals) without a version change. 0.3.8 adds `audit_unsigned_to`, `audit_unsigned_root`, (only after a recovery that found destroyed signatures) `audit_signatures_lost` and (only when an asset is shown as revoked that nobody is recorded to have revoked) `revoked_unrecorded`, which 0.3.6 and earlier refuse to read. |
 | Sensitivity | A unit inside a party (record, user, patient, device) without Poisson sampling is now charged sensitivity `2 × clip_norm`, as an organization is; only DP-SGD (Poisson sampling) charges `1 × clip_norm`. Receipts and ledger entries written from this release record the doubled sensitivity. An rc.3 PrivacyReceipt for such a unit no longer matches its release (ENC2204). Ledger entries rc.3 wrote keep the sensitivity they recorded, so spend recorded then was charged about half the true sensitivity. |
 | Epsilon | Each reported epsilon is raised by a relative margin of 1e-12, and the Rényi curve carries a rounding allowance, so values differ from rc.3's around the 12th significant digit. Recorded epsilons are not recomputed on read. |
 | Migration | Spent budget must never be lost or reset. **File ledgers**: `encompute migrate` checks a ledger or ledger directory and has no older version to upgrade yet. If the format changes, the migration must append to the chain, not rewrite it, so owners' checkpoints still verify. A new anchor version must be written by the control plane, next to the old one, on first start. |
@@ -208,7 +208,7 @@ model (a new package, a new spec). Existing adapters keep their lineage.
 | Applied by | `encompute-control migrate`, and automatically at `serve` and `recover`, under a PostgreSQL advisory lock. Forward only: there are no down migrations. |
 | Reads | Any older schema (it is migrated forward). |
 | On mismatch | A database newer than the binary: ENC1602, "the database schema (version N) is newer than this control plane". An applied migration whose checksum changed: ENC1602. |
-| Audit events | No version field. The version is in the hash domain `encompute.audit-event.v1` and, from 0.3.7, the signature domain `encompute.audit-event-signature.v1`. A broken chain, or an event that must be signed and is not: ENC2301. |
+| Audit events | No version field. The version is in the hash domain `encompute.audit-event.v1` and, from 0.3.8, the signature domain `encompute.audit-event-signature.v1`. A broken chain, or an event that must be signed and is not: ENC2301. |
 | 0005 | `0005_audit_event_signatures.sql` adds a signature to each audit event. Existing events have none and stay, marked `not_individually_signed`; an insert without one is refused. |
 | 0003 | `0003_consent_bound_sharing.sql` adds `asset_approval_members` (an approval covers the organizations that were project members when it was given) and a `status` (`invited` or `active`) on `project_members`. Existing approvals cover the members that had joined by then (each such grant dated from its approval, so a backup migrated twice gets the same rows), and existing memberships stay active. An organization added later sees nothing of an asset until its owner approves again. |
 | Downgrade | Unsupported. From 0.3.3, 0.3.4 or 0.3.5 to 0.3.0 there is no supported security downgrade (see [Changes in 0.3.3](#changes-in-033)). Schema version 4 refuses an 0.3.0-rc.3 control plane, and once the 0.3.0-rc.4 control plane has written its new anchor sets (ended jobs, withdrawn approvals, removed memberships and roles) an rc.3 binary cannot read the anchor. To roll back, restore the database backup taken before the upgrade together with its matching anchor; the anchor check refuses an older database otherwise (ENC2202, then `encompute-control recover`). |
@@ -362,18 +362,18 @@ version. The only format that grows is a party's `--state` file.
 | Compiled artifacts (`.encompute`) | They record the version that compiled them, now 0.3.6. By the same check as in 0.3.5, 0.3.6 refuses one compiled by 0.3.5 (ENC1401). This is from reading the code, not from a run against the released 0.3.5 binaries | Recompile from the source with `encompute compile`, on parties and coordinators alike |
 | Database, receipts, ledgers, wire protocol | Nothing | Nothing: there is no migration |
 
-## Changes in 0.3.7
+## Changes in 0.3.8
 
 An exception to the rule that a patch release changes no format, made for a
 security fix (ENC-SF-2026-416).
 
 | Artifact | What changed | What to do |
 |---|---|---|
-| Control-plane database | Schema version 5: a signature on each audit event. Applied by `encompute-control migrate` and at the first start. 0.3.6 and earlier refuse it (ENC1602) | Stop every control-plane process and back up the database and the anchor together first: see [deployment.md](deployment.md#upgrading-from-036-to-037) |
+| Control-plane database | Schema version 5: a signature on each audit event. Applied by `encompute-control migrate` and at the first start. 0.3.6 and earlier refuse it (ENC1602) | Stop every control-plane process and back up the database and the anchor together first: see [deployment.md](deployment.md#upgrading-from-036-to-038) |
 | Control-plane state anchor | Still version 1, with the new fields `audit_unsigned_to` and `audit_unsigned_root`, which 0.3.6 and earlier cannot read | Same as above. Going back needs that backup of both |
 | Audit events already in the database | Kept, without a signature, marked `not_individually_signed` | Nothing; no upgrade can authenticate them |
 | `GET /v1/audit` | Each event gains `signature_status`; a negative `after` is refused | A strict client must accept the new field |
-| Compiled artifacts (`.encompute`) | They record the version that compiled them, now 0.3.7, which refuses one compiled by 0.3.6 (ENC1401) | `encompute migrate --out DIR`, or recompile, on every party that shares the artifact |
+| Compiled artifacts (`.encompute`) | They record the version that compiled them, now 0.3.8, which refuses one compiled by 0.3.6 (ENC1401) | `encompute migrate --out DIR`, or recompile, on every party that shares the artifact |
 | Keys, ciphertexts, receipts, ledgers, `--state`, wire protocol | Nothing | Nothing |
 
 ## Known inconsistencies

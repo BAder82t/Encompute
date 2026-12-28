@@ -780,7 +780,7 @@ impl Control {
         Ok(())
     }
 
-    /// The first start of 0.3.7 on a deployment that did not sign its audit
+    /// The first start of 0.3.8 on a deployment that did not sign its audit
     /// events: anchors the chain as it stands and the position up to which
     /// events carry no signature, with that event's hash, in one update.
     /// Nothing proves who wrote those events, so they stay marked as not
@@ -1143,7 +1143,7 @@ impl Control {
     ///
     /// Audit events without a valid signature are accepted only when the
     /// anchored hash of the last one, or a checkpoint this control plane
-    /// signed, covers them. A backup from before the first start of 0.3.7 may end
+    /// signed, covers them. A backup from before the first start of 0.3.8 may end
     /// after its last checkpoint: `audit_head`, its last event's position
     /// and hash, then has to be given by the operator, who read it from the
     /// backup. Whenever it is given, the chain must hold exactly that event.
@@ -1348,7 +1348,7 @@ impl Control {
         // event says any more that its key broker is to be told.
         // One that only a row of the database showed is not: nobody is known to
         // have revoked the asset, and a key broker destroys the key for good.
-        // An anchor from before 0.3.7 does not say which those are (its first
+        // An anchor from before 0.3.8 does not say which those are (its first
         // start works that out, and may not have come yet): the events do,
         // unless some were lost. Then nothing is sent, and an operator asks.
         if a.audit_unsigned_to.is_none() {
@@ -1462,7 +1462,7 @@ impl Control {
             ));
         }
         // Events were lost, and with them perhaps the one that says that a
-        // revocation from before 0.3.7 still waited. Nobody can tell any more.
+        // revocation from before 0.3.8 still waited. Nobody can tell any more.
         if terms.rewound {
             let known = self.revocations();
             let unsure: Vec<&str> = a
@@ -1473,7 +1473,7 @@ impl Control {
                 .collect();
             if !unsure.is_empty() {
                 notes.push(format!(
-                    "revoked before 0.3.7, and no audit event says whether the key broker was told; check these keys in the key broker itself: {}",
+                    "revoked before 0.3.8, and no audit event says whether the key broker was told; check these keys in the key broker itself: {}",
                     unsure.join(", ")
                 ));
             }

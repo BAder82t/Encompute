@@ -57,7 +57,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.3.7"
+version = "0.3.8"
 edition = "2021"
 rust-version = "1.91"
 license = "AGPL-3.0-only"
@@ -91,6 +91,13 @@ serde_json = "1.0"
 proptest = "1.5"
 cxx = "1.0"
 cxx-build = "1.0"
+
+# Signature checks in development and test builds. Without optimisation, one
+# check takes about 14 ms on an x86-64 processor with AVX2 (0.2 ms with it), so
+# that checking a few thousand audit events runs into the time limits. Release
+# builds are not affected.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
 
 [workspace.lints.rust]
 unsafe_code = "deny"

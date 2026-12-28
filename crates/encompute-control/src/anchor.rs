@@ -86,7 +86,7 @@ pub struct StateAnchor {
     /// The last audit event written before events were signed one by one: 0
     /// for a deployment that always signed them. Every later event must
     /// carry a valid signature. `None` only in an anchor written before
-    /// 0.3.7, until the first start fixes the position.
+    /// 0.3.8, until the first start fixes the position.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_unsigned_to: Option<i64>,
     /// The hash of that event: the unsigned events are the ones this chain

@@ -266,7 +266,7 @@ encrypted assets
   command the options the broker runs with: `--broker`, and `--kek` or
   `--root-key`, `--organization` and `--wrapped-kek`. **The broker must be
   stopped.** It reads its state once, when it starts. When the command and the
-  running broker are both 0.3.7 or later, the command refuses, and a broker
+  running broker are both 0.3.8 or later, the command refuses, and a broker
   does not write over a state that something else changed. **When either is
   older, the command succeeds,** but the running broker still releases the key,
   and its next save makes the revoked version active again, without an alarm.
@@ -280,7 +280,7 @@ encrypted assets
   asset go only to a key broker of the platform or of the asset's
   organization.
 - **The broker's lock file.** One broker at a time can serve a state file.
-  Since 0.3.7 it holds a lock on `broker.json.lock`, next to the state file, and
+  Since 0.3.8 it holds a lock on `broker.json.lock`, next to the state file, and
   the `encompute keys` commands that change the state need the same lock. The
   system releases it when the process ends. Run those commands as the user the
   broker runs as: a command also replaces the state file, and the broker cannot
@@ -299,9 +299,9 @@ encrypted assets
   nothing. There is no fallback to local or plaintext keys. Production
   brokers refuse development stores.
 
-## Upgrading from 0.3.6 to 0.3.7
+## Upgrading from 0.3.6 to 0.3.8
 
-0.3.7 signs every audit event (ENC-SF-2026-416). It adds a column to the audit
+0.3.8 signs every audit event (ENC-SF-2026-416). It adds a column to the audit
 table (schema version 5) and a field to the state anchor. 0.3.6 and earlier
 refuse both, so there is no way back except restoring the backup of step 2.
 
@@ -313,7 +313,7 @@ refuse both, so there is no way back except restoring the backup of step 2.
    database, such as your log collector's. The upgrade keeps every existing
    event, and nothing in the database can show whether one was planted.
    Also list the key revocations that never reached their broker, because the
-   first start of 0.3.7 sends them:
+   first start of 0.3.8 sends them:
 
    ```sql
    SELECT message_id, recipient, envelope->'payload' AS key, created_at
@@ -331,7 +331,7 @@ refuse both, so there is no way back except restoring the backup of step 2.
    `key_revocation_undelivered`.
 
    0.3.6 made no message at all when the broker had no address, or its service
-   account was disabled, at the moment of the revocation. 0.3.7 does not send
+   account was disabled, at the moment of the revocation. 0.3.8 does not send
    one later either, because the key may have been replaced since. Each start
    names every one of them in the log line `key_revocation_never_queued`, and `/ready` lists the warning
    `key_revocation_undelivered` after five minutes, until you have run
@@ -353,7 +353,7 @@ refuse both, so there is no way back except restoring the backup of step 2.
       AND NOT EXISTS (SELECT 1 FROM outbox o
                        WHERE o.envelope->'payload'->>'asset' = a.id);
    ```
-4. Start 0.3.7. The first start applies the migration, anchors the audit chain
+4. Start 0.3.8. The first start applies the migration, anchors the audit chain
    as it stands, and records in the anchor the last event without a signature
    and its hash. It logs `audit_signing_started` and writes the audit event
    `audit.signing.started`, both with `unsigned_to` (its position) and
@@ -374,16 +374,16 @@ refuse both, so there is no way back except restoring the backup of step 2.
    an earlier checkpoint had covered: the events between the two had no
    checkpoint, so they are the ones to compare most carefully. The checkpoint
    this start makes protects all of them from later changes. It does not show
-   that the control plane wrote them, and 0.3.7 cannot tell whether one was
+   that the control plane wrote them, and 0.3.8 cannot tell whether one was
    forged before the upgrade.
 5. Older events now show as `not_individually_signed` in `GET /v1/audit` and
    `encompute audit list`. Later ones show as `valid`.
 6. Upgrade every key broker (the `encompute` command) as well: stop the broker,
    replace the program, start it again. A key revoked by hand stays revoked only
-   when both the command and the running broker are 0.3.7 (ENC-SF-2026-419).
+   when both the command and the running broker are 0.3.8 (ENC-SF-2026-419).
    If a file with the ending `.tmp` instead of `.json` lies next to the state
    file (`broker.tmp`), an earlier version crashed while it saved. It can hold
-   keys that were revoked since, and 0.3.7 does not remove it: delete it.
+   keys that were revoked since, and 0.3.8 does not remove it: delete it.
 
 From then on the control plane refuses to start on an unsigned or badly signed
 event after that position, and `recover` refuses it too: neither signs an
@@ -862,13 +862,13 @@ same holds for a revocation that a later recovery applies again. The
 command names each asset and the message that waits. Check the key in the broker,
 revoke the asset's version there unless another asset still uses it (see
 "Revocation" under the key broker), and run `encompute-control
-resolve-revocation` with that message. For an asset revoked before 0.3.7 nobody
+resolve-revocation` with that message. For an asset revoked before 0.3.8 nobody
 can tell whether its key broker was told: the command names it, and you check
 its key in the key broker. It also names a revoked asset that the
 database no longer holds. An asset that only its row showed as revoked, with no
 audit event that says so, stays unusable, but its key broker is not told: the
 command names it, and if its owner did revoke it, they revoke it again. This
-also holds when `recover` is the first command of 0.3.7 that runs on a database
+also holds when `recover` is the first command of 0.3.8 that runs on a database
 of 0.3.6. While the service runs, the log line `revocations_without_record`
 names such an asset after about a minute, and once more after each restart. Disabled service accounts and users
 are disabled again, and cancelled or failed jobs end again (never run
@@ -989,7 +989,7 @@ over a chain it could not verify. When the end of the chain is damaged (the
 newest event removed, or a row planted after it), nothing more can be
 recorded, so no job is scheduled and every operation that writes an audit
 event is refused. Revocations made before are still enforced and delivered.
-Events written before 0.3.7 are not individually signed: a checkpoint over
+Events written before 0.3.8 are not individually signed: a checkpoint over
 them does not prove who wrote them.
 Auditors read their own organization's events
 (`GET /v1/audit`, `encompute audit list`).

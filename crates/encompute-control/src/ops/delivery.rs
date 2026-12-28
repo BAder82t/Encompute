@@ -115,7 +115,7 @@ pub(crate) struct Waiting {
     held: bool,
     /// An earlier release made no message for it, and there is nothing to
     /// send: the hash and the version of the key its row showed at the first
-    /// start of 0.3.7.
+    /// start of 0.3.8.
     never_queued: Option<(String, String)>,
 }
 
@@ -259,7 +259,7 @@ const RESOLVED: &str = "key.revocation.resolved";
 
 /// The key an asset was registered with, as the audit event says: enough to
 /// recognise it, without showing its name to those who read the trail.
-/// Events from before 0.3.7 do not have it.
+/// Events from before 0.3.8 do not have it.
 pub(crate) fn key_hash(organization: &str, broker: &str, key_ref: &str) -> String {
     let parts = serde_json::json!([organization, broker, key_ref]);
     encompute_verification::service::sha256_hex(parts.to_string().as_bytes())
@@ -425,14 +425,14 @@ impl Revocations {
 
     /// Whether the events lack what became of the anchored revocation of
     /// `asset`: neither a message for its key broker, nor that it was revoked
-    /// before 0.3.7 (which left no such event).
+    /// before 0.3.8 (which left no such event).
     pub(crate) fn lost_message(&self, asset: &str, recorded: &BTreeSet<String>) -> bool {
         !self.told.contains(asset)
             && !self.revoked_earlier(asset, recorded)
             && self.keys.get(asset).is_none_or(|r| r.has_key)
     }
 
-    /// Whether `asset` was revoked before 0.3.7, and no event says whether its
+    /// Whether `asset` was revoked before 0.3.8, and no event says whether its
     /// key broker still waited for that.
     pub(crate) fn unsure(&self, asset: &str) -> bool {
         self.revoked_before.contains(asset)
@@ -442,7 +442,7 @@ impl Revocations {
 
     /// Whether `asset` was registered with a key other than the one its row
     /// shows (`None`: no key that can be read), or without one, or no event
-    /// says that it was registered. Registered before 0.3.7, only whether it
+    /// says that it was registered. Registered before 0.3.8, only whether it
     /// had a key is known.
     pub(crate) fn key_changed(&self, asset: &str, shown: Option<&str>) -> bool {
         match (self.keys.get(asset), shown) {
@@ -912,7 +912,7 @@ impl Control {
         let key = m.payload["key_ref"].as_str().unwrap_or("");
         let asset = m.payload["asset"].as_str().unwrap_or("");
         // What the audit events say, then the database: an asset registered
-        // before 0.3.7 is known from there only.
+        // before 0.3.8 is known from there only.
         let hash = key_hash(m.organization.as_deref().unwrap_or(""), &m.recipient, key);
         let other = self.revocations().other_with_key(asset, &hash, recorded);
         if other.is_some() {
@@ -936,7 +936,7 @@ impl Control {
             .find(|id| !known.knows_key(id)))
     }
 
-    /// The first start of 0.3.7: names the revocations of an earlier release
+    /// The first start of 0.3.8: names the revocations of an earlier release
     /// that still wait for their key broker, and those it never made a message
     /// for. No other message from before is sent.
     pub(crate) fn note_waiting(&self, t: &mut impl GenericClient) -> Result<()> {
@@ -1097,7 +1097,7 @@ impl Control {
             if w.never_queued != Some(shown_key(org, &key)) {
                 l.field(
                     "action",
-                    "an earlier release made no message to a key broker for the revocation of this asset, and the database no longer shows the key that it showed at the first start of 0.3.7. Somebody changed it. Find the key in the asset owner's records or in a log of an earlier start, and do not revoke the one in the database. When it is dealt with, run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
+                    "an earlier release made no message to a key broker for the revocation of this asset, and the database no longer shows the key that it showed at the first start of 0.3.8. Somebody changed it. Find the key in the asset owner's records or in a log of an earlier start, and do not revoke the one in the database. When it is dealt with, run `encompute-control resolve-revocation --operator NAME --message ID` (see docs/deployment.md)",
                 )
                 .emit();
                 self.deliveries().named.insert(message);

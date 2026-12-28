@@ -640,7 +640,7 @@ fn audit_line(e: &Value) -> String {
             Some("valid") => "valid",
             Some("invalid") => "INVALID SIGNATURE",
             Some("signature_lost") => "SIGNATURE LOST",
-            // Also what a control plane older than 0.3.7 answers.
+            // Also what a control plane older than 0.3.8 answers.
             _ => "not signed",
         },
         e["seq"].as_i64().unwrap_or(0),
