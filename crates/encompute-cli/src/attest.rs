@@ -15,7 +15,7 @@ use encompute_runtime::attestation::{
 };
 use encompute_runtime::keybroker::{
     acquire_keys, BrokerClient, BrokerMode, DevelopmentFileStore, KeyBroker, KeyMaterial,
-    LocalKekStore, SecretStore,
+    LocalKekStore, SecretStore, StateLock,
 };
 use encompute_runtime::verification::{hex, EvaluatorSigner};
 use encompute_runtime::{BackendKind, Model};
@@ -520,7 +520,8 @@ pub enum BrokerCmd {
         #[command(flatten)]
         file: BrokerFile,
     },
-    /// Revoke a key version (default: the current one).
+    /// Revoke a key version (default: the current one). Stop the broker
+    /// first, and start it again afterwards.
     Revoke {
         #[arg(long)]
         asset: String,
@@ -570,6 +571,11 @@ pub enum BrokerCmd {
         /// Requests allowed per source address per minute.
         #[arg(long, default_value_t = encompute_runtime::keybroker::REQUESTS_PER_MINUTE)]
         requests_per_minute: u32,
+        /// Stop when standard input ends. For a program that starts the broker
+        /// and keeps the other end open: the broker then ends with it, even when
+        /// that program crashes (a process it forked can still hold that end).
+        #[arg(long)]
+        stop_with_stdin: bool,
         #[command(flatten)]
         trust: TrustArgs,
         #[command(flatten)]
@@ -611,6 +617,9 @@ pub fn broker(cmd: BrokerCmd) -> Result<ExitCode> {
             development,
             file,
         } => {
+            let mut file = file;
+            let held = StateLock::changing(&file.broker)?;
+            file.broker = held.state().to_owned();
             let mut b = if file.broker.exists() {
                 open_broker(&file, None)?
             } else {
@@ -649,6 +658,9 @@ pub fn broker(cmd: BrokerCmd) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         BrokerCmd::Challenge { file } => {
+            let mut file = file;
+            let held = StateLock::changing(&file.broker)?;
+            file.broker = held.state().to_owned();
             let mut b = open_broker(&file, None)?;
             let c = b.challenge()?;
             b.save(&file.broker)?;
@@ -662,6 +674,9 @@ pub fn broker(cmd: BrokerCmd) -> Result<ExitCode> {
             trust,
             file,
         } => {
+            let mut file = file;
+            let held = StateLock::changing(&file.broker)?;
+            file.broker = held.state().to_owned();
             let mut b = open_broker(&file, Some(&trust))?;
             let e = AttestationEvidence::from_bytes(&read(&attestation)?)?;
             let result = b.release_with(&e, &asset);
@@ -714,6 +729,9 @@ pub fn broker(cmd: BrokerCmd) -> Result<ExitCode> {
             }
         }
         BrokerCmd::Rotate { asset, file } => {
+            let mut file = file;
+            let held = StateLock::changing(&file.broker)?;
+            file.broker = held.state().to_owned();
             let mut b = open_broker(&file, None)?;
             let v = b.rotate_key(&asset)?;
             b.save(&file.broker)?;
@@ -725,6 +743,9 @@ pub fn broker(cmd: BrokerCmd) -> Result<ExitCode> {
             version,
             file,
         } => {
+            let mut file = file;
+            let held = StateLock::changing(&file.broker)?;
+            file.broker = held.state().to_owned();
             let mut b = open_broker(&file, None)?;
             let v = b.revoke(&asset, version)?;
             b.save(&file.broker)?;
@@ -732,6 +753,9 @@ pub fn broker(cmd: BrokerCmd) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         BrokerCmd::Rewrap { new_kek, file } => {
+            let mut file = file;
+            let held = StateLock::changing(&file.broker)?;
+            file.broker = held.state().to_owned();
             let mut b = open_broker(&file, None)?;
             b.rewrap(Box::new(LocalKekStore::open_or_create(&new_kek)?))?;
             b.save(&file.broker)?;
@@ -765,6 +789,9 @@ pub fn broker(cmd: BrokerCmd) -> Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         BrokerCmd::UpgradeState { confirm, file } => {
+            let mut file = file;
+            let held = StateLock::changing(&file.broker)?;
+            file.broker = held.state().to_owned();
             let b = KeyBroker::load_legacy(&file.broker, Verifier::new(), file.store()?)?;
             print_state(&b);
             if b.state().mac.is_some() {
@@ -791,9 +818,21 @@ pub fn broker(cmd: BrokerCmd) -> Result<ExitCode> {
         BrokerCmd::Serve {
             listen,
             requests_per_minute,
+            stop_with_stdin,
             trust,
             file,
         } => {
+            if stop_with_stdin {
+                // Like SIGTERM: a save replaces the state file in one step, so
+                // stopping in the middle of one leaves the old state or the new.
+                std::thread::spawn(|| {
+                    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+                    std::process::exit(0);
+                });
+            }
+            let mut file = file;
+            let held = StateLock::serving(&file.broker)?;
+            file.broker = held.state().to_owned();
             let mut b = open_broker(&file, Some(&trust))?;
             // Keeps a grant-signing key created for an older state file.
             b.save(&file.broker)?;

@@ -31,7 +31,6 @@ use crate::authz::{
 };
 use crate::control::{Control, Ctx, Negatives};
 use crate::db::db_err;
-use crate::log::LogLine;
 use crate::model::{
     bad, check_name, new_id, CompleteJob, CreatePlan, EvaluatorStatus, JobGrant, JobState, JobView,
     MessageEnvelope, RegisterEvaluator, Role, ServiceKind, SubmitJob, JOB_GRANT_TTL_SECS,
@@ -509,6 +508,7 @@ impl Control {
             .map_err(db_err)?;
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("plan.created", "plan", &id, Outcome::Succeeded)
                     .org(&org)
                     .project(&r.project)
@@ -799,6 +799,7 @@ impl Control {
             self.transition_in(t, a, &ctx.request_id, &id, next, None)?;
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("job.created", "job", &id, Outcome::Succeeded)
                     .org(&org)
                     .project(&r.project)
@@ -953,6 +954,7 @@ impl Control {
                 )?;
                 audit::append(
                     t,
+                    &self.signer,
                     ctx.draft("job.cancelled", "job", id, Outcome::Succeeded)
                         .org(&j.organization)
                         .project(&j.project),
@@ -1013,7 +1015,7 @@ impl Control {
                     &[&id, o, &ctx.actor()],
                 )
                 .map_err(db_err)?;
-                audit::append(t, ctx.draft("job.approved", "job", id, Outcome::Succeeded).org(o).project(&j.project))?;
+                audit::append(t, &self.signer, ctx.draft("job.approved", "job", id, Outcome::Succeeded).org(o).project(&j.project))?;
             }
             let approved: i64 = t
                 .query_one(
@@ -1024,7 +1026,7 @@ impl Control {
                 .get(0);
             if approved as usize == required.len() {
                 self.transition_in(t, ctx.actor(), &ctx.request_id, id, JobState::Authorized, None)?;
-                audit::append(t, ctx.draft("job.authorized", "job", id, Outcome::Succeeded).org(&j.organization).project(&j.project))?;
+                audit::append(t, &self.signer, ctx.draft("job.authorized", "job", id, Outcome::Succeeded).org(&j.organization).project(&j.project))?;
             }
             Ok(())
         });
@@ -1131,6 +1133,7 @@ impl Control {
             self.transition_in(t, &self.service_id, "scheduler", id, JobState::Queued, None)?;
             audit::append(
                 t,
+                &self.signer,
                 audit::AuditDraft::new(&self.service_id, "scheduler", "job.scheduled", "job", id, Outcome::Succeeded)
                     .org(&j.organization)
                     .project(&j.project)
@@ -1191,6 +1194,7 @@ impl Control {
                 )?;
                 audit::append(
                     t,
+                    &self.signer,
                     ctx.draft("job.failed", "job", id, Outcome::Failed)
                         .org(&j.organization)
                         .project(&j.project)
@@ -1201,6 +1205,7 @@ impl Control {
             self.transition_in(t, ctx.actor(), &ctx.request_id, id, JobState::Running, None)?;
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("job.started", "job", id, Outcome::Succeeded)
                     .org(&j.organization)
                     .project(&j.project)
@@ -1282,6 +1287,7 @@ impl Control {
             }
             audit::append(
                 t,
+                &self.signer,
                 audit::AuditDraft::new(
                     evaluator,
                     request,
@@ -1383,6 +1389,7 @@ impl Control {
                     )?;
                     audit::append(
                         t,
+                        &self.signer,
                         ctx.draft("job.succeeded", "job", id, Outcome::Succeeded)
                             .org(&j.organization)
                             .project(&j.project)
@@ -1418,6 +1425,7 @@ impl Control {
                     )?;
                     audit::append(
                         t,
+                        &self.signer,
                         ctx.draft("trust.failed", "job", id, Outcome::Failed)
                             .org(&j.organization)
                             .project(&j.project),
@@ -1668,6 +1676,7 @@ impl Control {
             for (job, org) in &lost {
                 audit::append(
                     t,
+                    &self.signer,
                     ctx.draft("job.failed", "job", job, Outcome::Failed)
                         .org(org)
                         .r#ref("reason", "evaluator_restarted"),
@@ -1684,7 +1693,7 @@ impl Control {
             if let Some(p) = &r.benchmark_profile {
                 d = d.r#ref("benchmark_profile", p.clone());
             }
-            audit::append(t, d)?;
+            audit::append(t, &self.signer, d)?;
             let neg = Negatives {
                 ended_jobs: lost.iter().map(|(job, _)| job.clone()).collect(),
                 ..Negatives::default()
@@ -1749,6 +1758,7 @@ impl Control {
             if r.status == "draining" || !own {
                 audit::append(
                     t,
+                    &self.signer,
                     ctx.draft("evaluator.status", "evaluator", id, Outcome::Succeeded)
                         .org(PLATFORM_ORG)
                         .r#ref("status", r.status.clone()),
@@ -1828,6 +1838,7 @@ impl Control {
                 }
                 audit::append(
                     t,
+                    &self.signer,
                     audit::AuditDraft::new(&self.service_id, "recovery", "job.failed", "job", &id, Outcome::Failed).org(&org),
                 )?;
             }
@@ -1969,7 +1980,7 @@ impl Control {
                     if let Some(reason) = m.payload["reason"].as_str() {
                         d = d.r#ref("reason", reason.to_owned());
                     }
-                    audit::append(t, d)?;
+                    audit::append(t, &self.signer, d)?;
                     json!({"recorded": true})
                 }
                 "secagg.round.completed" => json!({"recorded": true}),
@@ -2011,50 +2022,6 @@ impl Control {
             }
         }
         Ok(outcome)
-    }
-
-    /// Delivers pending outbox messages (at least once).
-    pub fn deliver_outbox(&self) -> Result<()> {
-        let pending: Vec<(String, String, Value)> = self
-            .db
-            .conn()?
-            .query(
-                "SELECT message_id, url, envelope FROM outbox WHERE delivered_at IS NULL AND attempts < 100
-                  ORDER BY created_at LIMIT 20",
-                &[],
-            )
-            .map_err(db_err)?
-            .iter()
-            .map(|r| (r.get(0), r.get(1), r.get(2)))
-            .collect();
-        let anchored = self.anchor.snapshot();
-        for (id, url, env) in pending {
-            let m: MessageEnvelope = serde_json::from_value(env).map_err(db_err)?;
-            // A key broker learns of a revocation only once the anchor holds
-            // it: a restored database cannot then un-revoke an asset whose
-            // key the broker already destroyed without it being noticed.
-            if m.kind == "asset.revoked"
-                && !m.payload["asset"]
-                    .as_str()
-                    .is_some_and(|a| anchored.revoked.contains(a))
-            {
-                continue;
-            }
-            let r = self.transport.send(&url, &m);
-            let mut c = self.db.conn()?;
-            match r {
-                Ok(()) => c.execute("UPDATE outbox SET delivered_at = now(), attempts = attempts + 1 WHERE message_id = $1", &[&id]),
-                Err(e) => {
-                    LogLine::new(&self.service_id, "outbox_retry").id("message", Some(&id)).field("error", &e.message).emit();
-                    c.execute(
-                        "UPDATE outbox SET attempts = attempts + 1, last_error = $2 WHERE message_id = $1",
-                        &[&id, &e.message],
-                    )
-                }
-            }
-            .map_err(db_err)?;
-        }
-        Ok(())
     }
 }
 

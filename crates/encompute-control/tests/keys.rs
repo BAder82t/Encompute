@@ -159,7 +159,7 @@ fn cross_tenant_key_ref_cannot_be_registered_or_revoked() {
         "no revocation of modelco's key was sent on hospital-a's behalf"
     );
     // modelco may register another asset on its own key.
-    t.ok(
+    let ckpt = t.ok(
         &w.b_owner,
         "POST",
         "/v1/assets",
@@ -175,10 +175,30 @@ fn cross_tenant_key_ref_cannot_be_registered_or_revoked() {
         &format!("/v1/assets/{}/revoke", w.model_b),
         None,
     );
+    // The broker would destroy the key, which the checkpoint still uses: the
+    // message waits until that asset is revoked too.
+    assert!(t.transport.drain().is_empty(), "the checkpoint's key");
+    let ckpt = ckpt["id"].as_str().unwrap();
+    t.ok(
+        &w.b_owner,
+        "POST",
+        &format!("/v1/assets/{ckpt}/revoke"),
+        None,
+    );
+    t.control.tick();
     let sent = t.transport.drain();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].1.kind, "asset.revoked");
-    assert_eq!(sent[0].1.organization.as_deref(), Some("modelco"));
+    let mut assets: Vec<_> = sent
+        .iter()
+        .map(|(_, m)| m.payload["asset"].as_str().unwrap())
+        .collect();
+    assets.sort_unstable();
+    let mut both = [w.model_b.as_str(), ckpt];
+    both.sort_unstable();
+    assert_eq!(assets, both, "each once");
+    for (_, m) in &sent {
+        assert_eq!(m.kind, "asset.revoked");
+        assert_eq!(m.organization.as_deref(), Some("modelco"));
+    }
 }
 
 /// The transport may deliver a message many times at once: the inbox row

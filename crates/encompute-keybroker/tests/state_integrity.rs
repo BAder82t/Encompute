@@ -266,6 +266,182 @@ fn owner_changes_are_reauthenticated_and_generations_advance() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A key revoked in the state file while a broker runs on it stays revoked:
+/// the broker does not write the state it holds over one it has not read. A
+/// save that failed does not keep the next one from working.
+#[test]
+fn a_running_broker_does_not_undo_a_change_of_its_file() {
+    let dir = tmp("overwritten");
+    let path = dir.join("broker.json");
+    saved_broker(&path);
+    let running = KeyBroker::load(&path, verifier(), kek()).unwrap();
+    running.save(&path).unwrap();
+    assert!(running.save(&dir.join("missing/broker.json")).is_err());
+    running.save(&path).unwrap();
+
+    let mut by_hand = KeyBroker::load(&path, verifier(), kek()).unwrap();
+    by_hand.revoke("patients", None).unwrap();
+    by_hand.save(&path).unwrap();
+    let revoked = std::fs::read(&path).unwrap();
+    for _ in 0..2 {
+        let e = running.save(&path).unwrap_err();
+        assert_eq!(e.code, Code::KeyRelease);
+        assert!(e.message.contains("Restart the broker"), "{}", e.message);
+        assert_eq!(std::fs::read(&path).unwrap(), revoked);
+    }
+    let mut restarted = KeyBroker::load(&path, verifier(), kek()).unwrap();
+    assert!(release_to(&mut restarted, IMAGE).is_err());
+    restarted.save(&path).unwrap();
+
+    // Nor over another change of the same state, which has the same generation.
+    let (one, other) = (
+        KeyBroker::load(&path, verifier(), kek()).unwrap(),
+        KeyBroker::load(&path, verifier(), kek()).unwrap(),
+    );
+    one.save(&path).unwrap();
+    assert!(other.save(&path).is_err());
+    let mut restarted = KeyBroker::load(&path, verifier(), kek()).unwrap();
+    restarted.revoke_all("patients").unwrap();
+    restarted.save(&path).unwrap();
+
+    // Nor over one that cannot be read, or an older copy put back.
+    std::fs::write(&path, b"{").unwrap();
+    assert!(restarted.save(&path).is_err());
+    std::fs::write(&path, &revoked).unwrap();
+    assert!(restarted.save(&path).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), revoked);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// One state file has one lock and one content, whatever symbolic link leads to
+/// it. A lock file that the broker's user cannot open is named.
+#[cfg(unix)]
+#[test]
+fn a_state_file_has_one_lock_whatever_leads_to_it() {
+    use encompute_keybroker::StateLock;
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tmp("lock");
+    let (path, link) = (dir.join("broker.json"), dir.join("link.json"));
+    saved_broker(&path);
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+
+    let held = StateLock::serving(&link).unwrap();
+    for p in [&path, &link] {
+        let e = StateLock::changing(p).err().expect("changed while served");
+        assert!(e.message.contains("Stop the broker"), "{}", e.message);
+    }
+    // A second broker waits for a while, and then does not start.
+    let e = StateLock::serving(&path).err().expect("served twice");
+    assert!(e.message.contains("One broker at a time"), "{}", e.message);
+    // The one it replaces may still be ending.
+    let ending = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        drop(held);
+    });
+    drop(StateLock::serving(&path).unwrap());
+    ending.join().unwrap();
+
+    let mut b = KeyBroker::load(&link, verifier(), kek()).unwrap();
+    b.revoke_all("patients").unwrap();
+    b.save(&link).unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    let mut b = KeyBroker::load(&path, verifier(), kek()).unwrap();
+    assert!(release_to(&mut b, IMAGE).is_err());
+
+    // Whoever took the lock keeps to the file that it is for.
+    let held = StateLock::changing(&link).unwrap();
+    let copy = dir.join("copy.json");
+    std::fs::copy(&path, &copy).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&copy, &link).unwrap();
+    assert_eq!(held.state(), std::fs::canonicalize(&path).unwrap());
+    drop(held);
+
+    let lock = dir.join("broker.json.lock");
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // (Root opens it all the same.)
+    if std::fs::File::open(&lock).is_err() {
+        let e = StateLock::serving(&path).err().unwrap();
+        assert!(e.message.contains("broker.json.lock"), "{}", e.message);
+        assert!(e.message.contains("can be removed"), "{}", e.message);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Somebody who can write to the directory puts symbolic links where the broker
+/// writes its own files: nothing that they lead to is made, changed or given
+/// away, which matters when root runs a key command.
+#[cfg(unix)]
+#[test]
+fn a_planted_link_is_not_followed() {
+    use encompute_keybroker::StateLock;
+    let dir = tmp("planted");
+    let path = dir.join("broker.json");
+    saved_broker(&path);
+    let b = KeyBroker::load(&path, verifier(), kek()).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let (there, missing) = (dir.join("victim"), dir.join("not-there"));
+    std::fs::write(&there, b"mine").unwrap();
+    let (lock, writing) = (dir.join("broker.json.lock"), dir.join("broker.json.tmp"));
+    for victim in [&there, &missing] {
+        for own in [&lock, &writing] {
+            std::os::unix::fs::symlink(victim, own).unwrap();
+        }
+        let e = StateLock::changing(&path).err().expect("followed");
+        assert!(e.message.contains("can be removed"), "{}", e.message);
+        std::fs::remove_file(&lock).unwrap();
+        // The other one is replaced.
+        b.save(&path).unwrap();
+        assert!(!std::fs::symlink_metadata(&path).unwrap().is_symlink());
+        assert!(std::fs::symlink_metadata(&writing).is_err());
+    }
+    // Nor is a file that somebody made there and still holds open.
+    std::fs::write(&writing, b"").unwrap();
+    let mut theirs = std::fs::File::open(&writing).unwrap();
+    b.save(&path).unwrap();
+    let mut read = vec![];
+    std::io::Read::read_to_end(&mut theirs, &mut read).unwrap();
+    assert!(read.is_empty(), "the state was written to a planted file");
+    assert_eq!(std::fs::read(&there).unwrap(), b"mine");
+    assert!(!missing.exists());
+    assert_ne!(std::fs::read(&path).unwrap(), before);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A state path that leads to a file of another program: refused, and no lock
+/// file is made beside that file.
+#[cfg(unix)]
+#[test]
+fn no_lock_file_is_made_beside_a_file_that_is_not_a_brokers_state() {
+    use encompute_keybroker::StateLock;
+    let dir = tmp("not-a-state");
+    let (theirs, path) = (dir.join("passwd"), dir.join("broker.json"));
+    std::fs::write(&theirs, b"root:x:0:0").unwrap();
+    std::os::unix::fs::symlink(&theirs, &path).unwrap();
+    assert!(StateLock::changing(&path).is_err());
+    assert!(StateLock::serving(&path).is_err());
+    assert!(!dir.join("passwd.lock").exists());
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"root:x:0:0");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Two states whose names differ only after the last dot do not share a
+/// temporary file, and a state may itself be named like one.
+#[test]
+fn each_state_file_has_its_own_temporary_file() {
+    let dir = tmp("own-tmp");
+    for name in ["broker.json", "broker.tmp", "broker.json.tmp"] {
+        saved_broker(&dir.join(name));
+    }
+    let first = dir.join("broker.json");
+    // The name that was shared before: what is there is left alone.
+    let other = std::fs::read(dir.join("broker.tmp")).unwrap();
+    let b = KeyBroker::load(&first, verifier(), kek()).unwrap();
+    b.save(&first).unwrap();
+    assert_eq!(std::fs::read(dir.join("broker.tmp")).unwrap(), other);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// Review finding KB-2 (ENC-SF-2026-043): a state file from an earlier Encompute (no MAC) is
 /// never silently accepted, whatever mode it claims; its owner
 /// authenticates it explicitly (`encompute keys upgrade-state`).

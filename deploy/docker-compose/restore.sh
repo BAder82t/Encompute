@@ -15,6 +15,10 @@ cd "$(dirname "$0")"
 DIR="$(cd "${1:?usage: restore.sh DIR}" && pwd)"
 ( cd "$DIR" && shasum -a 256 -c SHA256SUMS >/dev/null ) || { echo "backup checksums do not match" >&2; exit 1; }
 docker compose stop control evaluator keybroker >/dev/null 2>&1 || true
+# Compose makes the volumes, so that `docker compose down -v` removes them later
+# (`docker run` would make them without Compose's labels). First of all, so that
+# a missing image of a service stops the restore before any data was changed.
+docker compose up --no-start --no-recreate control evaluator keybroker >/dev/null
 docker compose up -d postgres
 # Wait for the real server, not the image's temporary start-up server: that one
 # listens only on the Unix socket, answers pg_isready and then restarts, and

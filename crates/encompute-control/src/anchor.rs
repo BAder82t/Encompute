@@ -83,6 +83,21 @@ pub struct StateAnchor {
     pub counter: u64,
     pub audit_seq: i64,
     pub audit_root: String,
+    /// The last audit event written before events were signed one by one: 0
+    /// for a deployment that always signed them. Every later event must
+    /// carry a valid signature. `None` only in an anchor written before
+    /// 0.3.8, until the first start fixes the position.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_unsigned_to: Option<i64>,
+    /// The hash of that event: the unsigned events are the ones this chain
+    /// hash covers, and no others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_unsigned_root: Option<String>,
+    /// Later events (ranges of positions) whose signature was destroyed,
+    /// which a recovery kept because the anchored hash or a signed
+    /// checkpoint covered them. Every other later event must be signed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audit_signatures_lost: Vec<(i64, i64)>,
     /// Asset ID → the ledger's checkpoint (entry count and root).
     pub ledgers: BTreeMap<String, Checkpoint>,
     /// Ledgers frozen by an operator's recovery after a rollback (treated
@@ -94,6 +109,11 @@ pub struct StateAnchor {
     /// before them still verify.)
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub revoked: BTreeSet<String>,
+    /// Those of `revoked` that only a row of the database showed: no audit
+    /// event said that anyone revoked the asset. It stays unusable, but this
+    /// is no reason to have a key destroyed.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub revoked_unrecorded: BTreeSet<String>,
     /// Disabled service accounts: a restored database must still show them
     /// disabled (or not hold them).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -129,9 +149,13 @@ impl StateAnchor {
             counter: 0,
             audit_seq: 0,
             audit_root: crate::audit::GENESIS.into(),
+            audit_unsigned_to: None,
+            audit_unsigned_root: None,
+            audit_signatures_lost: vec![],
             ledgers: BTreeMap::new(),
             frozen: Default::default(),
             revoked: Default::default(),
+            revoked_unrecorded: Default::default(),
             disabled_services: Default::default(),
             disabled_users: Default::default(),
             ended_jobs: Default::default(),
@@ -142,6 +166,14 @@ impl StateAnchor {
             signer_public_key: signer.public_key_hex(),
             signature: String::new(),
         }
+    }
+
+    /// The revoked assets, without those that only a row showed.
+    pub(crate) fn recorded_revocations(&self) -> BTreeSet<String> {
+        self.revoked
+            .difference(&self.revoked_unrecorded)
+            .cloned()
+            .collect()
     }
 
     fn statement(&self) -> StateAnchor {
@@ -181,6 +213,27 @@ pub trait AnchorStore: Send + Sync {
     fn store(&self, next: &StateAnchor, expected: u64) -> Result<()>;
 }
 
+/// How old a temporary anchor file is when nobody writes it any more.
+const LEFT_OVER: std::time::Duration = std::time::Duration::from_secs(3600);
+
+/// Removes what a process that was killed while it wrote the anchor left. Best
+/// effort: such a file does no harm. (0.3.6 used one fixed name.)
+fn remove_left_over(dir: &std::path::Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let ours = name.to_str().is_some_and(|n| {
+            n == "state-anchor.json.tmp" || n.starts_with("state-anchor_") && n.ends_with(".tmp")
+        });
+        let old = || {
+            let age = e.metadata().ok()?.modified().ok()?.elapsed().ok()?;
+            Some(age > LEFT_OVER)
+        };
+        if ours && old() == Some(true) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
 /// A file in a directory on a separate volume.
 pub struct DirAnchor {
     dir: PathBuf,
@@ -190,6 +243,7 @@ pub struct DirAnchor {
 impl DirAnchor {
     pub fn new(dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&dir).map_err(|e| anchor_err(format!("{}: {e}", dir.display())))?;
+        remove_left_over(&dir);
         Ok(Self {
             dir,
             lock: Mutex::new(()),
@@ -226,16 +280,22 @@ impl AnchorStore for DirAnchor {
             )));
         }
         let p = self.path();
-        let tmp = self.dir.join("state-anchor.json.tmp");
-        {
+        // A name of its own: an old control plane may still write while a new
+        // one starts, and must not write into the same file.
+        let tmp = self
+            .dir
+            .join(format!("{}.tmp", crate::model::new_id("state-anchor")));
+        let write = || -> std::io::Result<()> {
             use std::io::Write;
-            let mut f = std::fs::File::create(&tmp)
-                .map_err(|e| anchor_err(format!("{}: {e}", tmp.display())))?;
-            f.write_all(&serde_json::to_vec_pretty(next).expect("serializable"))
-                .and_then(|_| f.sync_all())
-                .map_err(|e| anchor_err(format!("{}: {e}", tmp.display())))?;
-        }
-        std::fs::rename(&tmp, &p).map_err(|e| anchor_err(format!("{}: {e}", p.display())))
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&serde_json::to_vec_pretty(next).expect("serializable"))?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, &p)
+        };
+        write().map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            anchor_err(format!("{}: {e}", p.display()))
+        })
     }
 }
 
@@ -460,6 +520,62 @@ mod tests {
 
     fn signer() -> ServiceSigner {
         ServiceSigner::from_seed("control-plane", &[7; 32]).unwrap()
+    }
+
+    /// A process killed while it wrote the anchor leaves a temporary file: a
+    /// later start removes it once it is old, and nothing else.
+    #[test]
+    fn a_left_over_temporary_file_is_removed_once_it_is_old() {
+        let dir = std::env::temp_dir().join(format!("anchor-left-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, hours: u64| {
+            let f = std::fs::File::create(dir.join(name)).unwrap();
+            let t = std::time::SystemTime::now() - std::time::Duration::from_secs(hours * 3600);
+            f.set_modified(t).unwrap();
+        };
+        file("state-anchor_1.tmp", 2);
+        file("state-anchor.json.tmp", 2);
+        file("state-anchor_2.tmp", 0);
+        file("other.tmp", 2);
+        DirAnchor::new(dir.clone()).unwrap();
+        let left = std::fs::read_dir(&dir).unwrap();
+        let mut left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["other.tmp", "state-anchor_2.tmp"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Two control planes write to one anchor directory at once, for example
+    /// an old one that still runs while a new one starts: neither damages the
+    /// file.
+    #[test]
+    fn two_processes_do_not_damage_an_anchor_file() {
+        let dir = std::env::temp_dir().join(format!("anchor-shared-{}", std::process::id()));
+        let update = |name: &str| {
+            let store = DirAnchor::new(dir.clone()).unwrap();
+            for i in 0..100 {
+                let mut a = store
+                    .load()
+                    .unwrap()
+                    .unwrap_or_else(|| StateAnchor::empty(&signer()));
+                let was = a.counter;
+                a.counter += 1;
+                a.revoked.insert(format!("{name}-{i}"));
+                if let Err(e) = store.store(&a, was) {
+                    assert!(e.message.contains("changed concurrently"), "{e:?}");
+                }
+            }
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| update("a"));
+            s.spawn(|| update("b"));
+        });
+        assert!(DirAnchor::new(dir.clone())
+            .unwrap()
+            .load()
+            .unwrap()
+            .is_some());
+        assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1, "nothing left");
     }
 
     fn tmp(tag: &str) -> PathBuf {

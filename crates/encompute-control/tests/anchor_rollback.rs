@@ -210,26 +210,43 @@ fn online_audit_rollback_is_never_reanchored() {
     let before = w.t.control.anchor.snapshot();
     // Behind the anchor: the background checkpoint alarms (it used to
     // wrap around and re-sign every tick).
-    w.t.control.maybe_checkpoint();
+    assert!(w.t.control.maybe_checkpoint().is_err());
     assert_eq!(w.t.control.anchor.snapshot(), before);
     assert!(rollbacks_counted(&w.t, "audit"));
-    // Traffic regrows the chain past the anchored sequence number.
-    let mut i = 0;
-    loop {
-        let head: i64 = c
-            .query_one("SELECT seq FROM audit_head", &[])
+    // This process knows the event it wrote last, and links nothing to a
+    // chain that ends before it.
+    let (st, v) = w.t.call(
+        &w.b_dev,
+        "POST",
+        "/v1/projects",
+        Some(json!({"organization": "modelco", "name": "p0"})),
+    );
+    assert_eq!(st, 500, "{v}");
+    let head = |c: &mut postgres::Client| -> i64 {
+        c.query_one("SELECT seq FROM audit_head", &[])
             .unwrap()
-            .get(0);
-        if head > anchored + 5 {
-            break;
-        }
-        w.t.ok(
-            &w.b_dev,
-            "POST",
-            "/v1/projects",
-            Some(json!({"organization": "modelco", "name": format!("p{i}")})),
-        );
-        i += 1;
+            .get(0)
+    };
+    assert_eq!(head(&mut c), 3);
+    // Another process with the same key (which knows of none) regrows the
+    // chain past the anchored sequence number, with valid signatures.
+    while head(&mut c) <= anchored + 5 {
+        let mut t = c.transaction().unwrap();
+        encompute_control::audit::append(
+            &mut t,
+            &w.t.control.signer,
+            encompute_control::audit::AuditDraft::new(
+                "usr_1",
+                "req_1",
+                "project.created",
+                "project",
+                "prj_1",
+                encompute_control::audit::Outcome::Succeeded,
+            )
+            .org("modelco"),
+        )
+        .unwrap();
+        t.commit().unwrap();
     }
     let (s, v) = w.t.call(&w.platform, "POST", "/v1/audit/checkpoints", None);
     assert_eq!((s, v["code"].as_str()), (500, Some("ENC2202")), "{v}");
@@ -240,7 +257,7 @@ fn online_audit_rollback_is_never_reanchored() {
             .contains("AUDIT STATE ROLLBACK"),
         "{v}"
     );
-    w.t.control.maybe_checkpoint();
+    assert!(w.t.control.maybe_checkpoint().is_err());
     assert_eq!(
         w.t.control.anchor.snapshot(),
         before,
@@ -400,7 +417,30 @@ fn broker_revocation_is_delivered_only_once_anchored() {
             ],
         )
         .unwrap();
+        let mut t = c.transaction().unwrap();
+        encompute_control::audit::append(
+            &mut t,
+            &w.t.control.signer,
+            encompute_control::audit::AuditDraft::new(
+                "x",
+                "r",
+                "key.revocation.sent",
+                "asset",
+                &w.model_b,
+                encompute_control::audit::Outcome::Succeeded,
+            )
+            .r#ref("broker", "keybroker-modelco".to_owned())
+            .r#ref("message", m.message_id.clone())
+            .r#ref(
+                "address_sha256",
+                encompute_verification::service::sha256_hex(b"http://kb.internal:8760"),
+            ),
+        )
+        .unwrap();
+        t.commit().unwrap();
     }
+    // The process knows that it waits: only the anchor is missing.
+    w.t.control.watch_audit().unwrap();
     w.t.control.deliver_outbox().unwrap();
     assert!(
         w.t.transport.drain().is_empty(),
@@ -895,7 +935,7 @@ fn approvals_from_before_version_4_get_stable_ids() {
                       VALUES ('a', 'p', 'x', 'o', '2026-09-01T00:00:00Z');"
             ))
             .unwrap();
-        assert_eq!(db.migrate().unwrap(), 4);
+        assert_eq!(db.migrate().unwrap(), 5);
         let r = db
             .conn()
             .unwrap()
@@ -950,7 +990,7 @@ fn a_schema_2_backup_migrated_twice_gets_the_same_ids() {
                              ('b', 'p', 'y', 'usr_2', '2026-09-02T00:00:00Z');",
             )
             .unwrap();
-        assert_eq!(db.migrate().unwrap(), 4);
+        assert_eq!(db.migrate().unwrap(), 5);
         let mut out = Vec::new();
         for q in [
             "SELECT approval_id FROM asset_approvals ORDER BY asset_id",

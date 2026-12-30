@@ -1,5 +1,165 @@
 # Changelog
 
+## 0.3.8 (signed audit events)
+
+0.3.8 takes the place of 0.3.7, which was tagged but never released: its
+release build could not finish, because two new tests were too slow on the build
+machines. The product code is the same, apart from the version number and
+messages that name it. Test builds now optimise the signature library, and the
+test that starts the service beside a writer limits how far the writer gets
+ahead.
+
+A security release of the control plane. It changes the database schema
+(version 5) and the state anchor, which earlier 0.3 releases then refuse:
+read "Upgrading from 0.3.6 to 0.3.8" in
+[docs/deployment.md](docs/deployment.md) first. The changes were reviewed
+internally with AI assistance. No external review has been done. Compiled
+artifacts record the version that compiled them: 0.3.8 refuses one compiled by
+0.3.6 (`ENC1401`) until it is upgraded with `encompute migrate --out` or
+recompiled.
+
+### Security
+
+- **A database writer could add false events to the audit trail, and the
+  control plane then signed them (ENC-SF-2026-416).** Events after the last
+  checkpoint were linked by an unkeyed hash, which anyone who can write the
+  database can compute. The next checkpoint, or the next start, accepted a
+  planted event, signed a checkpoint over it and anchored it; no alarm was
+  raised. In 0.3.0 to 0.3.6 the audit trail does not drive approvals, keys or budgets,
+  so in those releases none of them could be obtained with a forged event. Each
+  event is now signed by the
+  control plane's key when it is written, over the service, the event's
+  position, the previous event's hash and the whole event. Start-up, every
+  checkpoint, the background tick and recovery refuse an event after the
+  anchored one that is unsigned or badly signed.
+- **Events written before the upgrade are not individually signed.** Nothing
+  can prove who wrote them, whether or not a checkpoint covers them. They are
+  kept, and `GET /v1/audit` and `encompute audit list` mark them. The first
+  start records in the state anchor where they end, and the hash of the last
+  one; no unsigned event is accepted after that position, and recovery
+  refuses a database in which the older events were changed.
+- **Missing and changed audit events are noticed while the service runs.** The
+  process remembers every event it wrote until it has found it in the chain,
+  and goes over the whole chain again about once a minute (longer for a large
+  trail). An operation whose audit event the database does not store is
+  refused. Events after the last checkpoint that are removed while the
+  service is stopped are still not detected.
+- **A damaged audit event can no longer silence the background check.** An
+  event that could not be read stopped the check without an alarm, and one
+  with a missing value ended the background thread (scheduling, messages to
+  key brokers and checkpoints with it) while `/ready` still answered 200.
+  Such an event is now a broken chain. A task that panics no longer stops the
+  others, the checks have time limits, and `/ready` answers 503 when they
+  make no progress for five minutes. The same holds for a due checkpoint that
+  cannot be made. 0.3.6 has this problem.
+- **A key broker that was away for a few minutes never received a revocation
+  (ENC-SF-2026-417).** The control plane gave up on a message after 100
+  attempts, which is about 200 seconds while a broker is down. Nothing said
+  so, and neither revoking again nor a restart helped. A message is now sent
+  until its broker takes it, with pauses of up to a minute, and signed again
+  when it has waited longer than its seven days. The first start of 0.3.8 also
+  delivers the ones an earlier version gave up on. It names those for which an
+  earlier version never made a message, because the broker had no address or its
+  service account was disabled (`key_revocation_never_queued`), at every start,
+  and warns until an operator has dealt with them. When a revocation has
+  waited for five minutes, the control plane logs
+  `key_revocation_undelivered`, `/ready` lists it under `warnings`, and
+  `encompute_undelivered_revocation_seconds` shows for how long. Signed audit
+  events (`key.revocation.sent`, `key.revocation.delivered`) say what waits, so
+  a message deleted from the database is reported too, and a delivered one is
+  not sent again. A revocation is held back, with the same warning, when
+  another active asset uses the same key, when its address in the
+  database was changed, or when the asset no longer shows the key it was registered with.
+  That includes an asset registered without a key that now shows one. For an
+  asset registered before 0.3.8 only the presence of a key is compared, not its
+  name; `asset.registered` now carries `key_sha256`. A recovery that lost the
+  event of a waiting revocation applies the revocation again, or names the
+  asset when the database no longer holds it. It leaves the key to an operator,
+  because the lost events may say that the key was replaced. One made while the broker has no address waits for one, with
+  the same warning. Disabling the broker's service account does not end the
+  warning. `encompute-control resolve-revocation`
+  records that an operator dealt with one in the key broker itself. All 0.3
+  releases before 0.3.8 have this problem.
+- **A key revoked by hand came back when the key broker was running
+  (ENC-SF-2026-419).**
+  `encompute keys revoke` changed the broker's state file and reported success,
+  but a running broker reads that file only when it starts. It still released
+  the key, and its next save made the revoked version active again. The `keys`
+  commands that change the state (`protect`, `challenge`, `release`, `rotate`,
+  `revoke`, `rewrap`, `upgrade-state`) now refuse while a broker of 0.3.8 or
+  later runs on the file, and such a broker does not write over a state that
+  something else changed. Two brokers can no longer serve one state file. This
+  uses a file next to the state, named like it with `.lock` added. Stop the
+  broker first, and start it again afterwards. A running broker of an earlier
+  release is not noticed. All 0.3 releases before 0.3.8 have this problem.
+  `keys serve --stop-with-stdin` is new: the broker stops when its standard
+  input ends. The SDK's fine-tuning uses it, so that a run that crashed can be
+  resumed.
+- **A recovery could have a key destroyed that nobody revoked
+  (ENC-SF-2026-418).** Someone who can write to the database could mark an asset
+  as revoked. The state anchor took that over, and `encompute-control recover`
+  then sent the key broker a signed revocation. Now the anchor marks such an
+  asset, it stays unusable, and `recover` names it instead. The log line
+  `revocations_without_record` names it too. 0.3.0-rc.4 to 0.3.6
+  have this problem.
+- **A slow query on the audit events no longer blocks requests.** The check
+  that signs a checkpoint used to hold the state anchor's lock while it read
+  the chain, and every request waits for that lock. It now reads first, with a
+  time limit, and takes the lock only to write. 0.3.6 has this problem.
+- **A key broker that does not answer no longer holds up the background
+  work.** Each of its messages used to cost a timeout of 30 seconds, one after
+  another. A message in the outbox that cannot be read no longer stops the
+  others either. The revocations that signed events mention are sent before
+  anything else in the outbox, and a request waits for those only.
+- **Two control planes no longer write into the same temporary anchor file.**
+  When an old process still ran while a new one started, the anchor file could
+  become unreadable, which stops the control plane. Both have to be 0.3.8 for
+  this, and one at a time is still the only supported way to run them. An anchor
+  kept in OpenBao is not affected. 0.3.6 has this problem.
+- **A state anchor that cannot be written makes `/ready` answer 503** after five
+  minutes while a revocation, another withdrawal or a new privacy ledger waits
+  for it, also when no checkpoint is due (`state_anchor`). An error of the
+  anchor's store was taken for a rollback that had raised its own alarm. A ledger
+  that cannot be anchored, or takes long to read, no longer keeps the others
+  from it.
+- **A lock held in the database fails an operation after ten seconds,** and a
+  slow statement after 30, instead of blocking it for as long as they last.
+- **`encompute audit list` escapes control characters** and prints the
+  signature's status in the first column. A line break or terminal code in a
+  database field could otherwise look like another event. 0.3.6 has this
+  problem.
+- **`recover --audit-head` is always compared with the database**, and what
+  recovery checked cannot change before it writes. A destroyed signature is
+  noticed, and no longer makes later backups unrecoverable.
+
+### Changed
+
+- `GET /v1/audit` returns a `signature_status` for each event: `valid`,
+  `not_individually_signed`, `signature_lost` or `invalid`. A negative `after` is refused.
+- `encompute-control recover` on a backup from before the upgrade may ask for
+  `--audit-head POSITION:HASH`, read from the backup itself, when no
+  checkpoint covers the backup's last events.
+- `encompute audit list` prints the signature's status first; scripts that
+  split its lines by column have to be adapted.
+- Start-up verifies the signature of every audit event since the upgrade
+  (about 40 seconds for a million events).
+- `/ready` can answer 200 with `warnings`: something needs an operator, but
+  the control plane can still be used. They name an undelivered revocation,
+  audit events the database did not store, a slow audit check, and a background
+  task that keeps failing.
+- `/ready` answers 503 while the audit chain is broken, and its body names the
+  problems (`{"ready": false, "problems": ["audit_chain"]}`). A load balancer
+  that uses `/ready` stops sending requests in that state; see "Operations" in
+  docs/deployment.md.
+- New metrics: `encompute_background_age_seconds`,
+  `encompute_audit_check_age_seconds`,
+  `encompute_audit_checkpoint_overdue_seconds`,
+  `encompute_undelivered_revocation_seconds` and
+  `encompute_background_errors_total`.
+- A regression test covers multiplying an OpenFHE ciphertext by itself
+  (openfhe-development#1339). Encompute does not call the affected function;
+  `security/openfhe-review.toml` records the check.
+
 ## 0.3.6 (the party-state anchor, native TLS clients and other fixable limitations)
 
 A patch release of the 0.3 line. It adds opt-in protections and removes limits

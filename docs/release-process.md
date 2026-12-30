@@ -41,7 +41,7 @@ Semantic versioning. Release candidates carry `-rc.N`:
 | first candidate | `v0.3.0-rc.1` | `0.3.0-rc.1` | `0.3.0rc1` |
 | next candidate | `v0.3.0-rc.2` | `0.3.0-rc.2` | `0.3.0rc2` |
 | release | `v0.3.0` | `0.3.0` | `0.3.0` |
-| patch | `v0.3.6` | `0.3.6` | `0.3.6` |
+| patch | `v0.3.8` | `0.3.8` | `0.3.8` |
 
 `v0.3.1` and `v0.3.2` exist only as failed release attempts. Neither has a
 GitHub release or signed artifacts. Their tags are immutable, kept as
@@ -64,9 +64,14 @@ rehearsal below. `v0.3.4` adds dependency, container
 image and CI updates and the re-checked exceptions (expiring 2027-03-29) to
 the same security code. `v0.3.5` fixes advisory
 GHSA-j974-rrjp-mqwq in `aggregate join` and keeps the dependencies and
-exceptions of 0.3.4. `v0.3.6`, the current release, adds the opt-in state
+exceptions of 0.3.4. `v0.3.6` adds the opt-in state
 anchor, native TLS clients, an optional passphrase for `secret.key` and
-the other changes listed in the [release notes](release-notes-0.3.6.md).
+the other changes listed in its [release notes](release-notes-0.3.6.md).
+`v0.3.7` was tagged before a rehearsal had run on its commit, and its release
+build could not finish: two new tests were too slow on the build machines. It
+was never released. `v0.3.8`, the current release, corrects the tests and signs
+every audit event
+([release notes](release-notes-0.3.8.md)).
 
 The Python version is the PEP 440 spelling of the same version.
 `scripts/release/check-version.sh <tag>` checks that the tag, `Cargo.toml`,
@@ -629,8 +634,8 @@ an encrypted CKKS evaluation. It also has to pass the commercial dependency
 audit.
 
 ```sh
-gh workflow run pypi.yml -f tag=v0.3.6                  # dry run
-gh workflow run pypi.yml -f tag=v0.3.6 -f publish=true  # upload, after approval
+gh workflow run pypi.yml -f tag=v0.3.8                  # dry run
+gh workflow run pypi.yml -f tag=v0.3.8 -f publish=true  # upload, after approval
 ```
 
 If we don't have `publish=true` we will just do a dry run and upload

@@ -43,6 +43,7 @@ impl Control {
             .map_err(db_err)?;
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("policy.changed", "policy", &id, Outcome::Succeeded)
                     .org(&org)
                     .project(project)
@@ -108,6 +109,7 @@ impl Control {
             .map_err(db_err)?;
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("policy.approved", "policy", id, Outcome::Succeeded)
                     .org(&org)
                     .project(&project)

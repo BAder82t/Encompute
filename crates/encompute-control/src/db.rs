@@ -2,6 +2,10 @@
 //! embedded in the binary and applied in order under an advisory lock; an
 //! applied migration whose text changed is refused rather than re-run.
 
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard};
+
 use postgres::Transaction;
 use r2d2_postgres::PostgresConnectionManager;
 use sha2::{Digest, Sha256};
@@ -30,6 +34,11 @@ pub const MIGRATIONS: &[(i32, &str, &str)] = &[
         4,
         "approval_identity",
         include_str!("../migrations/0004_approval_identity.sql"),
+    ),
+    (
+        5,
+        "audit_event_signatures",
+        include_str!("../migrations/0005_audit_event_signatures.sql"),
     ),
 ];
 
@@ -80,6 +89,100 @@ fn retryable(e: &Error) -> bool {
 #[derive(Clone)]
 pub struct Db {
     pool: Pool,
+    /// What this process knows of its own audit events. Process memory,
+    /// which a database writer cannot touch.
+    audit: Arc<Mutex<AuditMemory>>,
+}
+
+/// Audit events: position and hash. Two at one position are two events (one
+/// of them is gone from the chain then).
+pub type Written = BTreeSet<(i64, String)>;
+
+/// How long a statement waits for a lock, and how long it takes at all: a
+/// session that holds a lock, or a slow trigger, cannot stop an operation for
+/// longer, or use up the pool. Set at every checkout, because code in the
+/// database can lift them for the rest of a session. The third ends a
+/// transaction whose client is gone without a word, so that the server does
+/// not keep its locks (see [`notice_a_lost_connection`]).
+const LIMITS: &str = "SET lock_timeout = '10s'; SET statement_timeout = '30s'; \
+     SET idle_in_transaction_session_timeout = '60s'";
+
+#[derive(Default)]
+struct AuditMemory {
+    /// Committed, and not yet found in the chain again.
+    written: Written,
+    /// The newest event committed, never forgotten: the chain cannot end
+    /// before it.
+    newest: Option<(i64, String)>,
+    /// Why the database did not store an event it was given.
+    dropped: Option<String>,
+}
+
+thread_local! {
+    /// The audit events of the transaction this thread is in.
+    static APPENDED: RefCell<AuditMemory> = const {
+        RefCell::new(AuditMemory { written: BTreeSet::new(), newest: None, dropped: None })
+    };
+    /// Whether this thread is in a [`Db::tx`].
+    static IN_TX: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The newest audit event this process knows to be in the chain: the last
+/// one appended in the current [`Db::tx`], or committed before it began.
+pub(crate) fn newest_appended() -> Option<(i64, String)> {
+    IN_TX
+        .get()
+        .then(|| APPENDED.with_borrow(|m| m.newest.clone()))
+        .flatten()
+}
+
+/// Notes an audit event appended in the current [`Db::tx`]: once that
+/// commits, the event is one this process knows it wrote.
+pub(crate) fn note_appended(seq: i64, hash: &str) {
+    APPENDED.with_borrow_mut(|m| {
+        m.newest = Some((seq, hash.to_owned()));
+        m.written.insert((seq, hash.to_owned()));
+    });
+}
+
+/// Notes, in the current [`Db::tx`], an audit event found as the chain's end
+/// while the head is locked: nothing is linked to a chain that ends before
+/// it, and every later check asks for it.
+pub(crate) fn note_checked(seq: i64, hash: &str) {
+    if seq > 0 {
+        note_appended(seq, hash);
+    }
+}
+
+/// Notes that the database did not store an audit event of the current
+/// [`Db::tx`], whether or not anyone looks at the error.
+pub(crate) fn note_dropped(why: &str) {
+    APPENDED.with_borrow_mut(|m| m.dropped = Some(why.to_owned()));
+}
+
+/// Has the system close a connection the server no longer answers on after
+/// about a minute. `LIMITS` are kept by the server, so they do not end a wait
+/// for a server that is gone (a firewall that dropped the connection, a host
+/// that lost power): with the driver's defaults that takes over two hours. A
+/// value set in the connection string is kept (but an idle time of 7200
+/// seconds, the driver's own, cannot be told from one that is not set).
+fn notice_a_lost_connection(config: &mut postgres::Config) {
+    use std::time::Duration;
+    let driver_default = postgres::Config::new().get_keepalives_idle();
+    if config.get_keepalives_idle() == driver_default {
+        config.keepalives_idle(Duration::from_secs(30));
+    }
+    if config.get_keepalives_interval().is_none() {
+        config.keepalives_interval(Duration::from_secs(10));
+    }
+    if config.get_keepalives_retries().is_none() {
+        config.keepalives_retries(3);
+    }
+    // Keepalives are not sent while a request is unacknowledged. Linux only;
+    // the driver ignores it elsewhere.
+    if config.get_tcp_user_timeout().is_none() {
+        config.tcp_user_timeout(Duration::from_secs(60));
+    }
 }
 
 impl Db {
@@ -89,6 +192,7 @@ impl Db {
         // The driver refuses plaintext whenever sslmode asks for TLS: a
         // server without TLS fails here instead of being used unencrypted.
         config.ssl_mode(tls.driver_mode());
+        notice_a_lost_connection(&mut config);
         let connector = tls.connector()?;
         let probe = connector.clone();
         let probe_config = config.clone();
@@ -118,11 +222,16 @@ impl Db {
                 });
             }
         };
-        Ok(Self { pool })
+        Ok(Self {
+            pool,
+            audit: Default::default(),
+        })
     }
 
     pub fn conn(&self) -> Result<Conn> {
-        self.pool.get().map_err(db_err)
+        let mut c = self.pool.get().map_err(db_err)?;
+        c.batch_execute(LIMITS).map_err(db_err)?;
+        Ok(c)
     }
 
     /// Runs `f` in a transaction, committing on `Ok`; retried (at most
@@ -133,7 +242,24 @@ impl Db {
         loop {
             let mut c = self.conn()?;
             let mut t = c.transaction().map_err(db_err)?;
+            // A transaction within another one's closure keeps its own.
+            let outer = APPENDED.replace(AuditMemory {
+                newest: self.audit_memory().newest.clone(),
+                ..Default::default()
+            });
+            let nested = IN_TX.replace(true);
             let r = f(&mut t).and_then(|out| t.commit().map_err(db_err).map(|_| out));
+            IN_TX.set(nested);
+            let mut mine = APPENDED.replace(outer);
+            if r.is_err() {
+                mine.written.clear();
+            }
+            if !mine.written.is_empty() || mine.dropped.is_some() {
+                let mut m = self.audit_memory();
+                m.newest = m.newest.take().max(mine.written.last().cloned());
+                m.written.append(&mut mine.written);
+                m.dropped = mine.dropped.or(m.dropped.take());
+            }
             match r {
                 Err(e) if retryable(&e) && attempt < 3 => {
                     attempt += 1;
@@ -142,6 +268,32 @@ impl Db {
                 other => return other,
             }
         }
+    }
+
+    fn audit_memory(&self) -> MutexGuard<'_, AuditMemory> {
+        self.audit.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The audit events this process committed and has not checked since:
+    /// the chain must hold every one of them.
+    pub fn written(&self) -> Written {
+        self.audit_memory().written.clone()
+    }
+
+    /// The position of the newest audit event this process committed.
+    pub fn newest_written(&self) -> i64 {
+        self.audit_memory().newest.as_ref().map_or(0, |(s, _)| *s)
+    }
+
+    /// Drops `checked` events, now part of a checked chain.
+    pub fn forget_written(&self, checked: &Written) {
+        self.audit_memory().written.retain(|e| !checked.contains(e));
+    }
+
+    /// Why the database did not store an audit event, if that happened since
+    /// the last call.
+    pub fn take_dropped(&self) -> Option<String> {
+        self.audit_memory().dropped.take()
     }
 
     /// Applies pending migrations; returns the schema version.
@@ -153,6 +305,12 @@ impl Db {
     /// build an older schema with it); returns the schema version.
     pub fn migrate_to(&self, target: i32) -> Result<i32> {
         let mut c = self.conn()?;
+        // This migration, or another process's, may take longer.
+        c.batch_execute(
+            "SET lock_timeout = 0; SET statement_timeout = 0; \
+             SET idle_in_transaction_session_timeout = 0",
+        )
+        .map_err(db_err)?;
         c.execute("SELECT pg_advisory_lock($1)", &[&MIGRATION_LOCK])
             .map_err(db_err)?;
         let r = migrate_locked(&mut c, target);
@@ -236,4 +394,38 @@ fn migrate_locked(c: &mut Conn, target: i32) -> Result<i32> {
         version = *v;
     }
     Ok(version)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::notice_a_lost_connection;
+    use std::time::Duration;
+
+    fn config(url: &str) -> postgres::Config {
+        let mut c = url.parse().unwrap();
+        notice_a_lost_connection(&mut c);
+        c
+    }
+
+    #[test]
+    fn a_lost_connection_is_noticed_within_about_a_minute() {
+        let c = config("postgres://u@h/d");
+        assert!(c.get_keepalives());
+        let probes = c.get_keepalives_interval().unwrap() * c.get_keepalives_retries().unwrap();
+        assert_eq!(c.get_keepalives_idle() + probes, Duration::from_secs(60));
+        assert_eq!(c.get_tcp_user_timeout(), Some(&Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn the_connection_string_decides_when_it_names_a_value() {
+        let c = config(
+            "host=h user=u keepalives_idle=5 keepalives_interval=6 \
+             keepalives_retries=7 tcp_user_timeout=8",
+        );
+        assert_eq!(c.get_keepalives_idle(), Duration::from_secs(5));
+        assert_eq!(c.get_keepalives_interval(), Some(Duration::from_secs(6)));
+        assert_eq!(c.get_keepalives_retries(), Some(7));
+        assert_eq!(c.get_tcp_user_timeout(), Some(&Duration::from_secs(8)));
+        assert!(!config("host=h user=u keepalives=0").get_keepalives());
+    }
 }

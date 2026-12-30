@@ -545,7 +545,7 @@ stated.
 - **torch, transformers and accelerate CVEs** are exceptions in the
   vulnerability policy (`not_affected`; one `accepted_risk`) until 2027-03-29.
 - **The audit chain has an unanchored tail:** events after the last
-  anchor can be truncated without detection.
+  anchor can be truncated without detection while the service is stopped.
 - **A DP plan with no budgeted asset produces no privacy receipt**, so an
   aggregation receipt has nothing to bind.
 - **Identity providers are not bound per organization**
@@ -800,3 +800,118 @@ is separate.
 - Invariant: INV-206 (extended).
 - Docs changed: threat-model.md §4.4, KNOWN_LIMITATIONS.md, errors.md,
   assurance.md, guide.md, compatibility.md, CHANGELOG.md.
+
+## Control-plane review, 2026-12-25
+
+An AI-assisted internal review of the control plane against a database writer.
+It is not an independent audit.
+
+| ID | Title | Severity | Component | Status | Owner | Reported | Confirmed | Target | Fix | Test | Invariant | Docs |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| ENC-SF-2026-416 | A correctly chained audit event planted by a database writer was signed and anchored by the next checkpoint or start. Confirmed in 0.3.6; earlier 0.3 releases use the same code path (not tested) | Medium | encompute-control (`audit.rs`, `control.rs`) | fixed | @BAder82t | 2026-12-25 | 2026-12-25 | 0.3.8 | see CHANGELOG | `crates/encompute-control/tests/audit_forgery.rs` | INV-162 (extended) | deployment.md, threat-model.md §4.6, compatibility.md, api.md, KNOWN_LIMITATIONS.md, CHANGELOG.md |
+| ENC-SF-2026-417 | A key broker that was down for about 200 seconds never received a key revocation: the control plane gave up after 100 attempts, without an alarm. Confirmed in 0.3.6; every 0.3 release has the same limit (by reading) | Medium | encompute-control (`ops/delivery.rs`) | fixed | @BAder82t | 2026-12-26 | 2026-12-26 | 0.3.8 | see CHANGELOG | `crates/encompute-control/tests/delivery.rs` | INV-193 (extended) | deployment.md, CHANGELOG.md |
+| ENC-SF-2026-418 | A database writer who marked an asset as revoked could have an operator's `recover` send its key broker a signed revocation that nobody made. Confirmed in 0.3.6; 0.3.0-rc.4 and later have the same code (by reading) | Medium | encompute-control (`control.rs`, `ops/delivery.rs`) | fixed | @BAder82t | 2026-12-26 | 2026-12-26 | 0.3.8 | see CHANGELOG | `crates/encompute-control/tests/delivery.rs` | INV-193 (extended) | deployment.md, threat-model.md, KNOWN_LIMITATIONS.md, CHANGELOG.md |
+| ENC-SF-2026-419 | A key revoked with `encompute keys revoke` while the key broker ran was still released, and the broker's next save made it active again, without an alarm. Confirmed in 0.3.6; every 0.3 release has the same code (by reading) | Medium | encompute-keybroker (`lib.rs`, `lock.rs`), encompute-cli (`attest.rs`) | fixed | @BAder82t | 2026-12-27 | 2026-12-27 | 0.3.8 | see CHANGELOG | `crates/encompute-keybroker/tests/state_integrity.rs`, `crates/encompute-cli/tests/keys_lifecycle.rs` | INV-199 (extended) | deployment.md, CHANGELOG.md |
+
+### ENC-SF-2026-416: the control plane signed audit events it did not write
+
+- Attack: insert an event at the end of `audit_events` with a correct hash and
+  update `audit_head`. The hash is unkeyed. While the service ran, the next
+  checkpoint signed and anchored the event; planted while it was stopped, the
+  event passed start-up and was signed later. Auditors read it as genuine.
+- Impact: false entries in the audit trail under the control plane's
+  signature. In 0.3.0 to 0.3.6 no authorization, key or budget decision reads
+  audit events.
+- Fix: one signature per event, checked past the anchored event by start-up,
+  checkpoints, the background tick and recovery. The state anchor also holds
+  the position and hash of the last event written before events were signed.
+  The running process checks that every event it wrote is in the chain, goes
+  over the whole chain again about once a minute, and refuses an operation
+  whose event was not stored. An AI-assisted internal review of the first
+  version of this fix found those last gaps before release. A second one found
+  that a view could still keep an event out of the chain, that an unreadable
+  event silenced the running check (also in 0.3.6), that destroyed signatures
+  went unnoticed and blocked recovery, that recovery did not always compare
+  the operator's `--audit-head`, and that `encompute audit list` printed
+  database text unescaped (also in 0.3.6). A third one found that start-up and
+  recovery looked for the anchored event with a query of their own, which a
+  view could answer falsely, and that a view could lift the checks' time
+  limit. A fourth one found the same kind of query in the first start after the
+  upgrade: with it, a database writer could fix a last unsigned position far
+  ahead, and so have unsigned events accepted from then on, or make a replaced
+  event pass the comparison with the backup. It also found that the time
+  limits of a session could be lifted for good. These are fixed too.
+- Residual: events from before the upgrade cannot be authenticated and are
+  marked. A table owner can hide an event from the query that serves auditors
+  only, and can plant one unsigned event after an interrupted first start,
+  which the upgrade steps reveal. The newest events can be removed while the
+  service is stopped. A changed event that was already checked is served until the next pass
+  reaches it. A valid signature does not say that the operation took effect.
+- Invariant: INV-162 (extended).
+
+### ENC-SF-2026-417: a revocation was given up after 100 attempts
+
+- Cause: the outbox was read with `attempts < 100`, and a round runs every two
+  seconds. A broker that refused connections used that up in about 200
+  seconds. No attacker is needed.
+- Impact: the broker kept a key whose owner had been told that it was revoked,
+  and goes on releasing it to a workload that meets the asset's release
+  policy. The control plane itself refuses the asset at once. Revoking again
+  and restarting sent nothing, and `/ready` answered 200.
+- Fix: a message is sent until its recipient takes it, with pauses of up to a
+  minute for one that keeps failing. One that has waited longer than its
+  validity is signed again with the same ID and content, if this control
+  plane signed it. A message that cannot be read is passed over. After five
+  minutes the control plane logs an alarm, and `/ready` and a metric show it.
+  Which revocations wait and which were delivered is read from the signed
+  audit events, not from the outbox, so a message deleted there is still
+  reported and a delivered one is not sent again. One whose key another active
+  asset uses is held back, because a broker revokes every version of a key.
+  Messages that did not get through take turns with the others, so that no
+  number of them keeps one that can be sent from being sent.
+- Found by an AI-assisted internal review of the 0.3.7 candidate.
+- Residual: a broker is still not told while it is down, and a message deleted
+  from the database is reported but not sent again. The key can be revoked in
+  the broker's own state.
+- Invariant: INV-193 (extended).
+
+### ENC-SF-2026-418: a recovery sent a revocation nobody made
+
+- Cause: the background work copied every asset whose row showed it as revoked
+  into the state anchor, whether or not an audit event said so. `recover`
+  took every anchored revocation for a real one.
+- Impact: someone who can write to the database marks an asset as revoked,
+  waits for the anchor, and marks it as active again. The next start is
+  refused and names `recover`, which then tells the key broker to revoke every
+  version of the key. The key is lost for good. Without a recovery nothing was
+  sent.
+- Fix: the anchor marks the revocations that only a row showed
+  (`revoked_unrecorded`). When `recover` is the first command of 0.3.8 that
+  runs, it works them out itself. Such an asset stays unusable, `recover` names it, and
+  no key broker is told until its owner revokes it. After a recovery that lost
+  audit events, every waiting revocation is left to an operator, because the
+  lost events may say that the key was replaced. A revocation is also held back
+  while another active asset uses the same key.
+- Found by an AI-assisted internal review of the 0.3.7 candidate.
+- Residual: when the same person also added a matching audit event before the
+  upgrade, the revocation counts as genuine.
+- Invariant: INV-193 (extended).
+
+### ENC-SF-2026-419: a running broker undid a revocation made by hand
+
+- Cause: a key broker reads its state file once, when it starts, and writes the
+  state it holds whole. `encompute keys revoke` changed the file and reported
+  success, whether or not a broker ran on it.
+- Impact: the running broker went on releasing the key to a workload that meets
+  the asset's release policy. When it next saved its state, for example after
+  another revocation, the revoked version was active in the file again. No
+  attacker is needed.
+- Fix: a broker and the commands that change its state take one exclusive lock.
+  A command is refused while a broker runs, and a second broker does not start.
+  A broker does not write over a state that it has not read or written itself.
+- Found by an AI-assisted internal review of the 0.3.7 candidate.
+- Residual: the lock needs 0.3.8 on both sides, so a running broker of an
+  earlier release is not noticed. On a file system without locks a warning is
+  printed, and only the second check is left. Someone who can write to the
+  directory of the state file can put another file in its place.
+- Invariant: INV-199 (extended).

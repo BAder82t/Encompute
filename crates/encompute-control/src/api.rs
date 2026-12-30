@@ -185,9 +185,20 @@ fn dispatch(control: &Control, r: &Request, path: &str, rid: &str) -> (Response,
     match (r.method.as_str(), path) {
         ("GET", "/live") => return (json_response(200, &json!({"live": true})), None),
         ("GET", "/ready") => {
-            let ready = control.db.ping() && control.latched().is_none();
-            let s = if ready { 200 } else { 503 };
-            return (json_response(s, &json!({"ready": ready})), None);
+            let mut problems = control.problems();
+            if !control.db.ping() {
+                problems.push("database");
+            }
+            let mut body = json!({"ready": problems.is_empty()});
+            if !problems.is_empty() {
+                body["problems"] = json!(problems);
+            }
+            let warnings = control.warnings();
+            if !warnings.is_empty() {
+                body["warnings"] = json!(warnings);
+            }
+            let status = if problems.is_empty() { 200 } else { 503 };
+            return (json_response(status, &body), None);
         }
         ("GET", "/metrics") => {
             use crate::config::MetricsAccess;
@@ -427,16 +438,23 @@ fn route(control: &Control, ctx: &Ctx, r: &Request, path: &str) -> Result<(u16, 
                 "reading the audit trail",
             )?;
             let after = q.get("after").and_then(|v| v.parse().ok()).unwrap_or(0);
+            if after < 0 {
+                return Err(bad("after: a position, from 0"));
+            }
             let limit = q
                 .get("limit")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(200)
                 .clamp(1, 1000);
             let mut c = control.db.conn()?;
-            ok(
-                serde_json::to_value(audit::list(&mut *c, Some(&org), after, limit)?)
-                    .expect("serializable"),
-            )
+            ok(serde_json::to_value(audit::list_served(
+                &mut *c,
+                Some(&org),
+                after,
+                limit,
+                &control.audit_key(),
+            )?)
+            .expect("serializable"))
         }
         ("POST", ["v1", "audit", "checkpoints"]) => {
             require(

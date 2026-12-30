@@ -61,7 +61,7 @@ service messages by their message ID.
 
 | | |
 |---|---|
-| `GET /live`, `GET /ready` | health (no authentication) |
+| `GET /live`, `GET /ready` | health (no authentication). `/ready` answers 503 with `{"ready": false, "problems": [...]}`, and can list `warnings` with either status; [deployment.md](deployment.md#operations) lists the names |
 | `GET /metrics` | Prometheus text format. With a metrics token configured (`ENCOMPUTE_METRICS_TOKEN_FILE`), only with `Authorization: Bearer <metrics token>`. Without one: open in development; in production refused (401, ENC2601) unless `ENCOMPUTE_METRICS_PUBLIC=true`. Expose it internally either way |
 | `GET /v1/info` | `{service, api: "v1", public_key, production}`: pin `public_key` in evaluators and brokers |
 | `GET /v1/whoami` | the caller, its organization and roles |
@@ -154,6 +154,6 @@ broker of the platform or of the asset's organization (409 otherwise). `privacy_
 
 | | |
 |---|---|
-| `GET /v1/audit?organization=&after=&limit=` | auditors and admins of that organization |
+| `GET /v1/audit?organization=&after=&limit=` | auditors and admins of that organization. Each event has a `signature_status`: `valid`, `not_individually_signed` (written before 0.3.8), `signature_lost` (its signature was destroyed; a recovery kept the event because the state anchor or a signed checkpoint covers it) or `invalid` (the row is not one the control plane wrote as it stands). `valid` says who wrote the event, not that the operation took effect. `after` is a position from 0 |
 | `POST /v1/audit/checkpoints` | platform operators. A signed checkpoint of the chain, anchored. Refused (ENC2202 AUDIT STATE ROLLBACK) when the chain does not extend the anchored checkpoint |
 | `POST /v1/messages` | services. A signed message envelope: `job.completed`, `evaluator.heartbeat`, `privacy.event`, `secagg.round.completed` |

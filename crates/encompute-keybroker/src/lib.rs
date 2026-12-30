@@ -12,6 +12,7 @@
 //! a replay finds none) → [`KeyBroker::release_key`] per asset.
 
 mod client;
+mod lock;
 pub mod root;
 mod server;
 pub mod store;
@@ -20,7 +21,7 @@ mod workload;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
@@ -34,6 +35,7 @@ use encompute_ir::{Code, Error, Result};
 use encompute_verification::{hex, unhex};
 
 pub use client::BrokerClient;
+pub use lock::StateLock;
 pub use root::{
     plain_token_warning, DevelopmentRootKey, OpenBaoTransit, RootKeyProvider, RootRotation,
     RootWrappedKekStore, TokenSource, WrappedKek,
@@ -282,8 +284,19 @@ pub struct KeyBroker {
     sessions: BTreeMap<String, Session>,
     clock: Box<dyn Fn() -> u64 + Send>,
     grant_signer: GrantSigner,
-    /// The generation of the last state loaded or saved.
-    generation: AtomicU64,
+    /// The last state loaded or saved: its generation, and what tells its file
+    /// from any other (`None`: new, never saved). Held during a save.
+    on_disk: Mutex<(u64, Option<[u8; 32]>)>,
+}
+
+/// What tells a stored state from any other: two different changes of one state
+/// have the same generation.
+fn fingerprint(state: &BrokerState) -> Result<[u8; 32]> {
+    use sha2::Digest;
+    let json = Zeroizing::new(
+        serde_json::to_vec(state).map_err(|e| err(Code::KeyRelease, e.to_string()))?,
+    );
+    Ok(sha2::Sha256::digest(&*json).into())
 }
 
 fn check_broker_id(id: &str) -> Result<()> {
@@ -359,30 +372,34 @@ impl KeyBroker {
         store: Box<dyn SecretStore>,
         auth: StateAuth,
     ) -> Result<Self> {
+        let other = state.store != store.name() || state.kek_id != store.key_id();
+        let open_it = format!(
+            "this broker's keys are in the {} store{}; open it with that store: pass the --kek, or the --root-key, --organization and --wrapped-kek, it was created with",
+            state.store,
+            state
+                .kek_id
+                .as_deref()
+                .map(|k| format!(" (KEK {k})"))
+                .unwrap_or_default()
+        );
         if state.mode == BrokerMode::Production && store.security() != StoreSecurity::Production {
-            return Err(err(
-                Code::KeyRelease,
-                format!(
-                    "a production broker cannot keep keys in the {} store (development only)",
-                    store.name()
-                ),
-            ));
+            let mut why = format!(
+                "a production broker cannot keep keys in the {} store (development only)",
+                store.name()
+            );
+            if other {
+                why = format!("{why}; {open_it}");
+            }
+            return Err(err(Code::KeyRelease, why));
         }
-        if state.store != store.name() || state.kek_id != store.key_id() {
-            return Err(err(
-                Code::KeyRelease,
-                format!(
-                    "this broker's keys are in the {} store{}; open it with that store",
-                    state.store,
-                    state
-                        .kek_id
-                        .as_deref()
-                        .map(|k| format!(" (KEK {k})"))
-                        .unwrap_or_default()
-                ),
-            ));
+        if other {
+            return Err(err(Code::KeyRelease, open_it));
         }
         authenticate(&state, store.as_ref(), auth)?;
+        let on_disk = match auth {
+            StateAuth::New => None,
+            _ => Some(fingerprint(&state)?),
+        };
         let broker_id = state.broker_id.clone();
         let ctx = KeyContext {
             broker_id: &broker_id,
@@ -406,7 +423,7 @@ impl KeyBroker {
             }
         };
         Ok(Self {
-            generation: AtomicU64::new(state.generation),
+            on_disk: Mutex::new((state.generation, on_disk)),
             state,
             verifier,
             store,
@@ -839,10 +856,29 @@ impl KeyBroker {
     /// only, under the next generation and authenticated under the store's
     /// KEK. The MAC stops edits, not a later restore of this file over a
     /// newer one (see [`load`](KeyBroker::load)).
+    ///
+    /// Refused when the file at `path` is not the state this broker loaded or
+    /// saved last: something else changed it, and this write would undo that
+    /// (a key revoked in the file would be active again).
     pub fn save(&self, path: &Path) -> Result<()> {
+        // The file itself, not a symbolic link to it.
+        let path = &lock::real(path);
         let io = |e: std::io::Error| err(Code::KeyRelease, format!("{}: {e}", path.display()));
+        let mut on_disk = self.on_disk.lock().unwrap_or_else(|p| p.into_inner());
+        if path.try_exists().map_err(io)? {
+            let found = Self::read(path)?;
+            if on_disk.1 != Some(fingerprint(&found)?) {
+                return Err(err(
+                    Code::KeyRelease,
+                    format!(
+                        "{} is not the state this broker last read or wrote: nothing was saved. Restart the broker, so that it reads the file",
+                        path.display()
+                    ),
+                ));
+            }
+        }
         let mut state = self.state.clone();
-        state.generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        state.generation = on_disk.0 + 1;
         state.mac = self
             .store
             .state_mac(&state_bytes(&state)?)?
@@ -850,29 +886,33 @@ impl KeyBroker {
         let json = Zeroizing::new(
             serde_json::to_vec_pretty(&state).map_err(|e| err(Code::KeyRelease, e.to_string()))?,
         );
-        let tmp = path.with_extension("tmp");
+        // Its whole name: `a.json` and `a.state` do not share one.
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = std::path::PathBuf::from(tmp);
         {
             use std::io::Write;
             let mut o = std::fs::OpenOptions::new();
-            o.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                o.mode(0o600);
+            // One that a crash left, or that somebody put there and may hold
+            // open, is not written to.
+            match std::fs::remove_file(&tmp) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(err(Code::KeyRelease, format!("{}: {e}", tmp.display())))
+                }
+                _ => {}
             }
-            let mut f = o.open(&tmp).map_err(io)?;
-            // The mode above applies only to a new file: a leftover one
-            // keeps its own, so set it before writing any key.
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                f.set_permissions(std::fs::Permissions::from_mode(0o600))
-                    .map_err(io)?;
-            }
+            lock::private(o.write(true).create_new(true));
+            let mut f = o
+                .open(&tmp)
+                .map_err(|e| err(Code::KeyRelease, format!("{}: {e}", tmp.display())))?;
+            lock::owner_only(&f).map_err(io)?;
             f.write_all(&json).map_err(io)?;
             f.sync_all().map_err(io)?;
         }
-        std::fs::rename(&tmp, path).map_err(io)
+        let written = fingerprint(&state)?;
+        std::fs::rename(&tmp, path).map_err(io)?;
+        *on_disk = (state.generation, Some(written));
+        Ok(())
     }
 
     /// Opens the state at `path`: it must be authenticated under `store`'s
@@ -900,7 +940,7 @@ impl KeyBroker {
         Self::open(Self::read(path)?, verifier, store, StateAuth::Legacy)
     }
 
-    fn read(path: &Path) -> Result<BrokerState> {
+    pub(crate) fn read(path: &Path) -> Result<BrokerState> {
         let bytes = Zeroizing::new(
             std::fs::read(path)
                 .map_err(|e| err(Code::KeyRelease, format!("{}: {e}", path.display())))?,

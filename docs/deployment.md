@@ -256,13 +256,170 @@ encrypted assets
 - **Revocation.** Revoking an asset on the control plane is immediate: no
   new job may use it, jobs not yet running fail, and its key broker is told
   (a signed message, delivered at least once) to destroy every version of
-  its key. The broker is told only once the revocation is in the state
-  anchor. Revocations for an asset go only to a key broker of the platform
-  or of the asset's organization.
+  its key. While another active asset uses the same key, the message is held
+  back and reported. A broker that is down gets the message when it is back, however
+  long that takes. If it is up but the control plane cannot reach it, it still
+  releases the key to a workload that meets the asset's release policy. Look
+  at the alarm that names it (see "Operations") and, if the message cannot be
+  delivered, stop the broker, revoke the key in its own state with
+  `encompute keys revoke --asset KEY --version N`, and start it again. Give the
+  command the options the broker runs with: `--broker`, and `--kek` or
+  `--root-key`, `--organization` and `--wrapped-kek`. **The broker must be
+  stopped.** It reads its state once, when it starts. When the command and the
+  running broker are both 0.3.8 or later, the command refuses, and a broker
+  does not write over a state that something else changed. **When either is
+  older, the command succeeds,** but the running broker still releases the key,
+  and its next save makes the revoked version active again, without an alarm.
+  `KEY` and `N` are the `key_ref` and `key_version` the asset was registered
+  with (`SELECT key_ref FROM assets WHERE id = '...'`; the log line
+  `key_revocation_held` names them too). **Always give `--version`:** without it
+  the command revokes the current version, which may be the one that replaced
+  the old one. Run it once for each version that is to go. If another active
+  asset uses the same version, do not: the key can go only with that asset. The
+  broker is told only once the revocation is in the state anchor. Revocations for an
+  asset go only to a key broker of the platform or of the asset's
+  organization.
+- **The broker's lock file.** One broker at a time can serve a state file.
+  Since 0.3.8 it holds a lock on `broker.json.lock`, next to the state file, and
+  the `encompute keys` commands that change the state need the same lock. The
+  system releases it when the process ends. Run those commands as the user the
+  broker runs as: a command also replaces the state file, and the broker cannot
+  read one that belongs to another user. When the broker cannot open the lock
+  file, it does not start and says so: change the file's owner, or remove it
+  while no broker and no key command runs. On a file system that does not support
+  locks, the broker and the commands print a warning and go on; then only you
+  can make sure that the broker is stopped. If `--broker` is a symbolic link,
+  the file it leads to is used and locked; stop the broker before you change the
+  link.
+  Keep the directory of the state file, and those above it, writable only by
+  that user and root: somebody else who can write there can put another path in
+  the place of the state file.
 - **Failures.** A provider that is unavailable, disabled, refuses the
   organization's context, or no longer decrypts a key version releases
   nothing. There is no fallback to local or plaintext keys. Production
   brokers refuse development stores.
+
+## Upgrading from 0.3.6 to 0.3.8
+
+0.3.8 signs every audit event (ENC-SF-2026-416). It adds a column to the audit
+table (schema version 5) and a field to the state anchor. 0.3.6 and earlier
+refuse both, so there is no way back except restoring the backup of step 2.
+
+1. **Stop every control-plane process.** The upgraded database refuses audit
+   events without a signature, so an older process still running against it
+   fails its operations.
+2. Back up the database and the anchor, together.
+3. If you can, compare the newest audit events with a record kept outside the
+   database, such as your log collector's. The upgrade keeps every existing
+   event, and nothing in the database can show whether one was planted.
+   Also list the key revocations that never reached their broker, because the
+   first start of 0.3.8 sends them:
+
+   ```sql
+   SELECT message_id, recipient, envelope->'payload' AS key, created_at
+     FROM outbox WHERE delivered_at IS NULL;
+   ```
+
+   A broker revokes every version of a key at once. If you have already
+   revoked one of these keys by hand and put a new version in its place, the
+   message would destroy the new one. The control plane holds it back when
+   another active asset uses the same key, but it cannot see a key that was only
+   replaced in the broker. For each such message run `UPDATE outbox SET
+   delivered_at = now() WHERE message_id = '...'` before the upgrade.
+   Do the same for a broker you no longer run, or use `encompute-control
+   resolve-revocation` after the upgrade: until then `/ready` lists the warning
+   `key_revocation_undelivered`.
+
+   0.3.6 made no message at all when the broker had no address, or its service
+   account was disabled, at the moment of the revocation. 0.3.8 does not send
+   one later either, because the key may have been replaced since. Each start
+   names every one of them in the log line `key_revocation_never_queued`, and `/ready` lists the warning
+   `key_revocation_undelivered` after five minutes, until you have run
+   `encompute-control resolve-revocation` for each `message`. The same goes for
+   one whose message can no longer be read. This list, before the upgrade, shows
+   them too. Ask the owner of each asset whether they revoked it, because
+   someone who can write to the database could have added both the row and the
+   event, or changed the key it names. If they did, and no active asset uses the same version of the key,
+   revoke that version in the broker's own state (see "Revocation" above for
+   the command, with the broker stopped):
+
+   ```sql
+   SELECT a.id, a.key_ref->>'broker' AS broker, a.key_ref->>'key_ref' AS key,
+          a.key_ref->>'key_version' AS version
+     FROM assets a
+    WHERE a.status = 'revoked' AND a.key_ref->>'broker' IS NOT NULL
+      AND a.id IN (SELECT resource_id FROM audit_events
+                    WHERE action = 'asset.revoked')
+      AND NOT EXISTS (SELECT 1 FROM outbox o
+                       WHERE o.envelope->'payload'->>'asset' = a.id);
+   ```
+4. Start 0.3.8. The first start applies the migration, anchors the audit chain
+   as it stands, and records in the anchor the last event without a signature
+   and its hash. It logs `audit_signing_started` and writes the audit event
+   `audit.signing.started`, both with `unsigned_to` (its position) and
+   `unsigned_root` (its hash). Compare both with the last audit event of the
+   backup of step 2 (`SELECT seq, hash FROM audit_head` in the backup). **Do
+   not skip this:** nothing else shows events that were added or replaced
+   between the backup and this start. When either value differs, stop, restore
+   the backup of step 2 and start again. If it also logs
+   `revocations_without_record`, the database shows the named assets as revoked,
+   but no audit event says that anyone revoked them. Ask their owners. The
+   assets stay unusable; an owner who did revoke one revokes it again, and its
+   key broker is told.
+
+   **How existing events are treated.** The upgrade refuses a chain that is
+   broken. Otherwise it keeps every event unchanged, and it never signs one as
+   its own. Signed events begin right after `unsigned_to`. The refs of
+   `audit.signing.started` also give `previously_anchored`, the last position
+   an earlier checkpoint had covered: the events between the two had no
+   checkpoint, so they are the ones to compare most carefully. The checkpoint
+   this start makes protects all of them from later changes. It does not show
+   that the control plane wrote them, and 0.3.8 cannot tell whether one was
+   forged before the upgrade.
+5. Older events now show as `not_individually_signed` in `GET /v1/audit` and
+   `encompute audit list`. Later ones show as `valid`.
+6. Upgrade every key broker (the `encompute` command) as well: stop the broker,
+   replace the program, start it again. A key revoked by hand stays revoked only
+   when both the command and the running broker are 0.3.8 (ENC-SF-2026-419).
+   If a file with the ending `.tmp` instead of `.json` lies next to the state
+   file (`broker.tmp`), an earlier version crashed while it saved. It can hold
+   keys that were revoked since, and 0.3.8 does not remove it: delete it.
+
+From then on the control plane refuses to start on an unsigned or badly signed
+event after that position, and `recover` refuses it too: neither signs an
+existing event to repair it. Treat it as evidence that someone wrote to the
+database. Keep a copy, then restore the database from a backup that does not
+hold the event and, if the anchor is ahead of that backup, run `recover`.
+
+**Recovering a backup from before the upgrade.** Its events have no
+signatures, so `recover` accepts them only when something outside the database
+covers them: the hash in the state anchor, or a checkpoint the control plane
+signed over the last of them. If the events were changed it refuses, and only
+an unchanged backup helps. If the backup simply ends after its last
+checkpoint, `recover` stops and prints the position and hash it found. Read
+the same two values from the backup itself, not from the restored database:
+
+```sql
+SELECT seq, hash FROM audit_head;
+```
+
+If they are equal, run `encompute-control recover --operator NAME --audit-head
+POSITION:HASH`. The hash covers every event up to that position. Your
+confirmation is recorded in the audit trail (`audit.unsigned.confirmed`).
+Whenever you give `--audit-head`, the database must hold exactly that event,
+and every event after it must be signed; otherwise `recover` refuses, because
+the restored database is not the backup you named or was cut short. If a
+recovery is interrupted, run the same command again.
+
+**When signatures were destroyed.** Start-up and the running checks verify the
+signature of every event since the upgrade, not only of new ones. If someone
+overwrote or removed the signature of an event the state anchor or a signed
+checkpoint covers, the event itself is still proven by that hash. `recover`
+keeps it, records `audit.signatures.lost` with the positions, and the event is
+served as `signature_lost`. If you have a backup with the signatures, restoring
+that is better. An event without a valid signature that nothing covers is
+always refused. Verifying takes about 40 microseconds an event, so a start
+takes about 40 seconds longer for each million events.
 
 ## Upgrading from 0.3.5 to 0.3.6
 
@@ -683,8 +840,11 @@ REVOCATION, SERVICE ACCOUNT, USER, JOB (a cancelled or failed job shown
 live), APPROVAL (a withdrawn asset approval held again), MEMBERSHIP (an
 organization listed again in a project it left) or ROLE (a removed role
 held again) when that is what the database undid. That happens when an older
-database backup was restored, or the database was edited. Recovery is
-explicit:
+database backup was restored, or the database was edited. When the entries of a
+privacy ledger were changed so that they no longer fit together, and not only
+removed from its end, the refusal says so (`Its entries were changed in the
+database`), with or without the words `STATE ROLLBACK`. Recovery does not repair that: restore the entries from a
+backup first. Otherwise recovery is explicit:
 
 ```sh
 encompute-control recover --operator NAME
@@ -694,7 +854,23 @@ It **freezes** every rolled-back ledger: the ledger is treated as exhausted,
 so budget the database forgot is never spent again. Ledgers the anchor had
 frozen are frozen again. It re-applies every anchored revocation the
 database forgot: the asset is revoked again, jobs that had not started
-fail, and its key broker is told again. Disabled service accounts and users
+fail, and its key broker is told again. The asset is also revoked again when it
+is still shown as revoked but the audit events that say its key broker waits
+were lost. When any audit events were lost, no key broker is told: a key may
+have been replaced since, and the event that says so may be among them. The
+same holds for a revocation that a later recovery applies again. The
+command names each asset and the message that waits. Check the key in the broker,
+revoke the asset's version there unless another asset still uses it (see
+"Revocation" under the key broker), and run `encompute-control
+resolve-revocation` with that message. For an asset revoked before 0.3.8 nobody
+can tell whether its key broker was told: the command names it, and you check
+its key in the key broker. It also names a revoked asset that the
+database no longer holds. An asset that only its row showed as revoked, with no
+audit event that says so, stays unusable, but its key broker is not told: the
+command names it, and if its owner did revoke it, they revoke it again. This
+also holds when `recover` is the first command of 0.3.8 that runs on a database
+of 0.3.6. While the service runs, the log line `revocations_without_record`
+names such an asset after about a minute, and once more after each restart. Disabled service accounts and users
 are disabled again, and cancelled or failed jobs end again (never run
 twice). Withdrawn asset approvals are withdrawn again, organizations
 that left a project are removed from it again, and removed roles are
@@ -711,7 +887,12 @@ the process re-anchors the creation it committed on its next tick. After a
 crash (or if a database writer inserted a ledger row), the ledger stays
 unanchored: every spend on it is refused (ENC2202, "is not anchored"), the
 log line `unanchored_ledgers` names it at start-up and on every tick and the
-`encompute_unanchored_ledgers` gauge counts it (it should be 0). Compare each
+`encompute_unanchored_ledgers` gauge counts it (it should be 0). A ledger whose
+row is gone from the database is not found that way: while the process that
+created it runs, `/ready` answers 503 (`state_anchor`) and the log line
+`state_rollback_detected` names the asset. Note it before you restart. No
+alarm names it afterwards, and `recover` does not bring it back: register the
+asset again. Compare each
 named ledger's genesis (`GET /v1/privacy/{asset}`) with the data owner's
 records, then:
 
@@ -773,12 +954,44 @@ transaction, with:
 Audit events carry identifiers only. A value that looks like a payload is
 refused.
 
-The events form a hash chain. Signed checkpoints anchor the chain, so an
-edited, deleted or reordered event before the last checkpoint is detected.
-Events after the last checkpoint are covered only by the unkeyed hash chain
-until the next checkpoint (every `ENCOMPUTE_AUDIT_CHECKPOINT_EVERY` events,
-default 100): someone who can write the database could rewrite that tail
-undetected. Auditors read their own organization's events
+The events form a hash chain, and the control plane signs each event with its
+own key, which the database never holds. Signed checkpoints anchor the chain
+every `ENCOMPUTE_AUDIT_CHECKPOINT_EVERY` events (default 100). An event edited,
+deleted or reordered before the last checkpoint is detected, and so is one
+that the control plane did not write, wherever it is: at the next start, and
+while the service runs by a pass over the whole chain that begins about once a
+minute and reads 5,000 events every two seconds. Until a pass finds the chain
+whole again, no checkpoint is signed over a broken one. The newest events, after
+the last checkpoint, can still be cut off the end while the service is
+stopped; while it runs it remembers the newest it has checked and every event
+it wrote since. An operation whose event the database does not store is
+refused, and the rollback alarm is raised. The same holds when the chain no
+longer ends with the newest event the process committed. An event that cannot
+be read counts as a changed one. `/ready` answers 503 when, for
+five minutes, the background work has not completed a round, the audit chain
+could not be checked or its check made no progress, or a due checkpoint could
+not be made (which includes a state anchor that cannot be written). The
+metrics `encompute_background_age_seconds`, `encompute_audit_check_age_seconds`
+and `encompute_audit_checkpoint_overdue_seconds` show the three ages. Messages
+to key brokers are sent apart from this work, one for each broker in turn. A
+broker that does not answer delays the others by its timeout, 30 seconds, not
+by one for each message, and is then asked less often, at least once a minute.
+A request that revokes an asset sends the message itself, and any other that
+waits, so with brokers that do not answer it can take about a minute; the
+revocation is in force before.
+
+`/ready` also answers 503 as soon as a check has found the audit chain broken
+or behind the anchor (`audit_chain`), and until a complete pass finds it whole
+again. When an older event is damaged, the other background work goes on: jobs
+are scheduled, revocations are anchored and key brokers get their messages.
+What stops is the audit checkpoint, because the control plane does not sign
+over a chain it could not verify. When the end of the chain is damaged (the
+newest event removed, or a row planted after it), nothing more can be
+recorded, so no job is scheduled and every operation that writes an audit
+event is refused. Revocations made before are still enforced and delivered.
+Events written before 0.3.8 are not individually signed: a checkpoint over
+them does not prove who wrote them.
+Auditors read their own organization's events
 (`GET /v1/audit`, `encompute audit list`).
 
 ## Configuration
@@ -881,7 +1094,83 @@ Every refusal is ENC2605.
 ## Operations
 
 - **Health.** `GET /live` means the process is up. `GET /ready` means it can
-  accept secure work (the database answers). Key brokers serve the same two.
+  accept secure work. When it cannot, the control plane answers 503 and names
+  what is wrong, for example
+  `{"ready": false, "problems": ["audit_chain"]}`:
+  - `database`: the database does not answer;
+  - `latched`: the database is behind the state anchor, and every request is
+    refused (see "A latched control plane" above);
+  - `background`: the background work has not completed a round for five
+    minutes;
+  - `audit_check`: the check of the audit chain has made no progress for five
+    minutes;
+  - `audit_checkpoint`: a checkpoint has been due for five minutes and could
+    not be made;
+  - `state_anchor`: revocations, other withdrawals or a new privacy ledger
+    could not be written to the state anchor for five minutes. Key brokers are
+    not told of new revocations meanwhile. The log line `background_error` with
+    the task `anchor` or `anchor_ledgers` gives the reason, which can also be
+    the database;
+  - `audit_chain`: the audit chain is broken or behind the anchor;
+  - `enforcement`: the check that every request needs has failed for five
+    minutes.
+
+  It can also list `warnings`, with 200 when there is no problem: something
+  needs an operator, but taking the control plane out of service would not
+  help. Alert on them too.
+  - `key_revocation_undelivered`: a key broker has not received a revocation
+    for five minutes (`encompute_undelivered_revocation_seconds` is its age,
+    the log line `outbox_retry` gives the reason and names the asset, and
+    `SELECT message_id, recipient, url, attempts, last_error FROM outbox WHERE
+    delivered_at IS NULL` lists them). What waits is known from the signed audit
+    events: each `key.revocation.sent` or `key.revocation.waiting` without a
+    `key.revocation.delivered` or `key.revocation.resolved` for the same message.
+    If the list does not show one, someone deleted it from the database. One with
+    an empty `url` was made while the key broker had no address or its service
+    account was disabled; it is sent once an active account has one. The log line
+    `key_revocation_held` says why a message is not sent, once an hour for
+    each (more often if several rows hold copies of it). Its `message` is the
+    ID to give to `resolve-revocation`. With an `outbox_row`, the message is in a
+    row under that other ID: someone changed the row's ID, or planted a copy.
+    Look for the message's own row first. If it is there and unchanged, it is
+    treated like any other, and you only remove the other row with SQL. Otherwise deal with
+    the revocation as below, and then remove that row. The reasons: another asset uses the
+    same key, which the message would destroy too, a recovery lost audit events,
+    or the address in the outbox
+    is not the one the broker had when the asset was revoked: someone changed
+    it, or the broker moved. It can also say that the asset no longer shows the
+    key it was registered with; then there is no message, and only the audit
+    event `key.revocation.waiting` with `key_changed` names the asset. One with
+    `never_queued` is a revocation of an earlier release that made no message;
+    each start names it in the log (`key_revocation_never_queued`).
+    Before
+    you move a key broker to another address, let it take what waits for it; a
+    waiting revocation is sent to the old address only. When the message cannot or must not be
+    delivered, stop the broker, revoke the old version of the key in its own state (with
+    `--version`, see "Revocation"), start it again, then run
+    `encompute-control resolve-revocation --operator NAME --message ID`. The
+    decision is recorded in the audit trail. Do the same for a broker you retired
+    for good: disabling its service account does not end the warning. A message
+    the command does not know was put into the table by someone else: look at
+    the row and remove it with SQL. The log names such rows
+    (`outbox_passed_over`) until there are more than 10,000, and then says
+    `outbox_crowded` once;
+  - `background_deliveries`: the thread that sends messages to key brokers has
+    not completed a round for five minutes;
+  - `audit_events_suppressed`: the database did not store an audit event, and
+    its operation was refused. Someone or something suppresses them. The
+    warning stays until the next start, because nothing shows that the cause is
+    gone;
+  - `audit_check_slow`: the last look at the newest audit events took over five
+    seconds, and operations that write one had to wait;
+  - `background_TASK`: this background task has failed for five minutes (the
+    log line `background_error` gives the reason).
+
+  Requests are still answered in every state except `latched`, `database` and
+  `enforcement`: without that check they fail.
+  A load balancer that stops sending requests to a service that is not ready
+  makes these alarms an outage: use `/live` there and alert on `/ready`, or
+  accept that. Key brokers serve the same two paths, without `problems`.
 - **Metrics.** `GET /metrics` (Prometheus text format). In production a
   scraper presents `Authorization: Bearer <metrics token>`
   (`ENCOMPUTE_METRICS_TOKEN_FILE`), unless `ENCOMPUTE_METRICS_PUBLIC=true`;
@@ -897,6 +1186,8 @@ Every refusal is ENC2605.
   - SecAgg round durations;
   - state rollbacks found while running (`encompute_state_rollback_total`,
     labelled `privacy` or `audit`);
+  - failed background tasks (`encompute_background_errors_total`, labelled
+    with the task; the log line `background_error` gives the reason);
   - service accounts still holding `security_admin`
     (`encompute_legacy_service_admins`, a gauge that should be 0);
   - the size of the signed state anchor in bytes
@@ -1004,8 +1295,9 @@ encompute-control migrate                # apply database migrations (versioned;
 encompute-control bootstrap --issuer ISS --subject SUB   # the first platform admin
 encompute-control serve
 encompute-control verify-state           # does the database extend the anchor?
-encompute-control recover --operator NAME
+encompute-control recover --operator NAME [--audit-head POSITION:HASH]
 encompute-control anchor-ledgers --operator NAME (--asset ID ... | --all)   # anchor unanchored privacy ledgers, audited
+encompute-control resolve-revocation --operator NAME --message ID   # a revocation dealt with in the key broker itself, audited
 encompute-control public-key FILE        # a service key's public key, for registration
 
 encompute login --url URL --token-file TOKEN

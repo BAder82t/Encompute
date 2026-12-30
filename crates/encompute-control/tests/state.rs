@@ -198,6 +198,7 @@ fn audit_chain_is_tamper_evident_and_anchored() {
     let mut c = t.control.db.conn().unwrap();
     let e = encompute_control::audit::append(
         &mut *c,
+        &t.control.signer,
         AuditDraft::new("x", "r", "test", "asset", "a1", Outcome::Succeeded)
             .r#ref("note", "patient name: Jane Doe"),
     )
@@ -660,6 +661,123 @@ fn restoring_an_older_backup_cannot_unrevoke_an_asset() {
     drop(c);
     let env0 = t.env0;
     drop(t.control);
+    env0.start().unwrap();
+}
+
+/// An older backup that forgot both a revocation and privacy spending: the
+/// revocation's audit checkpoint is anchored with it, so the audit chain is
+/// what is found first. The refusal still names all three, start-up and
+/// `verify-state` alike: the operator has to know that a ledger will be frozen.
+#[test]
+fn an_older_backup_is_refused_with_everything_it_forgot() {
+    let Some(w) = world() else { return };
+    let url = w.t.env0.url.clone();
+    let (d, m) = (w.dataset_a.clone(), w.model_b.clone());
+    let second = w.t.ok(
+        &w.a_owner,
+        "POST",
+        "/v1/assets",
+        Some(
+            json!({"organization": "hospital-a", "kind": "dataset", "name": "second",
+                    "digest": "e".repeat(64), "privacy_budget": budget(8.0)}),
+        ),
+    );
+    let d2 = second["id"].as_str().unwrap().to_owned();
+    for d in [&d, &d2] {
+        w.t.ok(
+            &w.a_owner,
+            "POST",
+            &format!("/v1/privacy/{d}/events"),
+            Some(reserve("s-before-backup", 200)),
+        );
+    }
+    let backup = format!("{}_backup", url.rsplit('/').next().unwrap());
+    let env0 = w.t.env0;
+    drop(w.t.control);
+    backup_database(&url, &backup);
+    let t = env0.start().unwrap();
+    for d in [&d, &d2] {
+        t.ok(
+            &w.a_owner,
+            "POST",
+            &format!("/v1/privacy/{d}/events"),
+            Some(reserve("s-after-backup", 200)),
+        );
+    }
+    t.ok(&w.b_owner, "POST", &format!("/v1/assets/{m}/revoke"), None);
+    let env0 = t.env0;
+    drop(t.control);
+    restore_database(&backup, &url);
+    let e = env0.start().err().expect("an older backup started");
+    for (what, id) in [("PRIVACY", &d), ("PRIVACY", &d2), ("REVOCATION", &m)] {
+        let said = e
+            .message
+            .split(&format!("; {what} STATE ROLLBACK: "))
+            .nth(1);
+        assert!(said.is_some_and(|x| x.contains(id.as_str())), "{what}: {e}");
+    }
+    assert!(e.message.starts_with("AUDIT STATE ROLLBACK"), "{e}");
+    assert_eq!(e.message.matches("STARTUP REFUSED").count(), 1, "{e}");
+    // Also beside one that was changed, whichever comes first.
+    for changed in [&d, &d2] {
+        let n = postgres::Client::connect(&url, postgres::NoTls)
+            .unwrap()
+            .execute(
+                "UPDATE privacy_entries SET entry = jsonb_set(entry, '{hash}', to_jsonb(repeat('0', 64)))
+                  WHERE asset_id = $1",
+                &[changed],
+            )
+            .unwrap();
+        assert!(n > 0);
+        let e = env0
+            .start()
+            .err()
+            .expect("a changed ledger started")
+            .message;
+        assert!(e.contains(d.as_str()) && e.contains(d2.as_str()), "{e}");
+        assert!(e.contains("recovery does not repair that"), "{e}");
+        // The other one is still said to be rolled back, until it is changed too.
+        assert_eq!(e.contains("PRIVACY STATE ROLLBACK"), changed == &d, "{e}");
+    }
+    // Nor does one that cannot be read at all hide the other.
+    for (broken, statement) in [
+        (
+            &d,
+            "UPDATE privacy_entries SET entry = '{}' WHERE asset_id = $1",
+        ),
+        (
+            &d2,
+            "UPDATE privacy_ledgers SET genesis = '7' WHERE asset_id = $1",
+        ),
+    ] {
+        restore_database(&backup, &url);
+        let n = postgres::Client::connect(&url, postgres::NoTls)
+            .unwrap()
+            .execute(statement, &[broken])
+            .unwrap();
+        assert!(n > 0);
+        let e = env0
+            .start()
+            .err()
+            .expect("an unreadable ledger started")
+            .message;
+        assert!(e.contains(d.as_str()) && e.contains(d2.as_str()), "{e}");
+        assert!(
+            e.contains(&format!("ledger of {broken} cannot be read")),
+            "{e}"
+        );
+        assert!(e.contains("PRIVACY STATE ROLLBACK"), "{e}");
+        assert!(e.contains("recovery does not repair that"), "{e}");
+    }
+    restore_database(&backup, &url);
+    // Recovery freezes the ledger and revokes the asset again.
+    let notes = run_recovery(&env0);
+    for (id, what) in [(&d, "frozen"), (&d2, "frozen"), (&m, "re-applied")] {
+        let found = notes
+            .iter()
+            .any(|n| n.contains(id.as_str()) && n.contains(what));
+        assert!(found, "{notes:?}");
+    }
     env0.start().unwrap();
 }
 

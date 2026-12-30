@@ -331,7 +331,9 @@ else
   skip "TFHE-rs research" "set ENCOMPUTE_TFHE=1; research feature, never shipped"
 fi
 if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-  check "CS training image" bash -c 'D=deploy/confidential-space-training/Dockerfile &&
+  # linux/amd64, as it is released: its pinned torch==2.3.1+cpu has no build
+  # for other processors, so on an ARM machine it is emulated.
+  check "CS training image" env DOCKER_DEFAULT_PLATFORM=linux/amd64 bash -c 'D=deploy/confidential-space-training/Dockerfile &&
     docker build -q -f $D -t encompute-training:production . >/dev/null &&
     docker run --rm --entrypoint sh encompute-training:production -c "! command -v encompute && ! python -c \"import pip\" 2>/dev/null && ! python -c \"import ensurepip\" 2>/dev/null" &&
     docker build -q --target rehearsal -f $D -t encompute-training:approved . >/dev/null &&

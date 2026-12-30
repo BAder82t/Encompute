@@ -6,6 +6,7 @@
 //!     encompute-control bootstrap --issuer ISS --subject SUB [--email E]
 //!     encompute-control recover --operator NAME
 //!     encompute-control anchor-ledgers --operator NAME (--asset ID ... | --all)
+//!     encompute-control resolve-revocation --operator NAME --message ID
 //!     encompute-control dev-token --subject SUB      (development only)
 //!     encompute-control public-key FILE              a service key file's public key
 //!
@@ -81,13 +82,20 @@ fn run(args: &[String]) -> Result<(), Error> {
         "recover" => {
             let operator =
                 arg(args, "--operator").ok_or_else(|| Error::new(Code::BadInput, "--operator"))?;
+            let audit_head = arg(args, "--audit-head")
+                .map(|v| {
+                    v.split_once(':')
+                        .and_then(|(s, h)| Some((s.parse::<i64>().ok()?, h.to_owned())))
+                        .ok_or_else(|| Error::new(Code::BadInput, "--audit-head POSITION:HASH"))
+                })
+                .transpose()?;
             // Recovery opens the database without the startup check.
             let db = encompute_control::db::Db::connect(&cfg.database_url)?;
             db.migrate()?;
             let signer = encompute_control::control::load_signer(&cfg)?;
             let store = encompute_control::anchor::open_store(&cfg.anchor)?;
             let c = Control::for_recovery(&cfg, db, signer, store)?;
-            for n in c.recover(&operator)? {
+            for n in c.recover(&operator, audit_head.as_ref())? {
                 println!("{n}");
             }
             c.verify_state(true)?;
@@ -117,6 +125,16 @@ fn run(args: &[String]) -> Result<(), Error> {
             }
             println!("ANCHORED {} ledger(s)", notes.len());
         }
+        "resolve-revocation" => {
+            // Nothing is left to do for a revocation its key broker did not
+            // confirm: the operator dealt with it there.
+            let operator =
+                arg(args, "--operator").ok_or_else(|| Error::new(Code::BadInput, "--operator"))?;
+            let message =
+                arg(args, "--message").ok_or_else(|| Error::new(Code::BadInput, "--message"))?;
+            Control::start(&cfg)?.resolve_revocation(&operator, &message)?;
+            println!("RESOLVED: revocation {message} no longer waits for its key broker");
+        }
         "serve" => {
             let c = Arc::new(Control::start(&cfg)?);
             c.run_background();
@@ -127,7 +145,7 @@ fn run(args: &[String]) -> Result<(), Error> {
             encompute_control::api::serve(c, &cfg.listen, workers)?;
         }
         _ => {
-            eprintln!("usage: encompute-control serve | migrate | verify-state | bootstrap --issuer ISS --subject SUB | recover --operator NAME | anchor-ledgers --operator NAME (--asset ID ... | --all) | dev-token --subject SUB");
+            eprintln!("usage: encompute-control serve | migrate | verify-state | bootstrap --issuer ISS --subject SUB | recover --operator NAME | anchor-ledgers --operator NAME (--asset ID ... | --all) | resolve-revocation --operator NAME --message ID | dev-token --subject SUB");
             return Err(Error::new(Code::BadInput, "unknown command"));
         }
     }

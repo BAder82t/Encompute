@@ -260,11 +260,24 @@ pub fn recovery_config(env0: &Env0) -> encompute_control::config::Config {
 /// Runs `encompute-control recover` on `env0`'s database and anchor: its
 /// notes.
 pub fn run_recovery(env0: &Env0) -> Vec<String> {
+    try_recovery(env0).unwrap()
+}
+
+/// [`run_recovery`], keeping a refusal.
+pub fn try_recovery(env0: &Env0) -> encompute_ir::Result<Vec<String>> {
+    try_recovery_with(env0, None)
+}
+
+/// [`try_recovery`], the operator naming the backup's last audit event.
+pub fn try_recovery_with(
+    env0: &Env0,
+    audit_head: Option<&(i64, String)>,
+) -> encompute_ir::Result<Vec<String>> {
     let db = Db::connect(&env0.url).unwrap();
     let signer = ServiceSigner::from_seed("control-plane", &env0.seed).unwrap();
     let store = Box::new(DirAnchor::new(env0.anchor_dir.clone()).unwrap());
     let rc = Control::for_recovery(&recovery_config(env0), db, signer, store).unwrap();
-    rc.recover("operator-1").unwrap()
+    rc.recover("operator-1", audit_head)
 }
 
 pub fn tmp_dir(tag: &str) -> PathBuf {

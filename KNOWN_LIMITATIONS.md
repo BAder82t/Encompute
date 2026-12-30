@@ -4,7 +4,7 @@ What Encompute 0.3 does not do, does slowly, or does only under
 assumptions. Read this before you put real data through it. These are
 documented limitations, not vulnerabilities: see [SECURITY.md](SECURITY.md)
 for what to report. This file describes the 0.3 line as released. The
-supported release is v0.3.6 (see [SECURITY.md](SECURITY.md)).
+supported release is v0.3.8 (see [SECURITY.md](SECURITY.md)).
 
 Design notes, platform support and upgrade steps are in the docs:
 [support matrix](docs/support-matrix.md),
@@ -36,13 +36,12 @@ Fixed bugs are not described here.
 in the [0.3.3 release notes](docs/release-notes-0.3.3.md), the
 [0.3.5 release notes](docs/release-notes-0.3.5.md) and
 [docs/security-findings.md](docs/security-findings.md). Earlier 0.3 releases
-get no security fixes: upgrade to 0.3.6 (from 0.3.3, 0.3.4 or 0.3.5 there is no
-migration; from 0.3.0 follow the upgrade steps in
-[docs/deployment.md](docs/deployment.md)). 0.3.1 and 0.3.2 were failed
+get no security fixes: upgrade to 0.3.8, following the upgrade steps in
+[docs/deployment.md](docs/deployment.md). 0.3.1, 0.3.2 and 0.3.7 were failed
 release attempts and must not be used.
 
 What remains after GHSA-rm8x (0.3.3 to 0.3.6 have the same control-plane
-security code). v0.3.6 does not provide comprehensive protection against
+security code; 0.3.8 adds signed audit events). v0.3.8 does not provide comprehensive protection against
 every form of database-administrator compromise:
 
 - **The database and the anchor restored together to an older state are not
@@ -74,9 +73,130 @@ every form of database-administrator compromise:
   no genesis for refuses spends (ENC2202, ENC-SF-2026-412) until an operator
   runs `encompute-control anchor-ledgers` after checking the genesis against
   the owner's records; that step trusts the database for those ledgers.
-- **The newest audit events are only hash-chained.** Events after the last
-  signed checkpoint (every 100 events by default) are covered by an unkeyed
-  hash chain until the next checkpoint.
+- **Someone who owns the database tables can always hide data or stop the
+  service.** They can drop rows, block writes, or show different rows to
+  different queries, and no check prevents that. The promise is narrower:
+  they cannot forge an audit event, or undo a confirmed revocation or privacy
+  spend, without the control plane detecting it at the latest at its next
+  start. The known exceptions are in the points below.
+- **An auditor can be shown other events than the control plane checked.** A
+  table owner can replace the audit table with a view that leaves an event out
+  only of the query that serves auditors. The control plane's own checks see
+  every event, so no alarm is raised. Positions are shared by all
+  organizations, so a gap in them tells an auditor nothing. An auditor who
+  needs certainty compares the trail with a record kept outside the database.
+  An event without a valid signature (one from before 0.3.8, or one marked
+  `signature_lost`) can be shown changed in the same way, because anyone can
+  compute a hash that fits. An event shown as `valid` cannot be changed, but
+  it can be the signed event of an operation that was rolled back (see below).
+- **Damage at the end of the audit chain stops every operation that writes an
+  event.** That is a planted row right after the newest event, or the newest
+  event removed. New jobs are not scheduled and a revocation is refused,
+  because neither can be recorded. The alarm is raised, and revocations made
+  before are still enforced and delivered. Damage to an older event stops only
+  the checkpoints.
+- **Audit events from before 0.3.8 are not individually signed.** A signed
+  checkpoint over them does not prove that the control plane wrote them:
+  before 0.3.8 it signed any correctly chained event it found in the database
+  (ENC-SF-2026-416). `GET /v1/audit` marks them `not_individually_signed`.
+- **An interrupted first start of 0.3.8 can leave room for a planted old
+  event.** If the first start stops before it has written the state anchor,
+  someone who can write to the database can remove its first signed event and
+  add an unsigned one, which the next start takes for an old event (marked
+  `not_individually_signed`), or replace the last old one. Comparing
+  `unsigned_to` and `unsigned_root` with the backup shows both: that step of
+  the upgrade is mandatory ([docs/deployment.md](docs/deployment.md)).
+- **The newest audit events can be removed while the service is stopped.**
+  Every event is signed from 0.3.8, but events after the last checkpoint
+  (every 100 events by default) can be cut off the end without detection
+  unless the service is running and has seen them.
+- **A change to audit events already checked is found late.** While the
+  service runs, it goes over the whole audit chain about once a minute, 5,000
+  events every two seconds (about seven minutes for a million events). Someone
+  who slows the reads down or makes them fail can stretch that before `/ready`
+  answers 503: to about seven minutes on a small trail and about twenty for a
+  million events. The failures are logged and counted meanwhile. Until
+  that pass reaches a changed or deleted event, `GET /v1/audit` serves the
+  database as it is. An event with a valid signature is always as the control
+  plane wrote it.
+- **A key broker that is told late, or not at all, keeps its key.** The control
+  plane sends a revocation until the broker takes it, but someone who can write
+  to the database can delete the message. The control plane then still knows,
+  from its signed audit events, that the broker has not confirmed it, and
+  warns after five minutes; it does not send the message again. It also holds
+  a revocation back, with the same warning, when its address in the outbox was
+  changed, when the asset no longer shows the key it was registered with, or
+  when another active asset uses the same key, because a broker revokes every
+  version of a key at once. In these cases an
+  operator revokes the key in the broker's own state
+  ([docs/deployment.md](docs/deployment.md)). At the first start of 0.3.8, and
+  after recovering a backup from before it, the list of waiting revocations
+  comes from the database as it stands.
+- **While two active assets use the same key, revoking one of them does not
+  revoke the key.** The control plane refuses the revoked asset at once, but its
+  key stays in the broker until the other asset is revoked too. If the two use
+  different versions of it, an operator can revoke the one version there. Give a replacement a key name of its own.
+- **The control plane cannot tell who took a revocation.** It sends the message
+  to the address the key broker's service account has when the asset is
+  revoked, and any answer that is not an error counts as delivered. A broker
+  does not sign its answer, and its public key is a database row too. Someone
+  who can write to the database and changes that address before the revocation
+  receives the message instead of the broker, and nothing is reported. When the
+  account has no address at the revocation, the message goes to the first one it
+  is given later, so the same holds for a change made after it. The control plane
+  refuses the asset all the same. To be certain, check the key
+  in the broker's own state.
+- **For an asset registered before 0.3.8, the control plane knows its key from
+  the database only.** The audit events of such an asset do not name the key.
+  Someone who changes the key's name in the asset's row before the owner
+  revokes it has the broker told about another key, and one who hides such an
+  asset can have its key destroyed by a late revocation of an older asset with
+  the same key. Nothing is reported. The same holds for an asset whose
+  registration was lost in a recovery, when an older asset with the same key is
+  revoked later. The control plane does notice when the key
+  is missing from the row altogether, and when an asset registered without a key
+  shows one.
+- **A recovery that lost audit events cannot tell whether a revocation from
+  before 0.3.8 was still waiting.** Only one signed event says so. When it is
+  among the lost ones, `recover` names the asset, and an operator checks the key
+  in the broker. It applies a revocation made from 0.3.8 on again, unless the
+  database no longer holds the asset: then it names the asset too.
+- **After a recovery that lost audit events, an operator has to finish the
+  revocations that wait.** The lost events may include the registration of an
+  asset that uses the same key now, so no waiting revocation is sent to a key
+  broker any more, nor one that a later recovery applies again. `recover` names
+  each one and `/ready` lists the warning.
+- **A revocation that no audit event mentions is not sent to a key broker.** An
+  asset that only its database row shows as revoked stays unusable, because the
+  row may have been changed by someone else or its event lost. `recover` names
+  such assets, and so does the log line `revocations_without_record`, about a
+  minute after the row changed. `/ready` does not. A revocation made just before
+  0.3.6 stopped, which its state anchor did not take over any more, counts as
+  such a one too. An owner who did revoke one revokes it
+  again, and the broker is told. When someone who could write to the database
+  before the upgrade both planted an event and changed the row, the control
+  plane takes the revocation for genuine. It sends nothing. If the asset has a
+  key in a key broker, the log names it (`key_revocation_never_queued`) and
+  `/ready` warns; for any other asset nothing says so.
+- **A key broker can get a revocation twice when the service stops within
+  seconds of the delivery** and someone cuts the newest event off and marks the
+  message as undelivered. This does harm only if the key was replaced in the
+  broker alone in the meantime.
+- **Someone who owns the database tables can lift the time limits within one
+  transaction.** Statements are limited to 30 seconds and waits for a lock to
+  10. A trigger can lift both for the transaction it runs in, so that one
+  operation takes as long as they choose, and others that need the same lock
+  fail after ten seconds. `/ready` names the background work that this holds
+  up after five minutes. They can also add a row to the outbox that raises
+  `key_revocation_undelivered`. `resolve-revocation` does not know such a
+  message; remove the row with SQL.
+- **A valid signature does not say that the operation took effect.** It says
+  that the control plane wrote the event. An event is signed inside the
+  transaction of its operation, so someone who can both write to the database
+  and copy the row out of a transaction that is then rolled back holds a
+  signed event of an operation that did not happen. They cannot choose what
+  it says. Such an event of a revocation does not keep the owner's next one
+  from the key broker.
 
 What remains after GHSA-j974 (every version with `aggregate join`):
 

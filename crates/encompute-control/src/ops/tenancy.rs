@@ -98,6 +98,7 @@ impl Control {
             }
             audit::append(
                 t,
+                &self.signer,
                 audit::AuditDraft::new("bootstrap", "bootstrap", "platform.bootstrapped", "user", &id, Outcome::Succeeded)
                     .org(PLATFORM_ORG),
             )?;
@@ -133,6 +134,7 @@ impl Control {
             })?;
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("organization.created", "organization", &r.id, Outcome::Succeeded)
                     .org(&r.id),
             )?;
@@ -161,6 +163,7 @@ impl Control {
                 .map_err(db_err)?;
                 audit::append(
                     t,
+                    &self.signer,
                     ctx.draft("user.created", "user", &id, Outcome::Succeeded)
                         .org(&r.id)
                         .r#ref("roles", "organization_admin"),
@@ -227,6 +230,7 @@ impl Control {
             }
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("user.created", "user", &id, Outcome::Succeeded)
                     .org(org)
                     .r#ref(
@@ -328,6 +332,7 @@ impl Control {
             }
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("service_account.created", "service_account", &r.id, Outcome::Succeeded)
                     .org(org)
                     .r#ref("kind", r.kind.as_str()),
@@ -361,6 +366,7 @@ impl Control {
             }
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft(
                     "service_account.disabled",
                     "service_account",
@@ -406,6 +412,7 @@ impl Control {
             }
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("user.disabled", "user", id, Outcome::Succeeded)
                     .org(org),
             )?;
@@ -463,6 +470,7 @@ impl Control {
             let ids: Vec<&str> = removed.iter().map(|(_, id)| id.as_str()).collect();
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft(
                     "membership.removed",
                     "principal",
@@ -556,6 +564,7 @@ impl Control {
             revalidate(t, &ctx.principal, &Authority::principal())?;
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("key.rotated", "organization", org, Outcome::Succeeded)
                     .org(org)
                     .r#ref("provider", provider.clone())
@@ -596,6 +605,7 @@ impl Control {
             .map_err(db_err)?;
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("project.created", "project", &id, Outcome::Succeeded)
                     .org(&r.organization)
                     .project(&id),
@@ -723,6 +733,7 @@ impl Control {
             } else {
                 audit::append(
                     t,
+                    &self.signer,
                     ctx.draft("project.member_invited", "project", project, Outcome::Succeeded)
                         .org(&p.organization)
                         .project(project)
@@ -731,6 +742,7 @@ impl Control {
                 // The invited organization learns of it from its own trail.
                 audit::append(
                     t,
+                    &self.signer,
                     ctx.draft("project.invited", "project", project, Outcome::Succeeded)
                         .org(&r.organization)
                         .project(project)
@@ -751,6 +763,7 @@ impl Control {
     ) -> Result<()> {
         audit::append(
             t,
+            &self.signer,
             ctx.draft(
                 "project.member_added",
                 "project",
@@ -764,6 +777,7 @@ impl Control {
         // The added organization's own trail records it too.
         audit::append(
             t,
+            &self.signer,
             ctx.draft("project.joined", "project", project, Outcome::Succeeded)
                 .org(member)
                 .project(project),
@@ -847,6 +861,7 @@ impl Control {
             )?;
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("project.member_removed", "project", project, Outcome::Succeeded)
                     .org(&p.organization)
                     .project(project)
@@ -855,6 +870,7 @@ impl Control {
             )?;
             audit::append(
                 t,
+                &self.signer,
                 ctx.draft("project.left", "project", project, Outcome::Succeeded)
                     .org(&r.organization)
                     .project(project),

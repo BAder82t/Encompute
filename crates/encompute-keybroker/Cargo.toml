@@ -23,6 +23,9 @@ rustls = { version = "0.23", default-features = false, features = ["std", "ring"
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 base64 = "0.22"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 ureq = { version = "2.12", default-features = false, features = ["json"] }
 # Throwaway certificates for the TLS tests (ring, never aws-lc).
