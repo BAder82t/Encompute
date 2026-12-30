@@ -31,12 +31,13 @@ the Python package from PyPI. In a fresh virtual environment:
 ```sh
 git clone https://github.com/BAder82t/Encompute && cd Encompute
 python3 -m venv hello-env && . hello-env/bin/activate
-pip install "encompute==0.3.6"
+brew install libomp       # Mac only: without it, `import encompute` fails
+pip install "encompute==0.3.8" numpy
 examples/00_hello_encrypted/run.sh
 ```
 
 The signed files of each release can be checked with [docs/verify-release.md](../../docs/verify-release.md).
-The package needs nothing else. From a source checkout, `maturin develop
+This example needs only the package; `numpy` is for the other examples. From a source checkout, `maturin develop
 --features openfhe` gives the same thing. Without OpenFHE the script runs
 in mock mode and says that nothing was encrypted.
 

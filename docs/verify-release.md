@@ -15,12 +15,12 @@ release; each one takes a few seconds.
 
 You need `sha256sum` (or `shasum` on macOS), [cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
 2.4 or later, and the [GitHub CLI](https://cli.github.com/) 2.49 or later.
-The examples use `v0.3.6`, the current supported release; replace it with the
-release you verify. Do not use `v0.3.1` or `v0.3.2`: they were incomplete
+The examples use `v0.3.8`, the current supported release; replace it with the
+release you verify. Do not use `v0.3.1`, `v0.3.2` or `v0.3.7`: they were incomplete
 release attempts with no signed artifacts (see [SECURITY.md](../SECURITY.md)).
 
 ```sh
-TAG=v0.3.6
+TAG=v0.3.8
 V=${TAG#v}
 REPO=BAder82t/Encompute
 # The only identity allowed to sign a release: the release workflow, on a tag.
@@ -33,7 +33,7 @@ ISSUER=https://token.actions.githubusercontent.com
 | File | What it is |
 |---|---|
 | `encompute-$V-source.tar.gz` | `git archive` of the tagged commit |
-| `encompute-$V-linux-x86_64.tar.gz` | `encompute`, `encompute-evaluator`, `encompute-control`, built with OpenFHE (glibc 2.39 or later: Ubuntu 24.04, Debian 13) |
+| `encompute-$V-linux-x86_64.tar.gz` | `encompute`, `encompute-evaluator`, `encompute-control`, built with OpenFHE (glibc 2.39 or later: Ubuntu 24.04, Debian 13; needs `libgomp1`) |
 | `encompute-$V-macos-arm64.tar.gz` | the same for macOS 11+ on Apple silicon (needs `brew install libomp`) |
 | `encompute-$V-*.whl` | the Python SDK (`encompute`), with OpenFHE |
 | `*.cdx.json` | a CycloneDX SBOM for each binary, wheel and image |
@@ -83,16 +83,16 @@ To pin one exact tag instead of any release tag, use
 
 Always pull and run images by digest, from `encompute-$V-images.txt` (and
 `encompute-$V-tee-images.txt` for the Confidential Space workload images).
-For v0.3.6 the files contain:
+For v0.3.8 the files contain:
 
 ```text
-# encompute-0.3.6-images.txt
-ghcr.io/bader82t/encompute-evaluator@sha256:3cdf990e216629cc0e70227f82c6aa00620a5bab50628b19c131c44964b8605a
-ghcr.io/bader82t/encompute-control@sha256:3bcb91fe633cfdee95797dc4b2b06c8d00885368d70b1a405c9d887ceea3f35d
-ghcr.io/bader82t/encompute-services@sha256:4b906ce5ea6423561c37d9c9f4f09f84de3a6ab4b8e5a0377a10f23f1e510cb5
-# encompute-0.3.6-tee-images.txt
-ghcr.io/bader82t/encompute-confidential-space@sha256:f301f1355be5047031a65aa7a7ea12e81f9288024a4994270545f42e98ab018b
-ghcr.io/bader82t/encompute-training@sha256:9a0498d13f6b4cfbde0c30f64081d9f905a0c3dda32864fbf11cf69c2295600d
+# encompute-0.3.8-images.txt
+ghcr.io/bader82t/encompute-evaluator@sha256:88ac383f3d31dca7fa0ab4d957d801b36814a05aa98affd8401ed34814350f6f
+ghcr.io/bader82t/encompute-control@sha256:ef865f6f4c8569f1f0120830a79c5eb8e3ce03cb7b0bc3750d95772c5ad06df8
+ghcr.io/bader82t/encompute-services@sha256:74a74a05fcf68330de41cf0f41e018228bccb8c180455eb094cb456c96efe674
+# encompute-0.3.8-tee-images.txt
+ghcr.io/bader82t/encompute-confidential-space@sha256:2f756e37419ac2ba75525a8d1b5493630f9b43678bfe352c6bc6f5a798446120
+ghcr.io/bader82t/encompute-training@sha256:89b79b3b9f06cdf566dc893b7062ff9d26300e691452f8c9f2f5f4fdc02ed065
 ```
 
 Check them against the signed file you downloaded, not against this page.
@@ -157,7 +157,7 @@ describes.
 
 ## The Linux binaries are the ones the release check reproduced
 
-In v0.3.6, before it signs anything, the release workflow compares the SHA-256 of the
+In v0.3.8, before it signs anything, the release workflow compares the SHA-256 of the
 three binaries inside `encompute-$V-linux-x86_64.tar.gz` with the digests the
 release check recorded for the binaries it built twice and found
 byte-identical (`scripts/release/compare-shipped-digests.sh`). Any mismatch,

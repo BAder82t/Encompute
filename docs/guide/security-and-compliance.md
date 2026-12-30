@@ -20,7 +20,7 @@ it leaves. Read the limits first.
   rehearsed locally and in CI, and the live run on Google Cloud has not
   been done.
 - Several security findings from the 0.3.0-rc.3 review are only partly
-  fixed, and the v0.3.3 and v0.3.5 security fixes, which v0.3.6 contains, have documented residual
+  fixed, and the v0.3.3, v0.3.5 and v0.3.8 security fixes, which v0.3.8 contains, have documented residual
   limits
   (see [SECURITY.md](../../SECURITY.md) and the advisories
   [GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq) and
@@ -49,7 +49,12 @@ it leaves. Read the limits first.
 
 ## 4. Security history
 
-The supported release is v0.3.6. It contains the fix of v0.3.5 for the security advisory
+The supported release is v0.3.8. It fixes three security advisories in the
+control plane and the key broker, which affect releases up to 0.3.6:
+[GHSA-wppq-248v-fww4](https://github.com/BAder82t/Encompute/security/advisories/GHSA-wppq-248v-fww4),
+[GHSA-5q32-27v9-r528](https://github.com/BAder82t/Encompute/security/advisories/GHSA-5q32-27v9-r528) and
+[GHSA-pm69-hqfr-38f2](https://github.com/BAder82t/Encompute/security/advisories/GHSA-pm69-hqfr-38f2)
+(medium). It also contains the fix of v0.3.5 for the security advisory
 [GHSA-j974-rrjp-mqwq](https://github.com/BAder82t/Encompute/security/advisories/GHSA-j974-rrjp-mqwq)
 (high: the privacy budget of `aggregate join`), which affects v0.3.4 and
 earlier. The fixes for the earlier advisory
@@ -64,7 +69,7 @@ not been re-verified.
 
 - [Findings and their status](../security-findings.md) (history of earlier
   reviews)
-- [Release notes for v0.3.6](https://github.com/BAder82t/Encompute/blob/v0.3.6/docs/release-notes-0.3.6.md)
+- [Release notes for v0.3.8](https://github.com/BAder82t/Encompute/blob/v0.3.8/docs/release-notes-0.3.8.md)
 - Report a vulnerability: [SECURITY.md](../../SECURITY.md).
 
 ## 5. Check what you download

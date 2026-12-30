@@ -30,7 +30,7 @@ security properties.
 Build all three images from this source. The control plane and the key broker
 need native TLS: v0.3.6 is the first release with it, and earlier images do not
 have it. The evaluator must accept this control plane's upload grants, which
-the published evaluators, including v0.3.6, refuse, so this topology does not
+the published evaluators, including v0.3.8, refuse, so this topology does not
 run on published images. This directory is unreleased development on `main`. Set
 `ENCOMPUTE_CONTROL_IMAGE`, `ENCOMPUTE_SERVICES_IMAGE` and
 `ENCOMPUTE_EVALUATOR_IMAGE` to images built from this source, or let the

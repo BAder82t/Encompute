@@ -1,9 +1,9 @@
 # Reference production topology
 
 > **Unreleased.** This page and `deploy/production` exist only on `main`
-> (unreleased development; no `v0.4.*` release exists). They are not part of v0.3.6 and are not upgrade instructions for a
+> (unreleased development; no `v0.4.*` release exists). They are not part of v0.3.8 and are not upgrade instructions for a
 > 0.3.x deployment. For the supported release, use the
-> [v0.3.6 deployment guide](https://github.com/BAder82t/Encompute/blob/v0.3.6/docs/deployment.md).
+> [v0.3.8 deployment guide](https://github.com/BAder82t/Encompute/blob/v0.3.8/docs/deployment.md).
 
 This page describes one blessed topology for running Encompute with TLS in
 front of every client, PostgreSQL that accepts only TLS and that the control
@@ -100,7 +100,7 @@ the control plane and the services: `ENCOMPUTE_CONTROL_IMAGE` and
 they are unset. The evaluator image is required too
 (`ENCOMPUTE_EVALUATOR_IMAGE`), for another reason: a client uploads its
 program and keys to the evaluator with the control plane's one-time upload
-grant, and the released evaluators, up to v0.3.6, refuse it. They register and
+grant, and the released evaluators, up to v0.3.8, refuse it. They register and
 report healthy, but every job fails at its first upload. Build all three from
 the same source. When a release that contains native TLS and these upload grants is
 published, put its digests here (and in your `.env`); until then build the

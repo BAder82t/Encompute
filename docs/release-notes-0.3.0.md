@@ -3,7 +3,7 @@
 > **Superseded.** v0.3.0 is affected by the security advisory
 > [GHSA-rm8x-939m-3fgp](https://github.com/BAder82t/Encompute/security/advisories/GHSA-rm8x-939m-3fgp)
 > and is no longer supported. The current supported release is
-> [v0.3.6](https://github.com/BAder82t/Encompute/releases/tag/v0.3.6). These
+> [v0.3.8](https://github.com/BAder82t/Encompute/releases/tag/v0.3.8). These
 > notes are kept as history.
 
 This is the first stable release of 0.3. Its content is that of
