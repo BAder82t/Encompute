@@ -101,8 +101,12 @@ default build.
 ## Running them
 
 Example 00 needs only the released Python package; see its
-[README](00_hello_encrypted/README.md). For the others, from a source
-checkout:
+[README](00_hello_encrypted/README.md). Most of the others also need the
+`encompute` programs. To use the released ones, without a Rust build, follow
+[Run the other examples](../README.md#run-the-other-examples): it uses the examples of
+the v0.3.8 tag, because some examples on `main` need programs built from `main`.
+
+To run the examples of `main`, build from this source checkout:
 
 ```sh
 cargo build --bins

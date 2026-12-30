@@ -461,17 +461,16 @@ arm64, Apple clang 21:
 
 - **macOS: OpenMP.** The macOS binaries built with OpenFHE link Homebrew's
   `libomp` by absolute path (`/opt/homebrew/opt/libomp/lib/libomp.dylib`), so
-  they need `brew install libomp`. The release wheel bundles its `libomp`
-  (`maturin --auditwheel repair`), but that is a second OpenMP runtime next
-  to PyTorch's bundled `libomp`; a process that uses both (the OpenFHE SDK and
-  `encompute.torch`) crashes in PyTorch's first parallel operator (seen in
-  `test_confidential_job.py`: segmentation fault in `layer_norm`).
-  `OMP_NUM_THREADS=1` avoids it at a performance cost. Release check runs
+  they need `brew install libomp`. The release wheel does too: v0.3.8's wheel
+  contains no `libomp` and links the same path. That is a second OpenMP
+  runtime next to PyTorch's bundled `libomp`, so a process that uses both (the
+  OpenFHE SDK and `encompute.torch`) crashes: a segmentation fault in
+  `layer_norm` in `test_confidential_job.py`, and `OMP: Error #15` in examples
+  15 to 18 with the v0.3.8 wheel. `OMP_NUM_THREADS=1` avoided the first; it
+  does not avoid the second (tried with example 15). Release check runs
   the encrypted examples in a separate environment without PyTorch
-  (`target/release-check-venv`). A fix (bundling one runtime with
-  `delocate`, or linking OpenFHE against PyTorch's) is outside the freeze;
-  until then the macOS wheel should be documented as "OpenFHE or PyTorch,
-  not both in one process", or not shipped.
+  (`target/release-check-venv`). Until this is fixed, the macOS wheel is
+  "OpenFHE or PyTorch, not both in one process".
 - **Flaky capability probe in the examples.** `examples/lib.sh` `has()` runs
   `"$E" info | grep -q ...` under `pipefail`; when `grep -q` exits first, the
   CLI gets a broken pipe and the probe reports the feature as missing
@@ -503,8 +502,8 @@ an encrypted CKKS evaluation. It also has to pass the commercial dependency
 audit.
 
 ```sh
-gh workflow run pypi.yml -f tag=v0.3.6                  # dry run
-gh workflow run pypi.yml -f tag=v0.3.6 -f publish=true  # upload, after approval
+gh workflow run pypi.yml -f tag=v0.3.8                  # dry run
+gh workflow run pypi.yml -f tag=v0.3.8 -f publish=true  # upload, after approval
 ```
 
 If we don't have `publish=true` we will just do a dry run and upload
