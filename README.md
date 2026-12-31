@@ -180,9 +180,10 @@ Encompute is on PyPI. The wheels include OpenFHE, so no compiler is needed.
 They require Python 3.11 or later, on macOS (Apple silicon) or on Linux x86_64
 with glibc 2.28 or later. On a Mac, also install the OpenMP library with
 [Homebrew](https://brew.sh); without it, `import encompute` fails.
+The `brew` line is for Mac only:
 
 ```sh
-brew install libomp       # Mac only
+brew install libomp
 pip install "encompute==0.3.8" numpy
 ```
 
@@ -200,12 +201,13 @@ You need Python 3.11 or later on macOS (Apple silicon) or Linux x86_64. This
 installs the released package from PyPI and runs the starter,
 [example 00](examples/00_hello_encrypted/). The clone supplies the example
 script (it is on `main`; the v0.3.8 tag does not have it); the package you
-run is the 0.3.8 release:
+run is the 0.3.8 release. The `brew` line is for Mac only: without it,
+`import encompute` fails.
 
 ```sh
 git clone https://github.com/BAder82t/Encompute && cd Encompute
 python3 -m venv .hello && . .hello/bin/activate
-brew install libomp       # Mac only: without it, `import encompute` fails
+brew install libomp
 pip install "encompute==0.3.8" numpy
 examples/00_hello_encrypted/run.sh
 ```
@@ -260,10 +262,11 @@ The example's README explains each step and what it does not show.
 `pip` installs the Python package only. Most of the other examples also need the
 `encompute` programs. You don't have to build them: they are in the
 [v0.3.8 release download](https://github.com/BAder82t/Encompute/releases/tag/v0.3.8).
-In the same folder and environment as above, on a Mac:
+In the same folder and environment as above, on a Mac (`git checkout v0.3.8`
+gets the examples that match the release):
 
 ```sh
-git checkout v0.3.8       # the examples that match the release
+git checkout v0.3.8
 curl -LO https://github.com/BAder82t/Encompute/releases/download/v0.3.8/encompute-0.3.8-macos-arm64.tar.gz
 tar xzf encompute-0.3.8-macos-arm64.tar.gz
 export BIN="$PWD/encompute-0.3.8-macos-arm64"
